@@ -1,0 +1,356 @@
+package session
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"relay-go/internal/contracts"
+	"relay-go/internal/storage"
+)
+
+// TurnOrchestrator manages the execution of a single turn: provider call, tool dispatch,
+// refresh, and exit logic.
+type TurnOrchestrator struct {
+	workspace         *Workspace
+	eventLog          *storage.KernelEventLog
+	provider          contracts.ProviderProtocol
+	tools             *SessionToolRegistry
+	refreshEnvBuilder func() map[string]string
+	hookScripts       map[string][]HookEntry
+}
+
+// NewTurnOrchestrator creates a turn orchestrator with discovered hook scripts.
+func NewTurnOrchestrator(
+	workspace *Workspace,
+	eventLog *storage.KernelEventLog,
+	provider contracts.ProviderProtocol,
+	tools *SessionToolRegistry,
+	refreshEnvBuilder func() map[string]string,
+) *TurnOrchestrator {
+	t := &TurnOrchestrator{
+		workspace:         workspace,
+		eventLog:          eventLog,
+		provider:          provider,
+		tools:             tools,
+		refreshEnvBuilder: refreshEnvBuilder,
+		hookScripts:       make(map[string][]HookEntry),
+	}
+
+	for _, slot := range []string{HookPreProvider, HookPreTool, HookPostTool, HookShouldStop} {
+		scripts, _ := workspace.HookScripts(slot)
+		t.hookScripts[slot] = scripts
+	}
+	return t
+}
+
+// SessionID returns the session identifier (the session directory name).
+func (t *TurnOrchestrator) SessionID() string {
+	return filepath.Base(t.workspace.SessionDir)
+}
+
+func (t *TurnOrchestrator) normalizeToolArgs(toolCall map[string]any) map[string]any {
+	input, ok := toolCall["input"]
+	if !ok {
+		return map[string]any{}
+	}
+	if args, ok := input.(map[string]any); ok {
+		return args
+	}
+	if s, ok := input.(string); ok {
+		var loaded map[string]any
+		if err := json.Unmarshal([]byte(s), &loaded); err == nil {
+			return loaded
+		}
+	}
+	return map[string]any{}
+}
+
+func (t *TurnOrchestrator) admitToolResult(toolCallID string, content string, isError bool) error {
+	return t.eventLog.AppendMessage(map[string]any{
+		"role": "user",
+		"content": []any{
+			map[string]any{
+				"type":        "tool_result",
+				"tool_use_id": toolCallID,
+				"content":     content,
+				"is_error":    isError,
+			},
+		},
+	})
+}
+
+// --- Hook invocations ---
+
+func (t *TurnOrchestrator) invokePreProvider(providerRequest map[string]any) (map[string]any, error) {
+	entries := t.hookScripts[HookPreProvider]
+	if len(entries) == 0 {
+		return providerRequest, nil
+	}
+	payload := map[string]any{
+		"slot":             HookPreProvider,
+		"provider_request": providerRequest,
+		"session_id":       t.SessionID(),
+	}
+	result, blocked, err := InvokeHooks(entries, payload)
+	if blocked {
+		return nil, fmt.Errorf("pre_provider hook blocked: %w", err)
+	}
+	if err != nil {
+		return providerRequest, nil
+	}
+	if revised, ok := result["provider_request"].(map[string]any); ok {
+		return revised, nil
+	}
+	return providerRequest, nil
+}
+
+func (t *TurnOrchestrator) invokePreTool(toolCall map[string]any) map[string]any {
+	entries := t.hookScripts[HookPreTool]
+	if len(entries) == 0 {
+		return nil
+	}
+	payload := map[string]any{
+		"slot": HookPreTool,
+		"tool_call": map[string]any{
+			"id":    toolCall["id"],
+			"name":  toolCall["name"],
+			"input": t.normalizeToolArgs(toolCall),
+		},
+		"session_id": t.SessionID(),
+	}
+	result, blocked, err := InvokeHooks(entries, payload)
+	if blocked {
+		reason := err.Error()
+		return map[string]any{"blocked": true, "reason": reason}
+	}
+	if err != nil {
+		return nil
+	}
+	if blocked, _ := result["block"].(bool); blocked {
+		reason, _ := result["reason"].(string)
+		if reason == "" {
+			reason = "blocked by hook"
+		}
+		return map[string]any{"blocked": true, "reason": reason}
+	}
+	if args, ok := result["input"].(map[string]any); ok {
+		toolCall["input"] = args
+	}
+	return nil
+}
+
+func (t *TurnOrchestrator) invokePostTool(toolCall map[string]any, toolResult string, isError bool) (string, bool) {
+	entries := t.hookScripts[HookPostTool]
+	if len(entries) == 0 {
+		return toolResult, isError
+	}
+	payload := map[string]any{
+		"slot": HookPostTool,
+		"tool_call": map[string]any{
+			"id":    toolCall["id"],
+			"name":  toolCall["name"],
+			"input": t.normalizeToolArgs(toolCall),
+		},
+		"result":     toolResult,
+		"is_error":   isError,
+		"session_id": t.SessionID(),
+	}
+	result, blocked, err := InvokeHooks(entries, payload)
+	if blocked || err != nil {
+		return toolResult, isError
+	}
+	newResult := toolResult
+	newIsError := isError
+	if v, ok := result["result"].(string); ok {
+		newResult = v
+	}
+	if v, ok := result["is_error"].(bool); ok {
+		newIsError = v
+	}
+	return newResult, newIsError
+}
+
+func (t *TurnOrchestrator) invokeShouldStop(assistantText string, toolResults []map[string]any, contextRecords []map[string]any) *bool {
+	entries := t.hookScripts[HookShouldStop]
+	if len(entries) == 0 {
+		return nil
+	}
+	lastRole := ""
+	if len(contextRecords) > 0 {
+		last := contextRecords[len(contextRecords)-1]
+		if msg, _ := last["message"].(map[string]any); msg != nil {
+			lastRole, _ = msg["role"].(string)
+		}
+	}
+	payload := map[string]any{
+		"slot":           HookShouldStop,
+		"assistant_text": assistantText,
+		"tool_results":   toolResults,
+		"context_summary": map[string]any{
+			"message_count": len(contextRecords),
+			"last_role":     lastRole,
+		},
+		"session_id": t.SessionID(),
+	}
+	result, blocked, _ := InvokeHooks(entries, payload)
+	if blocked {
+		return nil
+	}
+	if stop, ok := result["stop"].(bool); ok {
+		return &stop
+	}
+	return nil
+}
+
+// --- Tool execution ---
+
+func (t *TurnOrchestrator) executeToolCall(toolCall map[string]any) error {
+	preResult := t.invokePreTool(toolCall)
+	if preResult != nil {
+		reason, _ := preResult["reason"].(string)
+		if reason == "" {
+			reason = "blocked"
+		}
+		id, _ := toolCall["id"].(string)
+		return t.admitToolResult(id, reason, true)
+	}
+
+	name, _ := toolCall["name"].(string)
+	name = strings.TrimSpace(name)
+	result := t.tools.Execute(name, t.normalizeToolArgs(toolCall))
+
+	finalContent, finalIsError := t.invokePostTool(toolCall, result.Raw, result.IsError)
+
+	id, _ := toolCall["id"].(string)
+	return t.admitToolResult(id, finalContent, finalIsError)
+}
+
+// --- Main turn loop ---
+
+// ExecuteTurn runs one full turn: provider call, tool dispatch loop, refresh/exit check.
+// Returns true if the session should continue, false to stop.
+func (t *TurnOrchestrator) ExecuteTurn() (bool, error) {
+	for {
+		req, err := t.provider.BuildRequest()
+		if err != nil {
+			return false, fmt.Errorf("build request: %w", err)
+		}
+
+		reqMap := requestToMap(req)
+		reqMap, err = t.invokePreProvider(reqMap)
+		if err != nil {
+			return false, err
+		}
+
+		finalReq := mapToRequest(reqMap)
+		response, err := t.provider.NextResponse(finalReq)
+		if err != nil {
+			return false, contracts.NewProviderUnavailableError("%v", err)
+		}
+
+		// Build the message with metadata from the response
+		assistantMsg := map[string]any{
+			"role":    "assistant",
+			"content": contentBlocksToRaw(response.Content),
+		}
+		if response.Model != "" {
+			assistantMsg["model"] = response.Model
+		}
+		if response.Usage != nil {
+			assistantMsg["usage"] = response.Usage
+		}
+		if response.StopReason != "" {
+			assistantMsg["stopReason"] = response.StopReason
+		}
+
+		// Append as a message entry. events.jsonl is the context source of truth,
+		// so a failed append must fail the turn.
+		if err := t.eventLog.AppendMessage(assistantMsg); err != nil {
+			return false, fmt.Errorf("append assistant message: %w", err)
+		}
+
+		// Separate text blocks from tool_use blocks
+		var textParts []string
+		var toolCalls []map[string]any
+		for _, block := range response.Content {
+			switch block.Type {
+			case "text":
+				textParts = append(textParts, block.Text)
+			case "tool_use":
+				toolCalls = append(toolCalls, map[string]any{
+					"id":    block.ID,
+					"name":  block.Name,
+					"input": block.Input,
+				})
+			}
+		}
+		text := strings.Join(textParts, "")
+
+		if len(toolCalls) == 0 {
+			stripped := strings.TrimSpace(text)
+			if stripped == "refresh" {
+				return false, nil // Caller handles refresh
+			}
+
+			var toolResults []map[string]any
+			hookStop := t.invokeShouldStop(text, toolResults, t.eventLog.Entries())
+			if hookStop != nil {
+				return !*hookStop, nil
+			}
+			return stripped != "exit", nil
+		}
+
+		var toolResultsForStop []map[string]any
+		for _, tc := range toolCalls {
+			if err := t.executeToolCall(tc); err != nil {
+				return false, fmt.Errorf("append tool result: %w", err)
+			}
+			toolResultsForStop = append(toolResultsForStop, map[string]any{
+				"id":   tc["id"],
+				"name": tc["name"],
+			})
+		}
+		// Continue the loop for another provider call with tool results
+	}
+}
+
+func contentBlocksToRaw(blocks []contracts.ContentBlock) []any {
+	raw := make([]any, len(blocks))
+	for i, b := range blocks {
+		rb := map[string]any{"type": b.Type}
+		switch b.Type {
+		case "text":
+			rb["text"] = b.Text
+		case "tool_use":
+			rb["id"] = b.ID
+			rb["name"] = b.Name
+			if b.Input == nil {
+				rb["input"] = map[string]any{}
+			} else {
+				rb["input"] = b.Input
+			}
+		default:
+			if b.Text != "" {
+				rb["text"] = b.Text
+			}
+		}
+		raw[i] = rb
+	}
+	return raw
+}
+
+func requestToMap(req *contracts.ProviderRequest) map[string]any {
+	data, _ := json.Marshal(req)
+	var result map[string]any
+	json.Unmarshal(data, &result)
+	return result
+}
+
+func mapToRequest(m map[string]any) *contracts.ProviderRequest {
+	data, _ := json.Marshal(m)
+	var req contracts.ProviderRequest
+	json.Unmarshal(data, &req)
+	return &req
+}

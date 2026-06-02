@@ -1,0 +1,94 @@
+// Package contracts defines the core data types, error hierarchy, and dependency-inversion
+// interfaces that form the boundary between the kernel and external subsystems (provider, tools, I/O).
+package contracts
+
+// Provider event type constants for the Anthropic-style content block streaming protocol.
+const (
+	EventMessageStart      = "message_start"
+	EventContentBlockStart = "content_block_start"
+	EventContentBlockDelta = "content_block_delta"
+	EventContentBlockStop  = "content_block_stop"
+	EventMessageDelta      = "message_delta"
+	EventMessageStop       = "message_stop"
+	EventError             = "error"
+)
+
+// Kernel event log entry type constants.
+const (
+	KernelEventTypeSession    = "session"
+	KernelEventTypeMessage    = "message"
+	KernelEventTypeCompaction = "compaction"
+)
+
+// Ingress event type constants (stdin → kernel, JSON mode).
+const (
+	IngressTypeIngress   = "ingress"
+	IngressTypeReplay    = "replay"
+	IngressTypeConfigure = "configure"
+)
+
+// Control egress event type constants (kernel → stdout, JSON mode).
+const (
+	EgressTypeReady           = "ready"
+	EgressTypeHistoryBatch    = "history_batch"
+	EgressTypeHistoryBatchEnd = "history_batch_end"
+)
+
+// ContentBlock represents a single content block in an assistant message.
+// Type is "text" or "tool_use".
+type ContentBlock struct {
+	Type  string         `json:"type"`
+	Text  string         `json:"text,omitempty"`
+	ID    string         `json:"id,omitempty"`
+	Name  string         `json:"name,omitempty"`
+	Input map[string]any `json:"input,omitempty"`
+}
+
+// ProviderResponse is the structured result returned by NextResponse.
+type ProviderResponse struct {
+	Content    []ContentBlock `json:"content"`
+	Model      string         `json:"model,omitempty"`
+	Usage      map[string]any `json:"usage,omitempty"`
+	StopReason string         `json:"stop_reason,omitempty"`
+}
+
+// ToolDefinition describes a tool exposed to the LLM provider.
+// Exactly one of Parameters (OpenAI-style JSON Schema) or InputSchema (Anthropic-style) must be set.
+type ToolDefinition struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description,omitempty"`
+	Parameters  map[string]any `json:"parameters,omitempty"`
+	InputSchema map[string]any `json:"input_schema,omitempty"`
+}
+
+// ContextMessage represents a single message in the provider conversation transcript.
+// Format follows the Anthropic Messages API: assistant messages use content blocks,
+// tool results are role="user" with a tool_result content block.
+type ContextMessage struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"`
+}
+
+// ProviderRequest is the complete request sent to the provider process via stdin.
+// Format follows the Anthropic Messages API with system as a top-level field.
+type ProviderRequest struct {
+	System    string           `json:"system"`
+	Messages  []ContextMessage `json:"messages"`
+	Tools     []ToolDefinition `json:"tools,omitempty"`
+	Model     string           `json:"model,omitempty"`
+	MaxTokens int              `json:"max_tokens,omitempty"`
+}
+
+// ProviderEvent is a minimal marker for typed provider response events.
+// Concrete events carry additional fields (delta, tool_call, etc.) and are decoded dynamically.
+type ProviderEvent struct {
+	Type string `json:"type"`
+}
+
+// IngressEvent is a structured control message received from stdin in JSON mode.
+type IngressEvent struct {
+	Type    string `json:"type"`
+	Content string `json:"content,omitempty"`
+	Offset  int    `json:"offset,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
+}

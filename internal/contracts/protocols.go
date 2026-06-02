@@ -1,0 +1,19 @@
+package contracts
+
+// ProviderProtocol is the dependency-inversion boundary for LLM provider backends.
+// Concrete implementations include SubprocessProvider (spawns a provider process).
+type ProviderProtocol interface {
+	// BuildRequest assembles a ProviderRequest from the current session context.
+	BuildRequest() (*ProviderRequest, error)
+
+	// NextResponse sends a payload (or nil for a new turn) to the provider and
+	// returns the structured response with content blocks and metadata.
+	NextResponse(payload *ProviderRequest) (*ProviderResponse, error)
+}
+
+// EgressSink abstracts all kernel output I/O so the engine is decoupled from
+// display formatting and transport concerns.
+type EgressSink interface {
+	OnEvent(event map[string]any)
+	Flush()
+}

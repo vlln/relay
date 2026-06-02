@@ -1,0 +1,4 @@
+/relay-kernel
+*.test
+*.out
+coverage.out
