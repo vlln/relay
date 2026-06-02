@@ -37,7 +37,15 @@ type DirectoryOverlay struct {
 	SystemDir     string
 	ProviderFile  string
 	ComponentsDir string
+	Skills        map[string]SkillDefinition
 	TempRoot      string
+}
+
+// SkillDefinition is a discovered skill visible to the materialized profile.
+type SkillDefinition struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Location    string `json:"location"`
 }
 
 // EffectiveProfile is the fully-resolved profile after merging the overlay chain.
@@ -47,6 +55,7 @@ type EffectiveProfile struct {
 	SystemFile      string            // path to compiled system.md in effective profile
 	ProviderFile    string
 	ComponentsDir   string
+	Skills          map[string]SkillDefinition
 	TempRoots       []string
 }
 
@@ -123,6 +132,7 @@ func buildEffectiveProfile(source, agentsRoot string) (*EffectiveProfile, error)
 	effective := &EffectiveProfile{
 		Metadata:        make(map[string]string),
 		SystemFragments: make(map[string]string),
+		Skills:          make(map[string]SkillDefinition),
 	}
 	for _, overlay := range overlays {
 		mergeOverlay(effective, overlay)
@@ -215,6 +225,15 @@ func loadDirectoryOverlay(source string) (*DirectoryOverlay, error) {
 	componentsDir := filepath.Join(source, "components")
 	if info, err := os.Stat(componentsDir); err == nil && info.IsDir() {
 		overlay.ComponentsDir = componentsDir
+	}
+
+	skillsDir := filepath.Join(source, "skills")
+	if info, err := os.Stat(skillsDir); err == nil && info.IsDir() {
+		skills, err := discoverSkills(skillsDir)
+		if err != nil {
+			return nil, err
+		}
+		overlay.Skills = skills
 	}
 
 	return overlay, nil
@@ -345,6 +364,9 @@ func mergeOverlay(effective *EffectiveProfile, overlay *DirectoryOverlay) {
 	if overlay.ComponentsDir != "" {
 		effective.ComponentsDir = overlay.ComponentsDir
 	}
+	for name, skill := range overlay.Skills {
+		effective.Skills[name] = skill
+	}
 }
 
 func writeEffectiveProfile(target string, effective *EffectiveProfile, profileName string) error {
@@ -354,10 +376,13 @@ func writeEffectiveProfile(target string, effective *EffectiveProfile, profileNa
 	if err := writeAgentMetadata(filepath.Join(target, "agent.json"), effective.Metadata, profileName); err != nil {
 		return err
 	}
-	if err := compileSystemPrompt(filepath.Join(target, "system.md"), effective.SystemFragments); err != nil {
+	if err := compileSystemPrompt(filepath.Join(target, "system.md"), effective.SystemFragments, effective.Skills); err != nil {
 		return err
 	}
 	effective.SystemFile = filepath.Join(target, "system.md")
+	if err := writeSkillsRegistry(filepath.Join(target, "registry", "skills.json"), effective.Skills); err != nil {
+		return err
+	}
 	if effective.ProviderFile == "" {
 		return &AgentProfileError{"effective profile is missing required provider.json"}
 	}
@@ -384,9 +409,9 @@ func writeAgentMetadata(path string, metadata map[string]string, profileName str
 	return os.WriteFile(path, append(data, '\n'), 0644)
 }
 
-func compileSystemPrompt(outputPath string, fragments map[string]string) error {
+func compileSystemPrompt(outputPath string, fragments map[string]string, skills map[string]SkillDefinition) error {
 	if len(fragments) == 0 {
-		return os.WriteFile(outputPath, nil, 0644)
+		return os.WriteFile(outputPath, []byte(renderAvailableSkillsXML(skills)), 0644)
 	}
 
 	names := make([]string, 0, len(fragments))
@@ -420,7 +445,166 @@ func compileSystemPrompt(outputPath string, fragments map[string]string) error {
 	if err != nil {
 		return &AgentProfileError{fmt.Sprintf("system builder failed: %v: %s", err, string(output))}
 	}
-	return nil
+	return appendAvailableSkillsXML(outputPath, skills)
+}
+
+func discoverSkills(skillsDir string) (map[string]SkillDefinition, error) {
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+
+	skills := make(map[string]SkillDefinition)
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		skillDir := filepath.Join(skillsDir, entry.Name())
+		skillFile := filepath.Join(skillDir, "SKILL.md")
+		info, err := os.Stat(skillFile)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		metadata, err := readSkillMetadata(skillFile)
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(metadata["name"])
+		if name == "" {
+			name = entry.Name()
+		}
+		if name == "" {
+			return nil, &AgentProfileError{fmt.Sprintf("skill name must be non-empty in %s", skillFile)}
+		}
+		skills[name] = SkillDefinition{
+			Name:        name,
+			Description: strings.TrimSpace(metadata["description"]),
+			Location:    skillFile,
+		}
+	}
+	return skills, nil
+}
+
+func readSkillMetadata(path string) (map[string]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	content := string(raw)
+	metadata := make(map[string]string)
+	if !strings.HasPrefix(content, "---\n") {
+		return metadata, nil
+	}
+	closing := strings.Index(content[4:], "\n---\n")
+	if closing == -1 {
+		return nil, &AgentProfileError{fmt.Sprintf("skill frontmatter is not closed in %s", path)}
+	}
+	header := content[4 : 4+closing]
+	for _, line := range strings.Split(header, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
+			return nil, &AgentProfileError{fmt.Sprintf("invalid skill frontmatter line in %s: %q", path, line)}
+		}
+		key := strings.TrimSpace(parts[0])
+		value := strings.TrimSpace(parts[1])
+		switch key {
+		case "name", "description":
+			metadata[key] = value
+		default:
+			continue
+		}
+	}
+	return metadata, nil
+}
+
+func writeSkillsRegistry(path string, skills map[string]SkillDefinition) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	names := sortedSkillNames(skills)
+	items := make([]SkillDefinition, 0, len(names))
+	for _, name := range names {
+		items = append(items, skills[name])
+	}
+	payload := map[string]any{"skills": items}
+	data, _ := json.MarshalIndent(payload, "", "  ")
+	return os.WriteFile(path, append(data, '\n'), 0644)
+}
+
+func appendAvailableSkillsXML(path string, skills map[string]SkillDefinition) error {
+	xml := renderAvailableSkillsXML(skills)
+	if strings.TrimSpace(xml) == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	content := strings.TrimRight(string(data), "\n")
+	if content != "" {
+		content += "\n\n"
+	}
+	content += xml
+	return os.WriteFile(path, []byte(content), 0644)
+}
+
+func renderAvailableSkillsXML(skills map[string]SkillDefinition) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<available_skills>\n")
+	for _, name := range sortedSkillNames(skills) {
+		skill := skills[name]
+		b.WriteString("  <skill>\n")
+		b.WriteString("    <name>")
+		b.WriteString(escapeXML(skill.Name))
+		b.WriteString("</name>\n")
+		b.WriteString("    <description>")
+		b.WriteString(escapeXML(skill.Description))
+		b.WriteString("</description>\n")
+		b.WriteString("    <location>")
+		b.WriteString(escapeXML(skill.Location))
+		b.WriteString("</location>\n")
+		b.WriteString("  </skill>\n")
+	}
+	b.WriteString("</available_skills>\n")
+	return b.String()
+}
+
+func sortedSkillNames(skills map[string]SkillDefinition) []string {
+	names := make([]string, 0, len(skills))
+	for name := range skills {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func escapeXML(value string) string {
+	var b strings.Builder
+	for _, r := range value {
+		switch r {
+		case '&':
+			b.WriteString("&amp;")
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		case '"':
+			b.WriteString("&quot;")
+		case '\'':
+			b.WriteString("&apos;")
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func copyComponentsTree(source, target string) error {

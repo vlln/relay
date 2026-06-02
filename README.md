@@ -58,6 +58,9 @@ agent/
 ├── agent.json
 ├── provider.json
 ├── SYSTEM.d/
+├── skills/
+│   └── my-skill/
+│       └── SKILL.md
 └── components/
     ├── pty/
     │   └── tools.json
@@ -134,6 +137,30 @@ agent/
     }
   }
 }
+```
+
+`skills/<name>/SKILL.md` 可以携带轻量 frontmatter：
+
+```md
+---
+name: my-skill
+description: Does something useful
+---
+
+# Usage
+...
+```
+
+Skill 目录可以包含图片、参考资料或可执行程序。materialization 不复制 skill 目录，只生成 `registry/skills.json`，并在最终 `system.md` 末尾追加可用 skill 列表：
+
+```xml
+<available_skills>
+  <skill>
+    <name>my-skill</name>
+    <description>Does something useful</description>
+    <location>/path/to/SKILL.md</location>
+  </skill>
+</available_skills>
 ```
 
 ### 核心抽象

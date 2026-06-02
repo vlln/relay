@@ -32,6 +32,11 @@ The profile symlink points to an effective profile with `provider.json`,
 stdio shape as Claude Code MCP server config: `type`, `command`, `args`, `cwd`,
 and `env`.
 
+Profile `skills/<name>/SKILL.md` files are not copied into the effective profile.
+The materialized profile writes `registry/skills.json` with `name`,
+`description`, and `location`, then appends an `<available_skills>` XML block to
+`system.md`.
+
 ---
 
 ## Persistence: `kernel/events.jsonl`
