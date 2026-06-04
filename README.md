@@ -208,7 +208,24 @@ go build -o relay-kernel ./cmd/relay-kernel/
 
 # 构建（裁减体积）
 go build -ldflags="-s -w" -o relay-kernel ./cmd/relay-kernel/
+
+# 构建并验证容器镜像
+make verify-container-build
 ```
+
+## 容器镜像
+
+`Dockerfile` 构建的是 relay-kernel 运行时镜像。镜像只包含内核二进制；
+agent profile、provider 脚本、LLM 凭据、worker/HPC 凭据和项目文件系统都由
+部署平台挂载或注入。
+
+```bash
+docker build -t relay-go:local .
+docker run --rm -e RELAY_HOME=/relay-home relay-go:local --agent minimal -p "hello"
+```
+
+`make verify-container-build` 会构建镜像并验证镜像内二进制能启动。该 smoke
+不调用真实 provider，因此适合 CI。
 
 ## 设计原则
 

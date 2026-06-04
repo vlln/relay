@@ -1,0 +1,6 @@
+.git
+.github
+relay-kernel
+*.test
+*.out
+coverage.out

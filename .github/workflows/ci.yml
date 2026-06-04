@@ -26,3 +26,5 @@ jobs:
       - name: Build relay kernel
         run: go build -o relay-kernel ./cmd/relay-kernel
 
+      - name: Verify relay kernel image
+        run: make verify-container-build
