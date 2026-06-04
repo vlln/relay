@@ -131,16 +131,13 @@ jobs:
       - name: Verify image signature
         shell: bash
         env:
-          CERT_IDENTITY_REGEXP: ^https://github.com/${{ github.repository }}/.github/workflows/release-image.yml@.*$
           IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+          SIGNING_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           while IFS= read -r tag; do
             if [ -n "$tag" ]; then
-              cosign verify \
-                --certificate-identity-regexp "$CERT_IDENTITY_REGEXP" \
-                --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-                "${tag}@${IMAGE_DIGEST}" >/dev/null
+              IMAGE_REF="${tag}@${IMAGE_DIGEST}" make verify-image-signature
             fi
           done <<< "$IMAGE_TAGS"
