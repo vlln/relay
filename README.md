@@ -240,6 +240,14 @@ smoke 该镜像；通过后才推送镜像。推送时会随镜像发布 BuildKi
 provenance attestation，并使用 GitHub Actions OIDC 进行 Sigstore/cosign
 keyless 签名。签名会在 release job 内按 pushed digest 验证。
 
+部署已发布镜像前，操作员可以用发布 workflow 的 OIDC 身份验证镜像签名：
+
+```bash
+IMAGE_REF=ghcr.io/<owner>/relay-go:<tag> \
+SIGNING_REPOSITORY=<owner>/relay-go \
+make verify-image-signature
+```
+
 ## 设计原则
 
 - **零外部依赖** — 仅使用 Go 标准库

@@ -1,4 +1,4 @@
-.PHONY: test build verify-container-build
+.PHONY: test build verify-container-build verify-image-signature
 
 IMAGE_TAG ?= relay-go:local
 
@@ -10,3 +10,6 @@ build:
 
 verify-container-build:
 	./scripts/verify-container-build.sh
+
+verify-image-signature:
+	./scripts/verify-image-signature.sh
