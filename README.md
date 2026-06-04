@@ -227,6 +227,17 @@ docker run --rm -e RELAY_HOME=/relay-home relay-go:local --agent minimal -p "hel
 `make verify-container-build` 会构建镜像并验证镜像内二进制能启动。该 smoke
 不调用真实 provider，因此适合 CI。
 
+`.github/workflows/release-image.yml` 会在版本 tag（例如 `v0.1.0`）或手动
+dispatch 时发布镜像到：
+
+```text
+ghcr.io/<owner>/relay-go
+```
+
+release workflow 会随镜像发布 BuildKit SBOM 和 provenance attestation，并使用
+GitHub Actions OIDC 进行 Sigstore/cosign keyless 签名。签名会在 release job 内
+按 pushed digest 验证。
+
 ## 设计原则
 
 - **零外部依赖** — 仅使用 Go 标准库
