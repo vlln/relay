@@ -2,8 +2,16 @@
 set -euo pipefail
 
 IMAGE_TAG="${IMAGE_TAG:-relay-go:local}"
+SKIP_BUILD="${SKIP_BUILD:-0}"
 
-docker build -t "$IMAGE_TAG" .
+if [ "$SKIP_BUILD" = "1" ]; then
+  if ! docker image inspect "$IMAGE_TAG" >/dev/null 2>&1; then
+    printf 'image %s does not exist; unset SKIP_BUILD or build it first\n' "$IMAGE_TAG" >&2
+    exit 1
+  fi
+else
+  docker build -t "$IMAGE_TAG" .
+fi
 
 set +e
 output="$(docker run --rm "$IMAGE_TAG" --agent missing -p "hello" 2>&1)"
