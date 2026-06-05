@@ -1,6 +1,8 @@
-.PHONY: test kernel-test gateway-test vet kernel-vet gateway-vet build kernel-build gateway-build verify-container-build verify-image-signature
+.PHONY: test kernel-test gateway-test vet kernel-vet gateway-vet build kernel-build gateway-build verify-container-build verify-kernel-container-build verify-gateway-container-build verify-image-signature
 
 IMAGE_TAG ?= relay-go:local
+GATEWAY_IMAGE_TAG ?= relay-provider-gateway:local
+GATEWAY_SKIP_BUILD ?= 0
 
 test: kernel-test gateway-test
 
@@ -26,8 +28,13 @@ kernel-build:
 gateway-build:
 	cd provider-gateway && go build -o relay-provider-gateway ./cmd/relay-provider-gateway
 
-verify-container-build:
+verify-container-build: verify-kernel-container-build verify-gateway-container-build
+
+verify-kernel-container-build:
 	./scripts/verify-container-build.sh
+
+verify-gateway-container-build:
+	IMAGE_TAG="$(GATEWAY_IMAGE_TAG)" SKIP_BUILD="$(GATEWAY_SKIP_BUILD)" provider-gateway/scripts/verify-container-build.sh
 
 verify-image-signature:
 	./scripts/verify-image-signature.sh

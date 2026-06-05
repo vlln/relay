@@ -32,5 +32,5 @@ jobs:
       - name: Verify provider gateway standalone build
         run: provider-gateway/scripts/verify-build.sh
 
-      - name: Verify relay kernel image
+      - name: Verify container images
         run: make verify-container-build

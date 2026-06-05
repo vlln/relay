@@ -96,7 +96,7 @@ jobs:
         env:
           IMAGE_TAG: ${{ steps.scan.outputs.tag }}
           SKIP_BUILD: "1"
-        run: make verify-container-build
+        run: make verify-kernel-container-build
 
       - name: Build and push image
         id: build

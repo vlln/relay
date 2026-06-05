@@ -135,6 +135,7 @@ kernel.
 
 ```bash
 ./scripts/verify-build.sh
+./scripts/verify-container-build.sh
 go test ./...
 go vet ./...
 go build -o relay-provider-gateway ./cmd/relay-provider-gateway

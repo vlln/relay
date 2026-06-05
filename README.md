@@ -232,7 +232,7 @@ make kernel-build
 # 只构建 Provider Gateway
 make gateway-build
 
-# 构建并验证容器镜像
+# 构建并验证 kernel 与 Provider Gateway 容器镜像
 make verify-container-build
 ```
 
@@ -247,9 +247,10 @@ docker build -t relay-go:local .
 docker run --rm -e RELAY_HOME=/relay-home relay-go:local --agent minimal -p "hello"
 ```
 
-`make verify-container-build` 会构建镜像并验证镜像内二进制能启动。该 smoke
-不调用真实 provider，因此适合 CI。发布流程复用已构建镜像时可以设置
-`SKIP_BUILD=1 IMAGE_TAG=<tag> make verify-container-build`。
+`make verify-container-build` 会构建 kernel 与 Provider Gateway 镜像，并验证
+镜像内二进制能启动。该 smoke 不调用真实 provider，因此适合 CI。发布流程复用
+已构建 kernel 镜像时可以设置
+`SKIP_BUILD=1 IMAGE_TAG=<tag> make verify-kernel-container-build`。
 
 `.github/workflows/release-image.yml` 会在版本 tag（例如 `v0.1.0`）或手动
 dispatch 时发布镜像到：
