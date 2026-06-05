@@ -1,0 +1,112 @@
+package drivers
+
+import (
+	"strings"
+	"testing"
+
+	"relay-provider-gateway/internal/protocol"
+)
+
+func TestReadOpenAIChatSSETextAndReasoning(t *testing.T) {
+	input := strings.NewReader(strings.Join([]string{
+		`data: {"model":"provider-model","choices":[{"delta":{"reasoning_content":"think "}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"reasoning_content":"more"}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":"Hello"}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+
+	events, err := readOpenAIChatSSE(input, "fallback-model")
+	if err != nil {
+		t.Fatalf("readOpenAIChatSSE: %v", err)
+	}
+	assertEvent(t, events, 0, "message_start", -1)
+	assertEvent(t, events, 1, "content_block_start", 0)
+	assertEvent(t, events, 2, "content_block_delta", 0)
+	assertEvent(t, events, 3, "content_block_delta", 0)
+	assertEvent(t, events, 4, "content_block_start", 1)
+	assertEvent(t, events, 5, "content_block_delta", 1)
+	assertEvent(t, events, 6, "content_block_delta", 1)
+	assertEvent(t, events, 7, "content_block_stop", 0)
+	assertEvent(t, events, 8, "content_block_stop", 1)
+	assertEvent(t, events, 9, "message_delta", -1)
+	assertEvent(t, events, 10, "message_stop", -1)
+
+	msg := events[0]["message"].(map[string]any)
+	if msg["model"] != "provider-model" {
+		t.Fatalf("message model = %#v", msg["model"])
+	}
+	thinkingDelta := events[2]["delta"].(map[string]any)
+	if thinkingDelta["type"] != "thinking_delta" || thinkingDelta["thinking"] != "think " {
+		t.Fatalf("thinking delta = %#v", thinkingDelta)
+	}
+	textDelta := events[6]["delta"].(map[string]any)
+	if textDelta["type"] != "text_delta" || textDelta["text"] != " world" {
+		t.Fatalf("text delta = %#v", textDelta)
+	}
+	messageDelta := events[9]["delta"].(map[string]any)
+	if messageDelta["stop_reason"] != "end_turn" {
+		t.Fatalf("message delta = %#v", messageDelta)
+	}
+	usage := events[9]["usage"].(map[string]any)
+	if usage["prompt_tokens"].(float64) != 3 || usage["completion_tokens"].(float64) != 4 {
+		t.Fatalf("usage = %#v", usage)
+	}
+}
+
+func TestReadOpenAIChatSSEToolCalls(t *testing.T) {
+	input := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"I will call a tool."}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_file","arguments":"{\"path\""}}]}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\"README.md\"}"}}]},"finish_reason":"tool_calls"}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+
+	events, err := readOpenAIChatSSE(input, "fallback-model")
+	if err != nil {
+		t.Fatalf("readOpenAIChatSSE: %v", err)
+	}
+	assertEvent(t, events, 1, "content_block_start", 0)
+	assertEvent(t, events, 2, "content_block_delta", 0)
+	assertEvent(t, events, 3, "content_block_stop", 0)
+	assertEvent(t, events, 4, "content_block_start", 1)
+	assertEvent(t, events, 5, "content_block_delta", 1)
+	assertEvent(t, events, 6, "content_block_stop", 1)
+	assertEvent(t, events, 7, "message_delta", -1)
+	assertEvent(t, events, 8, "message_stop", -1)
+
+	block := events[4]["content_block"].(map[string]any)
+	if block["type"] != "tool_use" || block["id"] != "call_1" || block["name"] != "read_file" {
+		t.Fatalf("tool block = %#v", block)
+	}
+	delta := events[5]["delta"].(map[string]any)
+	if delta["type"] != "input_json_delta" || delta["partial_json"] != `{"path":"README.md"}` {
+		t.Fatalf("tool delta = %#v", delta)
+	}
+	messageDelta := events[7]["delta"].(map[string]any)
+	if messageDelta["stop_reason"] != "tool_use" {
+		t.Fatalf("message delta = %#v", messageDelta)
+	}
+}
+
+func assertEvent(t *testing.T, events []protocol.Event, index int, eventType string, blockIndex int) {
+	t.Helper()
+	if len(events) <= index {
+		t.Fatalf("missing event %d in %#v", index, events)
+	}
+	if events[index]["type"] != eventType {
+		t.Fatalf("event[%d] type = %#v, want %q: %#v", index, events[index]["type"], eventType, events[index])
+	}
+	if blockIndex >= 0 && intFromAny(events[index]["index"]) != blockIndex {
+		t.Fatalf("event[%d] index = %#v, want %d: %#v", index, events[index]["index"], blockIndex, events[index])
+	}
+}

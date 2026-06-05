@@ -17,6 +17,8 @@ func New(name string) (Driver, error) {
 		return Fake{}, nil
 	case "anthropic":
 		return Anthropic{}, nil
+	case "openai-chat":
+		return OpenAIChat{}, nil
 	default:
 		return nil, ErrUnsupportedDriver(name)
 	}

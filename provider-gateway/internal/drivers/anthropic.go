@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -23,12 +22,9 @@ func (Anthropic) Generate(ctx context.Context, resolved config.Resolved, req pro
 	if baseURL == "" {
 		baseURL = "https://api.anthropic.com"
 	}
-	apiKey := resolved.Channel.APIKey
-	if apiKey == "" && resolved.Channel.APIKeyEnv != "" {
-		apiKey = os.Getenv(resolved.Channel.APIKeyEnv)
-	}
-	if apiKey == "" {
-		return nil, fmt.Errorf("missing API key for channel")
+	apiKey, err := channelAPIKey(resolved.Channel)
+	if err != nil {
+		return nil, err
 	}
 
 	payload := buildAnthropicPayload(resolved, req)

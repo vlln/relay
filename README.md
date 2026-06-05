@@ -101,6 +101,9 @@ agent/
 }
 ```
 
+Provider Gateway 自身的模型别名、渠道、driver 与凭据配置见
+`provider-gateway/README.md`。
+
 `components/<name>/tools.json`:
 
 ```json
