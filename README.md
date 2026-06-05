@@ -253,21 +253,27 @@ docker run --rm -e RELAY_HOME=/relay-home relay-go:local --agent minimal -p "hel
 `SKIP_BUILD=1 IMAGE_TAG=<tag> make verify-kernel-container-build`。
 
 `.github/workflows/release-image.yml` 会在版本 tag（例如 `v0.1.0`）或手动
-dispatch 时发布镜像到：
+dispatch 时发布两个镜像到：
 
 ```text
 ghcr.io/<owner>/relay-go
+ghcr.io/<owner>/relay-provider-gateway
 ```
 
-release workflow 会先构建本地镜像，使用 Trivy 阻断 HIGH/CRITICAL 漏洞，并
-smoke 该镜像；通过后才推送镜像。推送时会随镜像发布 BuildKit SBOM 和
-provenance attestation，并使用 GitHub Actions OIDC 进行 Sigstore/cosign
-keyless 签名。签名会在 release job 内按 pushed digest 验证。
+release workflow 会分别构建 kernel 与 Provider Gateway 镜像，使用 Trivy
+阻断 HIGH/CRITICAL 漏洞，并 smoke 对应镜像；通过后才推送镜像。推送时会随
+镜像发布 BuildKit SBOM 和 provenance attestation，并使用 GitHub Actions OIDC
+进行 Sigstore/cosign keyless 签名。签名会在 release job 内按 pushed digest
+验证。
 
 部署已发布镜像前，操作员可以用发布 workflow 的 OIDC 身份验证镜像签名：
 
 ```bash
 IMAGE_REF=ghcr.io/<owner>/relay-go:<tag> \
+SIGNING_REPOSITORY=<owner>/relay-go \
+make verify-image-signature
+
+IMAGE_REF=ghcr.io/<owner>/relay-provider-gateway:<tag> \
 SIGNING_REPOSITORY=<owner>/relay-go \
 make verify-image-signature
 ```
