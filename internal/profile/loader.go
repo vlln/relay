@@ -35,7 +35,7 @@ type DirectoryOverlay struct {
 	SourceRoot    string
 	Metadata      map[string]string
 	SystemDir     string
-	ProviderFile  string
+	ModelFile     string
 	ComponentsDir string
 	Skills        map[string]SkillDefinition
 	TempRoot      string
@@ -53,7 +53,7 @@ type EffectiveProfile struct {
 	Metadata        map[string]string
 	SystemFragments map[string]string // name -> source path (intermediate, compiled to SystemFile)
 	SystemFile      string            // path to compiled system.md in effective profile
-	ProviderFile    string
+	ModelFile       string
 	ComponentsDir   string
 	Skills          map[string]SkillDefinition
 	TempRoots       []string
@@ -217,9 +217,9 @@ func loadDirectoryOverlay(source string) (*DirectoryOverlay, error) {
 		overlay.SystemDir = systemDir
 	}
 
-	providerFile := filepath.Join(source, "provider.json")
-	if info, err := os.Stat(providerFile); err == nil && !info.IsDir() {
-		overlay.ProviderFile = providerFile
+	modelFile := filepath.Join(source, "model.json")
+	if info, err := os.Stat(modelFile); err == nil && !info.IsDir() {
+		overlay.ModelFile = modelFile
 	}
 
 	componentsDir := filepath.Join(source, "components")
@@ -358,8 +358,8 @@ func mergeOverlay(effective *EffectiveProfile, overlay *DirectoryOverlay) {
 			}
 		}
 	}
-	if overlay.ProviderFile != "" {
-		effective.ProviderFile = overlay.ProviderFile
+	if overlay.ModelFile != "" {
+		effective.ModelFile = overlay.ModelFile
 	}
 	if overlay.ComponentsDir != "" {
 		effective.ComponentsDir = overlay.ComponentsDir
@@ -383,10 +383,10 @@ func writeEffectiveProfile(target string, effective *EffectiveProfile, profileNa
 	if err := writeSkillsRegistry(filepath.Join(target, "registry", "skills.json"), effective.Skills); err != nil {
 		return err
 	}
-	if effective.ProviderFile == "" {
-		return &AgentProfileError{"effective profile is missing required provider.json"}
+	if effective.ModelFile == "" {
+		return &AgentProfileError{"effective profile is missing required model.json"}
 	}
-	if err := copyFile(effective.ProviderFile, filepath.Join(target, "provider.json")); err != nil {
+	if err := copyFile(effective.ModelFile, filepath.Join(target, "model.json")); err != nil {
 		return err
 	}
 	if err := copyComponentsTree(effective.ComponentsDir, filepath.Join(target, "components")); err != nil {

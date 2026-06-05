@@ -31,7 +31,7 @@ type Workspace struct {
 	ProviderDir          string
 	ProviderStreamFile   string
 	SystemFile           string
-	ProviderConfigFile   string
+	ModelConfigFile      string
 	ProfileComponentsDir string
 }
 
@@ -58,7 +58,7 @@ func NewWorkspace(profileDir, sessionDir string) (*Workspace, error) {
 		ProviderDir:          filepath.Join(sessionDir, "provider"),
 		ProviderStreamFile:   filepath.Join(sessionDir, "provider", "stream.jsonl"),
 		SystemFile:           filepath.Join(sessionDir, "profile", "system.md"),
-		ProviderConfigFile:   filepath.Join(sessionDir, "profile", "provider.json"),
+		ModelConfigFile:      filepath.Join(sessionDir, "profile", "model.json"),
 		ProfileComponentsDir: filepath.Join(sessionDir, "profile", "components"),
 	}
 

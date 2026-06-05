@@ -26,11 +26,10 @@ session/
 └── profile/ → symlink        ← agent profile
 ```
 
-The profile symlink points to an effective profile with `provider.json`,
-`SYSTEM.d` compiled into `system.md`, and component declarations under
-`components/<name>/{tools,hooks,mcps}.json`. Process declarations use the same
-stdio shape as Claude Code MCP server config: `type`, `command`, `args`, `cwd`,
-and `env`.
+The profile symlink points to an effective profile with `model.json`, `SYSTEM.d`
+compiled into `system.md`, and component declarations under
+`components/<name>/{tools,hooks,mcps}.json`. Real provider channels, API keys,
+endpoints, and protocol drivers are handled by the global Provider Gateway.
 
 Profile `skills/<name>/SKILL.md` files are not copied into the effective profile.
 The materialized profile writes `registry/skills.json` with `name`,

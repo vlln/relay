@@ -1,7 +1,7 @@
 package contracts
 
 // ProviderProtocol is the dependency-inversion boundary for LLM provider backends.
-// Concrete implementations include SubprocessProvider (spawns a provider process).
+// Concrete implementations include GatewayProvider (calls the global provider gateway).
 type ProviderProtocol interface {
 	// BuildRequest assembles a ProviderRequest from the current session context.
 	BuildRequest() (*ProviderRequest, error)

@@ -65,13 +65,12 @@ func (e *KernelEngine) Init() error {
 		return fmt.Errorf("create stream store: %w", err)
 	}
 
-	p, err := provider.NewSubprocessProvider(
-		e.Workspace.ProviderConfigFile,
+	p, err := provider.NewGatewayProvider(
+		e.Workspace.ModelConfigFile,
 		e.Workspace.SystemFile,
 		e.EventLog,
 		streamStore,
 		e.Workspace.ProviderDir,
-		"",
 		e.Tools.Definitions,
 	)
 	if err != nil {

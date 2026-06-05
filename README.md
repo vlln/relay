@@ -41,7 +41,7 @@ relay-go/
     ├── runtime/                       # 前台进程追踪、SIGINT 路由、EgressSink 实现
     ├── lifecycle/                     # refresh 流程的 re-exec
     ├── profile/                       # Agent profile 加载、继承链、哈希缓存
-    ├── provider/                      # SubprocessProvider（重试、NDJSON 流式）
+    ├── provider/                      # Provider Gateway client（重试、NDJSON 流式）
     └── session/                       # Workspace、上下文状态、工具注册、Hook、编排器、引擎
 ```
 
@@ -51,12 +51,12 @@ relay-go/
 
 ### Agent Profile
 
-Agent profile 使用声明式 JSON 启动子进程，进程字段对齐 Claude Code MCP 的 stdio 配置：`type`、`command`、`args`、`cwd`、`env`。需要脚本时，直接在 `command` 中引用脚本路径。
+Agent profile 定义模型别名、系统提示、skills 与 components。真实 API 渠道、key、endpoint 和协议映射由全局 Provider Gateway 管理。
 
 ```
 agent/
 ├── agent.json
-├── provider.json
+├── model.json
 ├── SYSTEM.d/
 ├── skills/
 │   └── my-skill/
@@ -70,17 +70,34 @@ agent/
         └── mcps.json
 ```
 
-`provider.json`:
+`model.json`:
 
 ```json
 {
-  "type": "stdio",
-  "command": "./provider/run",
-  "args": [],
-  "env": {},
-  "timeoutSec": 600,
-  "maxAttempts": 1,
-  "baseDelayMs": 0
+  "model": "reasoning-large",
+  "options": {
+    "maxTokens": 4096,
+    "reasoning": {
+      "enabled": true,
+      "effort": "high",
+      "display": "summary"
+    }
+  }
+}
+```
+
+全局 provider gateway 启动配置位于 `~/.relay/config.json`：
+
+```json
+{
+  "providerGateway": {
+    "type": "stdio",
+    "command": "relay-provider-gateway",
+    "args": ["serve", "--stdio"],
+    "timeoutSec": 600,
+    "maxAttempts": 3,
+    "baseDelayMs": 200
+  }
 }
 ```
 
@@ -165,7 +182,7 @@ Skill 目录可以包含图片、参考资料或可执行程序。materializatio
 
 ### 核心抽象
 
-- **ProviderProtocol** — LLM provider 的依赖反转边界。实现：`SubprocessProvider`（派生 provider 子进程，stdin/stdout NDJSON 通信）
+- **ProviderProtocol** — LLM provider 的依赖反转边界。实现：`GatewayProvider`（调用全局 Provider Gateway，stdin/stdout NDJSON 通信）
 - **EgressSink** — 输出汇聚接口，三种实现：`TextEgressSink`（纯文本）、`StreamJsonEgressSink`（每行 JSON）、`JsonBufferEgressSink`（缓冲 JSON 数组）
 - **SessionToolRegistry** — 工具发现、校验、长驻运行时生命周期管理
 - **TurnOrchestrator** — 单次 turn 循环：提交上下文 → provider 调用 → 工具执行 → 上下文更新 → refresh/exit/continue

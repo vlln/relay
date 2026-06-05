@@ -77,6 +77,36 @@ type ProviderRequest struct {
 	Tools     []ToolDefinition `json:"tools,omitempty"`
 	Model     string           `json:"model,omitempty"`
 	MaxTokens int              `json:"max_tokens,omitempty"`
+	Options   ModelOptions     `json:"options,omitempty"`
+}
+
+// ModelConfig is the agent-facing model selection contract.
+type ModelConfig struct {
+	Model   string       `json:"model"`
+	Options ModelOptions `json:"options,omitempty"`
+}
+
+// ModelOptions captures model behavior preferences while hiding provider channels.
+type ModelOptions struct {
+	MaxTokens       int            `json:"maxTokens,omitempty"`
+	Sampling        Sampling       `json:"sampling,omitempty"`
+	Reasoning       Reasoning      `json:"reasoning,omitempty"`
+	ToolChoice      map[string]any `json:"toolChoice,omitempty"`
+	ResponseFormat  map[string]any `json:"responseFormat,omitempty"`
+	ProviderOptions map[string]any `json:"providerOptions,omitempty"`
+}
+
+type Sampling struct {
+	Temperature   *float64 `json:"temperature,omitempty"`
+	TopP          *float64 `json:"topP,omitempty"`
+	StopSequences []string `json:"stopSequences,omitempty"`
+}
+
+type Reasoning struct {
+	Enabled      *bool  `json:"enabled,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	BudgetTokens int    `json:"budgetTokens,omitempty"`
+	Display      string `json:"display,omitempty"`
 }
 
 // ProviderEvent is a minimal marker for typed provider response events.

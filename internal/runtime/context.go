@@ -13,10 +13,10 @@ import (
 // ForegroundTracker is a global tracker for the currently-running foreground child process.
 // It is used to route SIGINT to the correct process group.
 type foregroundTracker struct {
-	mu                      sync.Mutex
-	foregroundPID           int
-	lastInterruptTargetPID  int
-	hasInterruptTarget      bool
+	mu                     sync.Mutex
+	foregroundPID          int
+	lastInterruptTargetPID int
+	hasInterruptTarget     bool
 }
 
 var tracker = &foregroundTracker{}

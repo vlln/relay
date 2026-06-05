@@ -1,4 +1,5 @@
 /relay-kernel
+/provider-gateway/relay-provider-gateway
 *.test
 *.out
 coverage.out

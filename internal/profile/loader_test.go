@@ -14,7 +14,7 @@ func TestMaterializeEffectiveProfileWritesSkillsRegistryAndSystemXML(t *testing.
 	agentDir := filepath.Join(agentsRoot, "coder")
 
 	writeFile(t, filepath.Join(agentDir, "agent.json"), `{"name":"coder"}`)
-	writeFile(t, filepath.Join(agentDir, "provider.json"), `{"type":"stdio","command":"echo"}`)
+	writeFile(t, filepath.Join(agentDir, "model.json"), `{"model":"test-model"}`)
 	writeFile(t, filepath.Join(agentDir, "SYSTEM.d", "10-base.md"), "Base system.\n")
 	writeFile(t, filepath.Join(agentDir, "skills", "my-skill", "SKILL.md"), `---
 name: my-skill
@@ -59,13 +59,13 @@ func TestMaterializeEffectiveProfileChildSkillOverridesParent(t *testing.T) {
 	childDir := filepath.Join(agentsRoot, "child")
 
 	writeFile(t, filepath.Join(parentDir, "agent.json"), `{"name":"base"}`)
-	writeFile(t, filepath.Join(parentDir, "provider.json"), `{"type":"stdio","command":"echo"}`)
+	writeFile(t, filepath.Join(parentDir, "model.json"), `{"model":"parent-model"}`)
 	writeFile(t, filepath.Join(parentDir, "skills", "shared", "SKILL.md"), `---
 description: parent skill
 ---
 `)
 	writeFile(t, filepath.Join(childDir, "agent.json"), `{"name":"child","extends":"base"}`)
-	writeFile(t, filepath.Join(childDir, "provider.json"), `{"type":"stdio","command":"echo"}`)
+	writeFile(t, filepath.Join(childDir, "model.json"), `{"model":"child-model"}`)
 	writeFile(t, filepath.Join(childDir, "skills", "shared", "SKILL.md"), `---
 description: child skill
 ---

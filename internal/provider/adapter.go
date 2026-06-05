@@ -1,5 +1,5 @@
-// Package provider implements the SubprocessProvider, which wraps an external
-// provider process and implements the ProviderProtocol interface.
+// Package provider implements the ProviderProtocol client for the external
+// relay-provider-gateway process.
 package provider
 
 import (
@@ -16,96 +16,91 @@ import (
 	"relay-go/internal/storage"
 )
 
-// Default retry policy values.
 const (
 	DefaultTimeoutSec  = 600.0
 	DefaultMaxAttempts = 1
 	DefaultBaseDelayMs = 0
+	DefaultMaxTokens   = 4096
 )
 
-// RetryPolicy controls provider invocation retry behavior.
 type RetryPolicy struct {
 	TimeoutSec  float64
 	MaxAttempts int
 	BaseDelayMs int
 }
 
-// SubprocessProvider implements ProviderProtocol by spawning a provider subprocess.
-type SubprocessProvider struct {
-	process        contracts.ProcessSpec
+type GatewayProvider struct {
+	gateway        contracts.ProcessSpec
 	baseDir        string
+	modelConfig    contracts.ModelConfig
 	systemFile     string
 	retryPolicy    RetryPolicy
 	eventLog       *storage.KernelEventLog
 	streamStore    *storage.AppendOnlyRecordStore
 	errorLogDir    string
-	model          string
 	tools          []contracts.ToolDefinition
 	streamCallback func(map[string]any)
 	invoker        ipc.SubprocessInvoker
 }
 
-// NewSubprocessProvider creates a provider that communicates with an external process.
-func NewSubprocessProvider(
-	configFile string,
+func NewGatewayProvider(
+	modelFile string,
 	systemFile string,
 	eventLog *storage.KernelEventLog,
 	streamStore *storage.AppendOnlyRecordStore,
 	errorLogDir string,
-	model string,
 	tools []contracts.ToolDefinition,
-) (*SubprocessProvider, error) {
-	process, retry, err := readProviderConfig(configFile)
+) (*GatewayProvider, error) {
+	modelConfig, err := readModelConfig(modelFile)
 	if err != nil {
 		return nil, err
 	}
-	return &SubprocessProvider{
-		process:     process,
-		baseDir:     filepath.Dir(configFile),
+	gateway, retry, configPath, err := readGatewayConfig()
+	if err != nil {
+		return nil, err
+	}
+	return &GatewayProvider{
+		gateway:     gateway,
+		baseDir:     filepath.Dir(configPath),
+		modelConfig: modelConfig,
 		systemFile:  systemFile,
 		retryPolicy: retry,
 		eventLog:    eventLog,
 		streamStore: streamStore,
 		errorLogDir: errorLogDir,
-		model:       model,
 		tools:       tools,
 	}, nil
 }
 
-// SetStreamEventCallback sets a callback invoked for each provider stream event.
-func (p *SubprocessProvider) SetStreamEventCallback(cb func(map[string]any)) {
+func (p *GatewayProvider) SetStreamEventCallback(cb func(map[string]any)) {
 	p.streamCallback = cb
 }
 
-// DefaultMaxTokens is the default max_tokens sent in provider requests.
-const DefaultMaxTokens = 4096
-
-// BuildRequest assembles a ProviderRequest in Anthropic Messages API format.
-func (p *SubprocessProvider) BuildRequest() (*contracts.ProviderRequest, error) {
+func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
 	systemPrompt, err := readSystemFile(p.systemFile)
 	if err != nil {
 		return nil, fmt.Errorf("read system file: %w", err)
 	}
-
-	messages, err := p.iterMessages()
+	messages, err := p.eventLog.MessagesForContext()
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
-
-	req := &contracts.ProviderRequest{
+	options := p.modelConfig.Options
+	maxTokens := options.MaxTokens
+	if maxTokens == 0 {
+		maxTokens = DefaultMaxTokens
+	}
+	return &contracts.ProviderRequest{
 		System:    systemPrompt,
 		Messages:  messages,
 		Tools:     p.tools,
-		MaxTokens: DefaultMaxTokens,
-	}
-	if p.model != "" {
-		req.Model = p.model
-	}
-	return req, nil
+		Model:     p.modelConfig.Model,
+		MaxTokens: maxTokens,
+		Options:   options,
+	}, nil
 }
 
-// NextResponse sends a payload to the provider and decodes the response.
-func (p *SubprocessProvider) NextResponse(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+func (p *GatewayProvider) NextResponse(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
 	if payload == nil {
 		var err error
 		payload, err = p.BuildRequest()
@@ -120,18 +115,70 @@ func (p *SubprocessProvider) NextResponse(payload *contracts.ProviderRequest) (*
 	return p.collectResponse(events)
 }
 
-func (p *SubprocessProvider) traceLog() string {
+func (p *GatewayProvider) traceLog() string {
 	if p.errorLogDir == "" {
 		return ""
 	}
 	return filepath.Join(p.errorLogDir, "provider.err.log")
 }
 
-func (p *SubprocessProvider) iterMessages() ([]contracts.ContextMessage, error) {
-	return p.eventLog.MessagesForContext()
+func (p *GatewayProvider) invokeWithRetry(payload *contracts.ProviderRequest) ([]map[string]any, error) {
+	traceLog := p.traceLog()
+	var lastErr error
+	for attempt := 1; attempt <= p.retryPolicy.MaxAttempts; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(),
+			time.Duration(p.retryPolicy.TimeoutSec*float64(time.Second)))
+
+		request := map[string]any{
+			"type":    "generate",
+			"request": mapToAny(payload),
+		}
+		opts := ipc.InvokeOptions{
+			CWD:      p.gateway.WorkingDir(p.baseDir),
+			Env:      p.gateway.EnvPairs(nil),
+			TraceLog: traceLog,
+		}
+		argv := p.gateway.Argv(p.baseDir)
+
+		var events []map[string]any
+		var err error
+		if p.streamCallback != nil {
+			events, err = p.invoker.InvokeNDJSONStream(ctx, argv, request, opts, p.streamCallback)
+		} else {
+			events, err = p.invoker.InvokeNDJSON(ctx, argv, request, opts)
+		}
+		cancel()
+
+		if err == nil {
+			return events, nil
+		}
+		if _, isIPC := err.(*contracts.IPCError); !isIPC {
+			if _, isIPCTimeout := err.(*contracts.IPCTimeoutError); !isIPCTimeout {
+				if _, isIPCDisconnected := err.(*contracts.IPCDisconnectedError); !isIPCDisconnected {
+					return nil, err
+				}
+			}
+		}
+		lastErr = err
+		p.streamStore.Append(map[string]any{
+			"type":    "retry",
+			"attempt": attempt,
+			"content": err.Error(),
+		})
+		if attempt >= p.retryPolicy.MaxAttempts {
+			break
+		}
+		if p.retryPolicy.BaseDelayMs > 0 {
+			time.Sleep(time.Duration(p.retryPolicy.BaseDelayMs) * time.Millisecond)
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("gateway invocation failed without error")
 }
 
-func (p *SubprocessProvider) collectResponse(events []map[string]any) (*contracts.ProviderResponse, error) {
+func (p *GatewayProvider) collectResponse(events []map[string]any) (*contracts.ProviderResponse, error) {
 	type blockAccum struct {
 		blockType string
 		id        string
@@ -149,7 +196,6 @@ func (p *SubprocessProvider) collectResponse(events []map[string]any) (*contract
 	for _, event := range events {
 		p.streamStore.Append(event)
 		eventType, _ := event["type"].(string)
-
 		switch eventType {
 		case contracts.EventMessageStart:
 			if msg, ok := event["message"].(map[string]any); ok {
@@ -157,7 +203,6 @@ func (p *SubprocessProvider) collectResponse(events []map[string]any) (*contract
 					model = m
 				}
 			}
-
 		case contracts.EventContentBlockStart:
 			cb, _ := event["content_block"].(map[string]any)
 			if cb == nil {
@@ -175,7 +220,6 @@ func (p *SubprocessProvider) collectResponse(events []map[string]any) (*contract
 			}
 			blocksByIndex[index] = ba
 			blockOrder = append(blockOrder, index)
-
 		case contracts.EventContentBlockDelta:
 			index := eventIndex(event)
 			ba, ok := blocksByIndex[index]
@@ -192,15 +236,18 @@ func (p *SubprocessProvider) collectResponse(events []map[string]any) (*contract
 				if text, ok := delta["text"].(string); ok && text != "" {
 					ba.textParts = append(ba.textParts, text)
 				}
+			case "thinking_delta":
+				if text, ok := delta["thinking"].(string); ok && text != "" {
+					ba.textParts = append(ba.textParts, text)
+				} else if text, ok := delta["text"].(string); ok && text != "" {
+					ba.textParts = append(ba.textParts, text)
+				}
 			case "input_json_delta":
 				if pj, ok := delta["partial_json"].(string); ok && pj != "" {
 					ba.jsonParts = append(ba.jsonParts, pj)
 				}
 			}
-
 		case contracts.EventContentBlockStop:
-		// Block already accumulated; finalized on output
-
 		case contracts.EventMessageDelta:
 			if d, ok := event["delta"].(map[string]any); ok {
 				if sr, ok := d["stop_reason"].(string); ok {
@@ -212,13 +259,9 @@ func (p *SubprocessProvider) collectResponse(events []map[string]any) (*contract
 					usage = um
 				}
 			}
-
 		case contracts.EventMessageStop:
 			stopped = true
-
 		case "ping":
-			// No-op: keep-alive from provider, kernel ignores
-
 		case contracts.EventError:
 			errMsg, _ := event["error"].(string)
 			if errMsg == "" {
@@ -230,20 +273,15 @@ func (p *SubprocessProvider) collectResponse(events []map[string]any) (*contract
 			return nil, fmt.Errorf("provider error: %s", errMsg)
 		}
 	}
-
 	if !stopped {
 		return nil, fmt.Errorf("provider stream ended without message_stop event")
 	}
 
 	var content []contracts.ContentBlock
 	var pendingTextParts []string
-
 	flushText := func() {
 		if len(pendingTextParts) > 0 {
-			content = append(content, contracts.ContentBlock{
-				Type: "text",
-				Text: strings.Join(pendingTextParts, ""),
-			})
+			content = append(content, contracts.ContentBlock{Type: "text", Text: strings.Join(pendingTextParts, "")})
 			pendingTextParts = nil
 		}
 	}
@@ -270,13 +308,11 @@ func (p *SubprocessProvider) collectResponse(events []map[string]any) (*contract
 				cb.Input = map[string]any{}
 			}
 			content = append(content, cb)
+		case "thinking", "redacted_thinking", "reasoning_summary":
+			content = append(content, contracts.ContentBlock{Type: ba.blockType, Text: strings.Join(ba.textParts, "")})
 		default:
 			flushText()
-			cb := contracts.ContentBlock{Type: ba.blockType}
-			if len(ba.textParts) > 0 {
-				cb.Text = strings.Join(ba.textParts, "")
-			}
-			content = append(content, cb)
+			content = append(content, contracts.ContentBlock{Type: ba.blockType, Text: strings.Join(ba.textParts, "")})
 		}
 	}
 	flushText()
@@ -294,62 +330,83 @@ func eventIndex(event map[string]any) int {
 	return int(idx)
 }
 
-func (p *SubprocessProvider) invokeWithRetry(payload *contracts.ProviderRequest) ([]map[string]any, error) {
-	traceLog := p.traceLog()
-	var lastErr error
+func readModelConfig(path string) (contracts.ModelConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return contracts.ModelConfig{}, contracts.NewProviderManifestError("cannot read model config: %v", err)
+	}
+	var cfg contracts.ModelConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return contracts.ModelConfig{}, contracts.NewProviderManifestError("model config is invalid JSON: %s", path)
+	}
+	if strings.TrimSpace(cfg.Model) == "" {
+		return contracts.ModelConfig{}, contracts.NewProviderManifestError("model config model must be a non-empty string")
+	}
+	return cfg, nil
+}
 
-	for attempt := 1; attempt <= p.retryPolicy.MaxAttempts; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(),
-			time.Duration(p.retryPolicy.TimeoutSec*float64(time.Second)))
-
-		var events []map[string]any
-		var err error
-
-		opts := ipc.InvokeOptions{
-			CWD:      p.process.WorkingDir(p.baseDir),
-			Env:      p.process.EnvPairs(nil),
-			TraceLog: traceLog,
+func readGatewayConfig() (contracts.ProcessSpec, RetryPolicy, string, error) {
+	path := os.Getenv("RELAY_PROVIDER_GATEWAY_CONFIG")
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return contracts.ProcessSpec{}, RetryPolicy{}, "", err
 		}
-		argv := p.process.Argv(p.baseDir)
-
-		if p.streamCallback != nil {
-			events, err = p.invoker.InvokeNDJSONStream(ctx, argv, mapToAny(payload), opts, p.streamCallback)
-		} else {
-			events, err = p.invoker.InvokeNDJSON(ctx, argv, mapToAny(payload), opts)
-		}
-		cancel()
-
-		if err == nil {
-			return events, nil
-		}
-
-		// Only retry on IPC errors; other errors propagate immediately
-		if _, isIPC := err.(*contracts.IPCError); !isIPC {
-			if _, isIPCTimeout := err.(*contracts.IPCTimeoutError); !isIPCTimeout {
-				if _, isIPCDisconnected := err.(*contracts.IPCDisconnectedError); !isIPCDisconnected {
-					return nil, err
-				}
-			}
-		}
-
-		lastErr = err
-		p.streamStore.Append(map[string]any{
-			"type":    "retry",
-			"attempt": attempt,
-			"content": err.Error(),
-		})
-
-		if attempt >= p.retryPolicy.MaxAttempts {
-			break
-		}
-		if p.retryPolicy.BaseDelayMs > 0 {
-			time.Sleep(time.Duration(p.retryPolicy.BaseDelayMs) * time.Millisecond)
+		path = filepath.Join(home, ".relay", "config.json")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return contracts.ProcessSpec{}, RetryPolicy{}, "", contracts.NewProviderManifestError("cannot read gateway config: %v", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(data, &root); err != nil {
+		return contracts.ProcessSpec{}, RetryPolicy{}, "", contracts.NewProviderManifestError("gateway config is invalid JSON: %s", path)
+	}
+	raw, ok := root["providerGateway"].(map[string]any)
+	if !ok {
+		return contracts.ProcessSpec{}, RetryPolicy{}, "", contracts.NewProviderManifestError("gateway config must provide providerGateway object")
+	}
+	processObj := make(map[string]any)
+	extra := make(map[string]any)
+	for key, value := range raw {
+		switch key {
+		case "type", "command", "args", "cwd", "env":
+			processObj[key] = value
+		case "timeoutSec", "maxAttempts", "baseDelayMs":
+			extra[key] = value
+		default:
+			return contracts.ProcessSpec{}, RetryPolicy{}, "", contracts.NewProviderManifestError("providerGateway contains unsupported field %q", key)
 		}
 	}
-	if lastErr != nil {
-		return nil, lastErr
+	spec, err := contracts.ParseProcessSpecObject(processObj, "providerGateway")
+	if err != nil {
+		return contracts.ProcessSpec{}, RetryPolicy{}, "", contracts.NewProviderManifestError("%v", err)
 	}
-	return nil, fmt.Errorf("provider invocation failed without error")
+	timeoutSec := DefaultTimeoutSec
+	if v, ok := extra["timeoutSec"]; ok {
+		t, ok := toFloat64(v)
+		if !ok || t <= 0 {
+			return contracts.ProcessSpec{}, RetryPolicy{}, "", contracts.NewProviderManifestError("providerGateway timeoutSec must be a positive number")
+		}
+		timeoutSec = t
+	}
+	maxAttempts := DefaultMaxAttempts
+	if v, ok := extra["maxAttempts"]; ok {
+		a, ok := toInt(v)
+		if !ok || a < 1 {
+			return contracts.ProcessSpec{}, RetryPolicy{}, "", contracts.NewProviderManifestError("providerGateway maxAttempts must be an integer >= 1")
+		}
+		maxAttempts = a
+	}
+	baseDelayMs := DefaultBaseDelayMs
+	if v, ok := extra["baseDelayMs"]; ok {
+		d, ok := toInt(v)
+		if !ok || d < 0 {
+			return contracts.ProcessSpec{}, RetryPolicy{}, "", contracts.NewProviderManifestError("providerGateway baseDelayMs must be an integer >= 0")
+		}
+		baseDelayMs = d
+	}
+	return spec, RetryPolicy{TimeoutSec: timeoutSec, MaxAttempts: maxAttempts, BaseDelayMs: baseDelayMs}, path, nil
 }
 
 func mapToAny(v any) map[string]any {
@@ -359,7 +416,6 @@ func mapToAny(v any) map[string]any {
 	return result
 }
 
-// buildSystemPrompt runs the external system builder to assemble the system prompt.
 func readSystemFile(path string) (string, error) {
 	if path == "" {
 		return "", nil
@@ -372,58 +428,6 @@ func readSystemFile(path string) (string, error) {
 		return "", err
 	}
 	return strings.TrimRight(string(data), "\n"), nil
-}
-
-// readProviderConfig parses provider.json and returns the launch spec plus retry policy.
-func readProviderConfig(configFile string) (contracts.ProcessSpec, RetryPolicy, error) {
-	raw, err := os.ReadFile(configFile)
-	if err != nil {
-		return contracts.ProcessSpec{}, RetryPolicy{}, contracts.NewProviderManifestError("cannot read provider config: %v", err)
-	}
-	content := strings.TrimSpace(string(raw))
-	if content == "" {
-		return contracts.ProcessSpec{}, RetryPolicy{}, contracts.NewProviderManifestError("provider config is empty: %s", configFile)
-	}
-
-	spec, config, err := contracts.ParseProcessSpecJSON([]byte(content), "provider config", map[string]bool{
-		"timeoutSec": true, "maxAttempts": true, "baseDelayMs": true,
-	})
-	if err != nil {
-		return contracts.ProcessSpec{}, RetryPolicy{}, contracts.NewProviderManifestError("%v", err)
-	}
-
-	timeoutSec := DefaultTimeoutSec
-	if v, ok := config["timeoutSec"]; ok {
-		t, ok := toFloat64(v)
-		if !ok || t <= 0 {
-			return contracts.ProcessSpec{}, RetryPolicy{}, contracts.NewProviderManifestError("provider config timeoutSec must be a positive number")
-		}
-		timeoutSec = t
-	}
-
-	maxAttempts := DefaultMaxAttempts
-	if v, ok := config["maxAttempts"]; ok {
-		a, ok := toInt(v)
-		if !ok || a < 1 {
-			return contracts.ProcessSpec{}, RetryPolicy{}, contracts.NewProviderManifestError("provider config maxAttempts must be an integer >= 1")
-		}
-		maxAttempts = a
-	}
-
-	baseDelayMs := DefaultBaseDelayMs
-	if v, ok := config["baseDelayMs"]; ok {
-		d, ok := toInt(v)
-		if !ok || d < 0 {
-			return contracts.ProcessSpec{}, RetryPolicy{}, contracts.NewProviderManifestError("provider config baseDelayMs must be an integer >= 0")
-		}
-		baseDelayMs = d
-	}
-
-	return spec, RetryPolicy{
-		TimeoutSec:  timeoutSec,
-		MaxAttempts: maxAttempts,
-		BaseDelayMs: baseDelayMs,
-	}, nil
 }
 
 func toFloat64(v any) (float64, bool) {
