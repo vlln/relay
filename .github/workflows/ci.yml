@@ -20,11 +20,17 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Go tests
-        run: go test ./...
+      - name: Test kernel and provider gateway
+        run: make test
 
-      - name: Build relay kernel
-        run: go build -o relay-kernel ./cmd/relay-kernel
+      - name: Vet kernel and provider gateway
+        run: make vet
+
+      - name: Build kernel and provider gateway
+        run: make build
+
+      - name: Verify provider gateway standalone build
+        run: provider-gateway/scripts/verify-build.sh
 
       - name: Verify relay kernel image
         run: make verify-container-build

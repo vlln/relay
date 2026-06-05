@@ -134,6 +134,7 @@ kernel.
 ## Run
 
 ```bash
+./scripts/verify-build.sh
 go test ./...
 go vet ./...
 go build -o relay-provider-gateway ./cmd/relay-provider-gateway
