@@ -19,6 +19,8 @@ func New(name string) (Driver, error) {
 		return Anthropic{}, nil
 	case "openai-chat":
 		return OpenAIChat{}, nil
+	case "openai-responses":
+		return OpenAIResponses{}, nil
 	default:
 		return nil, ErrUnsupportedDriver(name)
 	}

@@ -62,6 +62,7 @@ Supported drivers:
 | `fake` | local deterministic test driver | n/a |
 | `anthropic` | Anthropic Messages API compatible SSE | `https://api.anthropic.com` |
 | `openai-chat` | OpenAI Chat Completions compatible SSE | `https://api.openai.com/v1` |
+| `openai-responses` | OpenAI Responses API compatible SSE | `https://api.openai.com/v1` |
 
 OpenAI Chat-compatible channel example:
 
@@ -93,6 +94,42 @@ OpenAI Chat-compatible channel example:
 `openai-chat` maps OpenAI `reasoning_content` deltas to normalized
 `thinking_delta` events and maps streamed `tool_calls` to `tool_use` content
 blocks.
+
+OpenAI Responses-compatible channel example:
+
+```json
+{
+  "models": {
+    "responses-chat": {
+      "routes": [
+        {
+          "channel": "openai-responses-main",
+          "providerModel": "gpt-4.1"
+        }
+      ],
+      "defaults": {
+        "maxTokens": 4096,
+        "reasoning": {
+          "effort": "medium",
+          "display": "summary"
+        }
+      }
+    }
+  },
+  "channels": {
+    "openai-responses-main": {
+      "driver": "openai-responses",
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY"
+    }
+  }
+}
+```
+
+`openai-responses` maps `response.output_text.delta`,
+`response.reasoning_text.delta`, `response.reasoning_summary_text.delta`, and
+streamed function call events to the same normalized event stream used by the
+kernel.
 
 ## Run
 
