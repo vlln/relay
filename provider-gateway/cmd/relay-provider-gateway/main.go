@@ -18,9 +18,11 @@ func run() int {
 	serve := flag.NewFlagSet("serve", flag.ExitOnError)
 	stdio := serve.Bool("stdio", false, "serve the gateway protocol over stdin/stdout")
 	configPath := serve.String("config", "", "gateway config path")
+	validate := flag.NewFlagSet("validate-config", flag.ExitOnError)
+	validateConfigPath := validate.String("config", "", "gateway config path")
 
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: relay-provider-gateway serve --stdio [--config path]")
+		fmt.Fprintln(os.Stderr, "usage: relay-provider-gateway <serve|validate-config> [options]")
 		return 2
 	}
 
@@ -43,6 +45,17 @@ func run() int {
 			fmt.Fprintf(os.Stderr, "serve stdio: %v\n", err)
 			return 1
 		}
+		return 0
+	case "validate-config":
+		if err := validate.Parse(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "parse flags: %v\n", err)
+			return 2
+		}
+		if _, err := config.Load(*validateConfigPath); err != nil {
+			fmt.Fprintf(os.Stderr, "validate config: %v\n", err)
+			return 1
+		}
+		fmt.Fprintln(os.Stdout, "ok")
 		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command: %s\n", os.Args[1])

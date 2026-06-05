@@ -134,6 +134,9 @@ kernel.
 ## Run
 
 ```bash
+go test ./...
+go vet ./...
 go build -o relay-provider-gateway ./cmd/relay-provider-gateway
+./relay-provider-gateway validate-config --config ~/.relay/provider-gateway/config.json
 ./relay-provider-gateway serve --stdio --config ~/.relay/provider-gateway/config.json
 ```

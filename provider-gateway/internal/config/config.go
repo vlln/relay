@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"relay-provider-gateway/internal/protocol"
 )
@@ -67,7 +69,72 @@ func Load(path string) (*Config, error) {
 	if cfg.Channels == nil {
 		cfg.Channels = make(map[string]Channel)
 	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	return &cfg, nil
+}
+
+func (c *Config) Validate() error {
+	if c == nil {
+		return fmt.Errorf("config is nil")
+	}
+	if len(c.Models) == 0 {
+		return fmt.Errorf("config must define at least one model")
+	}
+	if len(c.Channels) == 0 {
+		return fmt.Errorf("config must define at least one channel")
+	}
+	for channelName, channel := range c.Channels {
+		if strings.TrimSpace(channelName) == "" {
+			return fmt.Errorf("channel name must be non-empty")
+		}
+		if strings.TrimSpace(channel.Driver) == "" {
+			return fmt.Errorf("channel %q has empty driver", channelName)
+		}
+		if !slices.Contains(SupportedDrivers(), channel.Driver) {
+			return fmt.Errorf("channel %q uses unsupported driver %q", channelName, channel.Driver)
+		}
+		if channel.Driver != "fake" && channel.APIKey == "" && channel.APIKeyEnv == "" {
+			return fmt.Errorf("channel %q must set apiKey or apiKeyEnv", channelName)
+		}
+		if channel.Defaults.TimeoutSec < 0 {
+			return fmt.Errorf("channel %q timeoutSec must be non-negative", channelName)
+		}
+		if channel.Defaults.MaxAttempts < 0 {
+			return fmt.Errorf("channel %q maxAttempts must be non-negative", channelName)
+		}
+		if channel.Defaults.BaseDelayMs < 0 {
+			return fmt.Errorf("channel %q baseDelayMs must be non-negative", channelName)
+		}
+	}
+	for modelName, model := range c.Models {
+		if strings.TrimSpace(modelName) == "" {
+			return fmt.Errorf("model alias must be non-empty")
+		}
+		if len(model.Routes) == 0 {
+			return fmt.Errorf("model alias %q has no routes", modelName)
+		}
+		for i, route := range model.Routes {
+			if strings.TrimSpace(route.Channel) == "" {
+				return fmt.Errorf("model alias %q route %d has empty channel", modelName, i)
+			}
+			if _, ok := c.Channels[route.Channel]; !ok {
+				return fmt.Errorf("model alias %q route %d references unknown channel %q", modelName, i, route.Channel)
+			}
+		}
+		if model.Defaults.MaxTokens < 0 {
+			return fmt.Errorf("model alias %q maxTokens must be non-negative", modelName)
+		}
+		if model.Defaults.Reasoning.BudgetTokens < 0 {
+			return fmt.Errorf("model alias %q reasoning budgetTokens must be non-negative", modelName)
+		}
+	}
+	return nil
+}
+
+func SupportedDrivers() []string {
+	return []string{"fake", "anthropic", "openai-chat", "openai-responses"}
 }
 
 func (c *Config) Resolve(modelAlias string) (Resolved, error) {

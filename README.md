@@ -217,17 +217,20 @@ Skill 目录可以包含图片、参考资料或可执行程序。materializatio
 ## 开发
 
 ```bash
-# 运行所有测试
-go test ./...
+# 运行 kernel 与 Provider Gateway 所有测试
+make test
 
-# 静态分析
-go vet ./...
+# 静态分析两个 Go module
+make vet
 
-# 构建（带调试信息）
-go build -o relay-kernel ./cmd/relay-kernel/
+# 构建 kernel 与 Provider Gateway
+make build
 
-# 构建（裁减体积）
-go build -ldflags="-s -w" -o relay-kernel ./cmd/relay-kernel/
+# 只构建 kernel
+make kernel-build
+
+# 只构建 Provider Gateway
+make gateway-build
 
 # 构建并验证容器镜像
 make verify-container-build
