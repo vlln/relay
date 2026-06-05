@@ -5,6 +5,29 @@ the relay kernel. The kernel sends one model-facing request over stdio NDJSON;
 the gateway resolves that model alias to a provider channel, calls the upstream
 API, and emits normalized Anthropic-style streaming events.
 
+## Project Boundary
+
+The gateway is intentionally managed as its own Go module under this directory.
+It does not import relay kernel packages and can be tested, built, containerized,
+and released from `provider-gateway/` alone.
+
+Owned by the gateway:
+
+- model alias to provider-channel routing
+- provider endpoints, API keys, and driver selection
+- upstream protocol adapters
+- normalized model-facing streaming events
+
+Owned by the relay kernel:
+
+- agent profiles and `model.json`
+- system prompt materialization
+- tool orchestration
+- session storage and UI-facing egress
+
+The kernel should only know how to start the gateway process and which model
+alias to request.
+
 ## Config
 
 Default path:
@@ -141,4 +164,26 @@ go vet ./...
 go build -o relay-provider-gateway ./cmd/relay-provider-gateway
 ./relay-provider-gateway validate-config --config ~/.relay/provider-gateway/config.json
 ./relay-provider-gateway serve --stdio --config ~/.relay/provider-gateway/config.json
+```
+
+## Split-Repo Checklist
+
+When moving this directory to a separate repository, keep these files together:
+
+```text
+provider-gateway/
+├── .dockerignore
+├── Dockerfile
+├── README.md
+├── cmd/
+├── go.mod
+├── internal/
+└── scripts/
+```
+
+After the split, this command should still pass from the new repository root:
+
+```bash
+./scripts/verify-build.sh
+./scripts/verify-container-build.sh
 ```
