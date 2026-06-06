@@ -82,9 +82,24 @@ agent/
       "effort": "high",
       "display": "summary"
     }
+  },
+  "compaction": {
+    "enabled": true,
+    "model": "summary-small",
+    "maxTokens": 2048,
+    "trigger": {
+      "maxMessages": 80,
+      "maxApproxTokens": 60000,
+      "keepRecentMessages": 20
+    },
+    "prompt": "Summarize the conversation so future turns can continue faithfully."
   }
 }
 ```
+
+Compaction is kernel-owned: the kernel decides when to compact, calls Provider
+Gateway with the configured summary model, appends a `compaction` event, and
+uses summary + recent messages for future provider context.
 
 全局 provider gateway 启动配置位于 `~/.relay/config.json`：
 

@@ -28,6 +28,7 @@ type KernelEngine struct {
 type streamProvider interface {
 	contracts.ProviderProtocol
 	SetStreamEventCallback(func(map[string]any))
+	ModelConfig() contracts.ModelConfig
 }
 
 // NewKernelEngine creates a kernel engine for the given profile and session paths.
@@ -195,6 +196,27 @@ func (e *KernelEngine) providerMetadata(startIndex int) map[string]any {
 func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink) (bool, string, int, error) {
 	contextStart := len(e.EventLog.Entries())
 
+	// Append user message as a kernel event entry
+	if err := e.EventLog.AppendMessage(map[string]any{
+		"role":    "user",
+		"content": ingress,
+	}); err != nil {
+		return false, "", contextStart, fmt.Errorf("append user message: %w", err)
+	}
+	// Emit the user message entry
+	entries := e.EventLog.Entries()
+	egress.OnEvent(entries[len(entries)-1])
+	emitFrom := contextStart + 1
+
+	compactor := NewCompactionManager(e.EventLog, e.Provider, e.Provider.ModelConfig(), e.traceKernelEvent)
+	if compacted, err := compactor.CompactIfNeeded(); err != nil {
+		e.traceKernelEvent("compaction skipped: " + err.Error())
+	} else if compacted {
+		entries = e.EventLog.Entries()
+		egress.OnEvent(entries[len(entries)-1])
+		emitFrom = len(entries)
+	}
+
 	var streamCallback func(map[string]any)
 	streamCallback = func(event map[string]any) {
 		egress.OnEvent(map[string]any{
@@ -207,20 +229,9 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 	e.Provider.SetStreamEventCallback(streamCallback)
 	defer e.Provider.SetStreamEventCallback(nil)
 
-	// Append user message as a kernel event entry
-	if err := e.EventLog.AppendMessage(map[string]any{
-		"role":    "user",
-		"content": ingress,
-	}); err != nil {
-		return false, "", contextStart, fmt.Errorf("append user message: %w", err)
-	}
-	// Emit the user message entry
-	entries := e.EventLog.Entries()
-	egress.OnEvent(entries[len(entries)-1])
-
 	shouldContinue, err := e.Orchestrator.ExecuteTurn()
 	entries = e.EventLog.Entries()
-	for i := contextStart + 1; i < len(entries); i++ {
+	for i := emitFrom; i < len(entries); i++ {
 		egress.OnEvent(entries[i])
 	}
 

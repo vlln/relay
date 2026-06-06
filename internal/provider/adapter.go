@@ -76,6 +76,10 @@ func (p *GatewayProvider) SetStreamEventCallback(cb func(map[string]any)) {
 	p.streamCallback = cb
 }
 
+func (p *GatewayProvider) ModelConfig() contracts.ModelConfig {
+	return p.modelConfig
+}
+
 func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
 	systemPrompt, err := readSystemFile(p.systemFile)
 	if err != nil {
@@ -107,6 +111,13 @@ func (p *GatewayProvider) NextResponse(payload *contracts.ProviderRequest) (*con
 		if err != nil {
 			return nil, err
 		}
+	}
+	return p.Generate(payload)
+}
+
+func (p *GatewayProvider) Generate(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+	if payload == nil {
+		return nil, fmt.Errorf("provider payload is nil")
 	}
 	events, err := p.invokeWithRetry(payload)
 	if err != nil {

@@ -82,8 +82,24 @@ type ProviderRequest struct {
 
 // ModelConfig is the agent-facing model selection contract.
 type ModelConfig struct {
-	Model   string       `json:"model"`
-	Options ModelOptions `json:"options,omitempty"`
+	Model      string           `json:"model"`
+	Options    ModelOptions     `json:"options,omitempty"`
+	Compaction CompactionConfig `json:"compaction,omitempty"`
+}
+
+// CompactionConfig controls kernel-owned conversation compaction.
+type CompactionConfig struct {
+	Enabled   bool              `json:"enabled,omitempty"`
+	Model     string            `json:"model,omitempty"`
+	MaxTokens int               `json:"maxTokens,omitempty"`
+	Prompt    string            `json:"prompt,omitempty"`
+	Trigger   CompactionTrigger `json:"trigger,omitempty"`
+}
+
+type CompactionTrigger struct {
+	MaxMessages        int `json:"maxMessages,omitempty"`
+	MaxApproxTokens    int `json:"maxApproxTokens,omitempty"`
+	KeepRecentMessages int `json:"keepRecentMessages,omitempty"`
 }
 
 // ModelOptions captures model behavior preferences while hiding provider channels.

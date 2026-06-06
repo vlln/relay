@@ -2,6 +2,7 @@ package session
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"relay-go/internal/contracts"
@@ -22,6 +23,8 @@ type fakeStreamProvider struct {
 	callback func(map[string]any)
 	texts    []string
 	calls    int
+	config   contracts.ModelConfig
+	requests []*contracts.ProviderRequest
 }
 
 func (p *fakeStreamProvider) BuildRequest() (*contracts.ProviderRequest, error) {
@@ -29,6 +32,11 @@ func (p *fakeStreamProvider) BuildRequest() (*contracts.ProviderRequest, error) 
 }
 
 func (p *fakeStreamProvider) NextResponse(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+	return p.Generate(payload)
+}
+
+func (p *fakeStreamProvider) Generate(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+	p.requests = append(p.requests, payload)
 	text := "hi"
 	if p.calls < len(p.texts) {
 		text = p.texts[p.calls]
@@ -55,6 +63,13 @@ func (p *fakeStreamProvider) SetStreamEventCallback(cb func(map[string]any)) {
 	p.callback = cb
 }
 
+func (p *fakeStreamProvider) ModelConfig() contracts.ModelConfig {
+	if p.config.Model == "" {
+		p.config.Model = "fake-model"
+	}
+	return p.config
+}
+
 func newTestEngine(t *testing.T) *KernelEngine {
 	t.Helper()
 	dir := t.TempDir()
@@ -71,6 +86,112 @@ func newTestEngine(t *testing.T) *KernelEngine {
 	}
 	engine.Orchestrator = NewTurnOrchestrator(ws, eventLog, provider, &SessionToolRegistry{}, nil)
 	return engine
+}
+
+func TestRunOneIngressAppendsCompactionBeforeProviderTurn(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:   true,
+			Model:     "summary-model",
+			MaxTokens: 64,
+			Trigger: contracts.CompactionTrigger{
+				MaxMessages:        2,
+				KeepRecentMessages: 1,
+				MaxApproxTokens:    100000,
+			},
+		},
+	}
+	provider.texts = []string{"summary", "answer"}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "old one"}); err != nil {
+		t.Fatalf("append old one: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "old two"}}}); err != nil {
+		t.Fatalf("append old two: %v", err)
+	}
+	egress := &captureEgress{}
+
+	_, rendered, _, err := engine.runOneIngress("new", egress)
+	if err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	}
+	if rendered != "answer" {
+		t.Fatalf("rendered = %q, want answer", rendered)
+	}
+	if provider.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2", provider.calls)
+	}
+	if provider.requests[0].Model != "summary-model" {
+		t.Fatalf("summary request model = %q", provider.requests[0].Model)
+	}
+	var compactions int
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeCompaction {
+			compactions++
+			if summary, _ := entry["summary"].(string); summary != "summary" {
+				t.Fatalf("summary = %q", summary)
+			}
+		}
+	}
+	if compactions != 1 {
+		t.Fatalf("compactions = %d, want 1; entries=%v", compactions, engine.EventLog.Entries())
+	}
+	var emittedCompactions int
+	for _, event := range egress.events {
+		if event["type"] == contracts.KernelEventTypeCompaction {
+			emittedCompactions++
+		}
+	}
+	if emittedCompactions != 1 {
+		t.Fatalf("emitted compactions = %d, want 1; events=%v", emittedCompactions, egress.events)
+	}
+}
+
+func TestCompactionCanRunAgainAfterNewMessages(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled: true,
+			Trigger: contracts.CompactionTrigger{
+				MaxMessages:        3,
+				KeepRecentMessages: 1,
+				MaxApproxTokens:    100000,
+			},
+		},
+	}
+	provider.texts = []string{"answer-one", "summary-one", "answer-two", "summary-two", "answer-three"}
+	egress := &captureEgress{}
+
+	if _, _, _, err := engine.runOneIngress("one", egress); err != nil {
+		t.Fatalf("run one: %v", err)
+	}
+	if _, _, _, err := engine.runOneIngress("two", egress); err != nil {
+		t.Fatalf("run two: %v", err)
+	}
+	if _, _, _, err := engine.runOneIngress("three", egress); err != nil {
+		t.Fatalf("run three: %v", err)
+	}
+
+	var compactions int
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeCompaction {
+			compactions++
+		}
+	}
+	if compactions != 2 {
+		t.Fatalf("compactions = %d, want 2; entries=%v", compactions, engine.EventLog.Entries())
+	}
+	if len(provider.requests) < 4 {
+		t.Fatalf("requests = %d, want at least 4", len(provider.requests))
+	}
+	secondSummaryPrompt, _ := provider.requests[3].Messages[0].Content.(string)
+	if !strings.Contains(secondSummaryPrompt, "summary-one") {
+		t.Fatalf("second summary prompt missing previous summary: %q", secondSummaryPrompt)
+	}
 }
 
 func TestRunOneIngressEmitsPersistedAssistantMessage(t *testing.T) {

@@ -9,6 +9,10 @@ type ProviderProtocol interface {
 	// NextResponse sends a payload (or nil for a new turn) to the provider and
 	// returns the structured response with content blocks and metadata.
 	NextResponse(payload *ProviderRequest) (*ProviderResponse, error)
+
+	// Generate sends a caller-constructed payload to the provider without reading
+	// or mutating session context.
+	Generate(payload *ProviderRequest) (*ProviderResponse, error)
 }
 
 // EgressSink abstracts all kernel output I/O so the engine is decoupled from

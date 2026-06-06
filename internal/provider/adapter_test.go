@@ -9,7 +9,15 @@ import (
 func TestReadModelConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "model.json")
-	if err := os.WriteFile(path, []byte(`{"model":"reasoning-large","options":{"maxTokens":123}}`), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(`{
+  "model": "reasoning-large",
+  "options": {"maxTokens": 123},
+  "compaction": {
+    "enabled": true,
+    "model": "summary-small",
+    "trigger": {"maxMessages": 10, "keepRecentMessages": 3}
+  }
+}`), 0644); err != nil {
 		t.Fatalf("write model: %v", err)
 	}
 	cfg, err := readModelConfig(path)
@@ -18,6 +26,9 @@ func TestReadModelConfig(t *testing.T) {
 	}
 	if cfg.Model != "reasoning-large" || cfg.Options.MaxTokens != 123 {
 		t.Fatalf("cfg = %#v", cfg)
+	}
+	if !cfg.Compaction.Enabled || cfg.Compaction.Model != "summary-small" || cfg.Compaction.Trigger.MaxMessages != 10 || cfg.Compaction.Trigger.KeepRecentMessages != 3 {
+		t.Fatalf("compaction = %#v", cfg.Compaction)
 	}
 }
 

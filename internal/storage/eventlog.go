@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"relay-go/internal/contracts"
@@ -103,7 +104,27 @@ func (l *KernelEventLog) AppendEntry(entry map[string]any) error {
 // ContextMessage suitable for the provider's BuildRequest.
 func (l *KernelEventLog) MessagesForContext() ([]contracts.ContextMessage, error) {
 	var msgs []contracts.ContextMessage
-	for _, e := range l.entries {
+	entries := l.entries
+	if compaction := l.LatestCompaction(); compaction != nil {
+		summary, _ := compaction["summary"].(string)
+		firstKeptID, _ := compaction["firstKeptEntryId"].(string)
+		if strings.TrimSpace(summary) != "" {
+			msgs = append(msgs, contracts.ContextMessage{
+				Role:    "user",
+				Content: "Previous conversation summary:\n" + summary,
+			})
+		}
+		if firstKeptID != "" {
+			for i, entry := range entries {
+				id, _ := entry["id"].(string)
+				if id == firstKeptID {
+					entries = entries[i:]
+					break
+				}
+			}
+		}
+	}
+	for _, e := range entries {
 		t, _ := e["type"].(string)
 		if t != contracts.KernelEventTypeMessage {
 			continue
@@ -126,6 +147,36 @@ func (l *KernelEventLog) MessagesForContext() ([]contracts.ContextMessage, error
 		})
 	}
 	return msgs, nil
+}
+
+func (l *KernelEventLog) LatestCompaction() map[string]any {
+	for i := len(l.entries) - 1; i >= 0; i-- {
+		entry := l.entries[i]
+		if t, _ := entry["type"].(string); t == contracts.KernelEventTypeCompaction {
+			return entry
+		}
+	}
+	return nil
+}
+
+func (l *KernelEventLog) AppendCompaction(summary, firstKeptEntryID, model string, tokensBefore, messageCountBefore int) error {
+	entry := map[string]any{
+		"type":               contracts.KernelEventTypeCompaction,
+		"id":                 runtime.NewUUID()[:8],
+		"parentId":           nil,
+		"timestamp":          time.Now().UTC().Format(time.RFC3339Nano),
+		"summary":            summary,
+		"firstKeptEntryId":   firstKeptEntryID,
+		"tokensBefore":       tokensBefore,
+		"messageCountBefore": messageCountBefore,
+	}
+	if model != "" {
+		entry["model"] = model
+	}
+	if l.leafID != "" {
+		entry["parentId"] = l.leafID
+	}
+	return l.AppendEntry(entry)
 }
 
 // AppendMessage is a convenience method that creates a message entry and appends it.

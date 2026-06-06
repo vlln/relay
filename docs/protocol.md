@@ -143,7 +143,7 @@ content types (text, tool_use, tool_result) share the same entry type.
 
 > **Backward compat:** `content` may also be a plain string for simple text messages.
 
-### Entry: `compaction` (reserved)
+### Entry: `compaction`
 
 ```json
 {
@@ -153,12 +153,20 @@ content types (text, tool_use, tool_result) share the same entry type.
   "timestamp": "<ISO 8601>",
   "summary": "Previously, the user discussed...",
   "firstKeptEntryId": "<oldest-kept-entry-id>",
-  "tokensBefore": 8500
+  "tokensBefore": 8500,
+  "messageCountBefore": 64,
+  "model": "summary-small"
 }
 ```
 
-Reserved for context window management. When present, the LLM context builder
-injects a summary message and skips entries before `firstKeptEntryId`.
+Records a kernel-owned context compaction. The entry is append-only: old events
+remain in `events.jsonl` for replay/history, but future provider context uses a
+synthetic summary message followed by message entries from `firstKeptEntryId`.
+
+The kernel decides when to compact, constructs the summary prompt, calls
+Provider Gateway with the configured compaction model, and appends this event.
+Hooks may be added later as optional policy extension points, but no external
+process owns compaction state or writes `compaction` entries directly.
 
 ---
 
@@ -177,7 +185,7 @@ emitted directly, plus transient events for streaming and turn boundaries.
 | `stream_event` | ✗ | Provider streaming delta (only with `--include-partial-messages`) |
 | `result` | ✗ | Turn boundary summary |
 | `error` | ✗ | Transient error |
-| `compaction` | ✓ | (reserved) |
+| `compaction` | ✓ | Kernel-owned context compaction summary |
 | `ready` | ✗ | Kernel ready for commands (JSON ingress mode only) |
 | `history_batch` | ✗ | History replay batch start (JSON ingress mode only) |
 | `history_batch_end` | ✗ | History replay batch end (JSON ingress mode only) |
@@ -271,9 +279,10 @@ Emitted when a turn encounters an error.
 }
 ```
 
-### `compaction` (persisted, reserved)
+### `compaction` (persisted)
 
-Same format as the persisted entry. Not yet emitted.
+Same format as the persisted entry. Emitted when the kernel appends a successful
+compaction event.
 
 ### `ready` (transient, JSON ingress mode only)
 
