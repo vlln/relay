@@ -50,6 +50,7 @@ type ToolDefinition struct {
 	Description string         `json:"description,omitempty"`
 	Parameters  map[string]any `json:"parameters,omitempty"`
 	InputSchema map[string]any `json:"input_schema,omitempty"`
+	Approval    string         `json:"approval,omitempty"`
 }
 
 type Event map[string]any

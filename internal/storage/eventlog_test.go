@@ -230,3 +230,34 @@ func TestRuntimeStateFollowsActivePath(t *testing.T) {
 		t.Fatalf("base sampling not preserved: %#v", state.Options.Sampling)
 	}
 }
+
+func TestToolApprovalFollowsActivePath(t *testing.T) {
+	dir := t.TempDir()
+	log, err := NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	if err != nil {
+		t.Fatalf("NewKernelEventLog: %v", err)
+	}
+	if err := log.AppendMessage(map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "call_1", "name": "danger"}}}); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+	rootID := log.LeafID()
+	if err := log.AppendToolApproval("call_1", "danger", true, "approved"); err != nil {
+		t.Fatalf("AppendToolApproval: %v", err)
+	}
+	if _, ok := log.ToolApprovalFor("call_1"); !ok {
+		t.Fatalf("missing approval on active path")
+	}
+	if _, err := log.SetLeaf(rootID); err != nil {
+		t.Fatalf("SetLeaf: %v", err)
+	}
+	if _, ok := log.ToolApprovalFor("call_1"); ok {
+		t.Fatalf("approval should not be visible off active path")
+	}
+	if err := log.AppendToolApproval("call_1", "danger", false, "denied"); err != nil {
+		t.Fatalf("AppendToolApproval denied: %v", err)
+	}
+	entry, ok := log.ToolApprovalFor("call_1")
+	if !ok || entry["approved"] != false || entry["reason"] != "denied" {
+		t.Fatalf("approval = %#v, ok=%v", entry, ok)
+	}
+}

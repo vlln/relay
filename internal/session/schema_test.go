@@ -19,7 +19,8 @@ func TestReadComponentToolRuntimeDefinitionsFromToolsJSON(t *testing.T) {
       "tools": {
         "pty_exec": {
           "description": "Execute a command.",
-          "parameters": {"type": "object"}
+          "parameters": {"type": "object"},
+          "approval": "always"
         }
       }
     }
@@ -48,6 +49,9 @@ func TestReadComponentToolRuntimeDefinitionsFromToolsJSON(t *testing.T) {
 	}
 	if len(def.Tools) != 1 || def.Tools[0].Name != "pty_exec" {
 		t.Fatalf("tools = %#v", def.Tools)
+	}
+	if def.Tools[0].Approval != "always" {
+		t.Fatalf("approval = %q", def.Tools[0].Approval)
 	}
 }
 

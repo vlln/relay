@@ -553,6 +553,48 @@ func (l *KernelEventLog) AppendModelOptionsChange(options contracts.ModelOptions
 	return l.AppendEntry(entry)
 }
 
+func (l *KernelEventLog) AppendToolApproval(toolCallID, toolName string, approved bool, reason string) error {
+	toolCallID = strings.TrimSpace(toolCallID)
+	if toolCallID == "" {
+		return fmt.Errorf("toolCallId must be non-empty")
+	}
+	entry := map[string]any{
+		"type":       contracts.KernelEventTypeToolApproval,
+		"id":         runtime.NewUUID()[:8],
+		"parentId":   nil,
+		"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
+		"toolCallId": toolCallID,
+		"approved":   approved,
+	}
+	if toolName = strings.TrimSpace(toolName); toolName != "" {
+		entry["toolName"] = toolName
+	}
+	if reason = strings.TrimSpace(reason); reason != "" {
+		entry["reason"] = reason
+	}
+	if l.activeLeafID != "" {
+		entry["parentId"] = l.activeLeafID
+	}
+	return l.AppendEntry(entry)
+}
+
+func (l *KernelEventLog) ToolApprovalFor(toolCallID string) (map[string]any, bool) {
+	toolCallID = strings.TrimSpace(toolCallID)
+	if toolCallID == "" {
+		return nil, false
+	}
+	var found map[string]any
+	for _, entry := range l.ActivePath() {
+		if entry["type"] != contracts.KernelEventTypeToolApproval {
+			continue
+		}
+		if id, _ := entry["toolCallId"].(string); id == toolCallID {
+			found = entry
+		}
+	}
+	return found, found != nil
+}
+
 func (l *KernelEventLog) RuntimeState(base contracts.ModelConfig) contracts.ModelConfig {
 	state := base
 	for _, entry := range l.ActivePath() {

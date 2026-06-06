@@ -23,6 +23,7 @@ const (
 	KernelEventTypeSessionInfo   = "session_info"
 	KernelEventTypeModelChange   = "model_change"
 	KernelEventTypeOptionsChange = "model_options_change"
+	KernelEventTypeToolApproval  = "tool_approval"
 )
 
 // Ingress event type constants (stdin → kernel, JSON mode).
@@ -38,16 +39,18 @@ const (
 	IngressTypeSessionInfo   = "session_info"
 	IngressTypeModelChange   = "model_change"
 	IngressTypeOptionsChange = "model_options_change"
+	IngressTypeToolApproval  = "tool_approval"
 )
 
 // Control egress event type constants (kernel → stdout, JSON mode).
 const (
-	EgressTypeReady           = "ready"
-	EgressTypeHistoryBatch    = "history_batch"
-	EgressTypeHistoryBatchEnd = "history_batch_end"
-	EgressTypeTree            = "tree"
-	EgressTypeEdit            = "edit"
-	EgressTypeFork            = "fork"
+	EgressTypeReady               = "ready"
+	EgressTypeHistoryBatch        = "history_batch"
+	EgressTypeHistoryBatchEnd     = "history_batch_end"
+	EgressTypeTree                = "tree"
+	EgressTypeEdit                = "edit"
+	EgressTypeFork                = "fork"
+	EgressTypeToolApprovalRequest = "tool_approval_request"
 )
 
 // ContentBlock represents a single content block in an assistant message.
@@ -78,6 +81,7 @@ type ToolDefinition struct {
 	Description string         `json:"description,omitempty"`
 	Parameters  map[string]any `json:"parameters,omitempty"`
 	InputSchema map[string]any `json:"input_schema,omitempty"`
+	Approval    string         `json:"approval,omitempty"`
 }
 
 // ContextMessage represents a single message in the provider conversation transcript.
@@ -175,15 +179,18 @@ type ProviderEvent struct {
 
 // IngressEvent is a structured control message received from stdin in JSON mode.
 type IngressEvent struct {
-	Type      string       `json:"type"`
-	Content   string       `json:"content,omitempty"`
-	Model     string       `json:"model,omitempty"`
-	TargetID  string       `json:"targetId,omitempty"`
-	EntryID   string       `json:"entryId,omitempty"`
-	Title     string       `json:"title,omitempty"`
-	Name      string       `json:"name,omitempty"`
-	Options   ModelOptions `json:"options,omitempty"`
-	Offset    int          `json:"offset,omitempty"`
-	Limit     int          `json:"limit,omitempty"`
-	Summarize bool         `json:"summarize,omitempty"`
+	Type       string       `json:"type"`
+	Content    string       `json:"content,omitempty"`
+	Model      string       `json:"model,omitempty"`
+	TargetID   string       `json:"targetId,omitempty"`
+	EntryID    string       `json:"entryId,omitempty"`
+	ToolCallID string       `json:"toolCallId,omitempty"`
+	Approved   *bool        `json:"approved,omitempty"`
+	Reason     string       `json:"reason,omitempty"`
+	Title      string       `json:"title,omitempty"`
+	Name       string       `json:"name,omitempty"`
+	Options    ModelOptions `json:"options,omitempty"`
+	Offset     int          `json:"offset,omitempty"`
+	Limit      int          `json:"limit,omitempty"`
+	Summarize  bool         `json:"summarize,omitempty"`
 }

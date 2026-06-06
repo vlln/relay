@@ -109,7 +109,7 @@ func readToolRuntimeDefinition(configPath, name string, raw any) (*ToolPackageDe
 		}
 		for key := range toolMap {
 			switch key {
-			case "description", "parameters", "input_schema":
+			case "description", "parameters", "input_schema", "approval":
 			default:
 				return nil, fmt.Errorf("tool runtime %s tool %s contains unsupported field %q", name, toolName, key)
 			}
@@ -133,6 +133,12 @@ func readToolRuntimeDefinition(configPath, name string, raw any) (*ToolPackageDe
 		}
 		if desc, ok := toolMap["description"].(string); ok {
 			def.Description = desc
+		}
+		if approval, ok := toolMap["approval"].(string); ok {
+			if approval != "never" && approval != "always" {
+				return nil, fmt.Errorf("tool runtime %s tool %s approval must be never or always", name, toolName)
+			}
+			def.Approval = approval
 		}
 		tools = append(tools, def)
 	}
@@ -341,7 +347,9 @@ type SessionToolRegistry struct {
 	workspace     *Workspace
 	runtimes      []*ResidentToolRuntime
 	toolToRuntime map[string]*ResidentToolRuntime
+	toolPolicies  map[string]string
 	Definitions   []contracts.ToolDefinition
+	executeFunc   func(context.Context, string, map[string]any) SessionToolResult
 }
 
 // NewSessionToolRegistry creates the registry and starts all tool runtimes.
@@ -349,6 +357,7 @@ func NewSessionToolRegistry(workspace *Workspace) (*SessionToolRegistry, error) 
 	reg := &SessionToolRegistry{
 		workspace:     workspace,
 		toolToRuntime: make(map[string]*ResidentToolRuntime),
+		toolPolicies:  make(map[string]string),
 	}
 
 	componentDirs, err := workspace.ComponentDirs()
@@ -387,6 +396,7 @@ func NewSessionToolRegistry(workspace *Workspace) (*SessionToolRegistry, error) 
 		reg.runtimes = append(reg.runtimes, runtime)
 		for _, tool := range def.Tools {
 			reg.toolToRuntime[tool.Name] = runtime
+			reg.toolPolicies[tool.Name] = tool.Approval
 			reg.Definitions = append(reg.Definitions, tool)
 		}
 	}
@@ -401,11 +411,22 @@ func (reg *SessionToolRegistry) Close() {
 	}
 	reg.runtimes = nil
 	reg.toolToRuntime = make(map[string]*ResidentToolRuntime)
+	reg.toolPolicies = make(map[string]string)
 	reg.Definitions = nil
+}
+
+func (reg *SessionToolRegistry) RequiresApproval(name string) bool {
+	if reg == nil {
+		return false
+	}
+	return reg.toolPolicies[name] == "always"
 }
 
 // Execute dispatches a tool call to the appropriate runtime.
 func (reg *SessionToolRegistry) Execute(ctx context.Context, name string, arguments map[string]any) SessionToolResult {
+	if reg.executeFunc != nil {
+		return reg.executeFunc(ctx, name, arguments)
+	}
 	runtime, ok := reg.toolToRuntime[name]
 	if !ok {
 		return SessionToolResult{Raw: fmt.Sprintf("unsupported tool: %s", name), IsError: true}

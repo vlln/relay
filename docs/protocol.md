@@ -290,6 +290,26 @@ Changes the model alias for subsequent provider requests on this active path.
 Changes model options for subsequent provider requests on this active path.
 Runtime options are merged over `model.json` defaults.
 
+### Entry: `tool_approval`
+
+```json
+{
+  "type": "tool_approval",
+  "id": "<8-char-hex>",
+  "parentId": "<active-leaf-or-null>",
+  "timestamp": "<ISO 8601>",
+  "toolCallId": "toolu_01",
+  "toolName": "pty_exec",
+  "approved": false,
+  "reason": "Denied by user"
+}
+```
+
+Records a human approval decision for one assistant `tool_use` id. The kernel
+checks approvals on the active path before executing tools configured with
+`approval: "always"`. Replays and resumed sessions reuse this persisted
+decision and do not request approval again.
+
 ---
 
 ## Egress Protocol (stdout)
@@ -313,6 +333,8 @@ emitted directly, plus transient events for streaming and turn boundaries.
 | `session_info` | ✓ | Append-only session metadata |
 | `model_change` | ✓ | Active-path model override |
 | `model_options_change` | ✓ | Active-path model option override |
+| `tool_approval` | ✓ | Tool approval decision |
+| `tool_approval_request` | ✗ | Request human approval before sensitive tool execution |
 | `tree` | ✗ | Current session tree snapshot |
 | `edit` | ✗ | User-message edit/resubmit payload |
 | `fork` | ✗ | Create an independent session from a conversation point |
@@ -678,6 +700,38 @@ Append active-path model options. The options object uses the same shape as
 
 Both commands respond with the persisted entry followed by `ready`. Forked
 sessions copy these entries when they are on the forked active path.
+
+#### `tool_approval_request`
+
+When a tool definition has `approval: "always"` and no active-path approval
+entry exists for the pending `tool_use.id`, the kernel pauses tool execution and
+emits:
+
+```json
+{
+  "type": "tool_approval_request",
+  "uuid": "<uuid>",
+  "session_id": "abc12345",
+  "toolCallId": "toolu_01",
+  "toolName": "pty_exec",
+  "input": {"cmd": "date"}
+}
+```
+
+The client must answer with:
+
+```json
+{
+  "type": "tool_approval",
+  "toolCallId": "toolu_01",
+  "approved": true,
+  "reason": "Optional note"
+}
+```
+
+The kernel persists the `tool_approval` entry. If `approved` is `false`, the
+tool runtime is not called and the model receives a `tool_result` error with the
+denial reason.
 
 ### JSON Mode Lifecycle
 

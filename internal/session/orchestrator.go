@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"relay-go/internal/contracts"
+	"relay-go/internal/runtime"
 	"relay-go/internal/storage"
 )
 
@@ -20,6 +21,8 @@ type TurnOrchestrator struct {
 	provider          contracts.ProviderProtocol
 	tools             *SessionToolRegistry
 	refreshEnvBuilder func() map[string]string
+	nextJSONEvent     func() (*contracts.IngressEvent, error)
+	egress            contracts.EgressSink
 	hookScripts       map[string][]HookEntry
 	mu                sync.Mutex
 	cancelCurrent     context.CancelFunc
@@ -48,6 +51,11 @@ func NewTurnOrchestrator(
 		t.hookScripts[slot] = scripts
 	}
 	return t
+}
+
+func (t *TurnOrchestrator) SetApprovalIO(next func() (*contracts.IngressEvent, error), egress contracts.EgressSink) {
+	t.nextJSONEvent = next
+	t.egress = egress
 }
 
 // SessionID returns the session identifier (the session directory name).
@@ -267,12 +275,73 @@ func (t *TurnOrchestrator) executeToolCall(ctx context.Context, toolCall map[str
 
 	name, _ := toolCall["name"].(string)
 	name = strings.TrimSpace(name)
+	if approved, reason, err := t.ensureToolApproved(ctx, toolCall, name); err != nil {
+		return err
+	} else if !approved {
+		id, _ := toolCall["id"].(string)
+		if reason == "" {
+			reason = "tool call denied"
+		}
+		return t.admitToolResult(id, reason, true)
+	}
 	result := t.tools.Execute(ctx, name, t.normalizeToolArgs(toolCall))
 
 	finalContent, finalIsError := t.invokePostTool(toolCall, result.Raw, result.IsError)
 
 	id, _ := toolCall["id"].(string)
 	return t.admitToolResult(id, finalContent, finalIsError)
+}
+
+func (t *TurnOrchestrator) ensureToolApproved(ctx context.Context, toolCall map[string]any, toolName string) (bool, string, error) {
+	if t.tools == nil || !t.tools.RequiresApproval(toolName) {
+		return true, "", nil
+	}
+	toolCallID, _ := toolCall["id"].(string)
+	if strings.TrimSpace(toolCallID) == "" {
+		return false, "", fmt.Errorf("tool call for %s is missing id", toolName)
+	}
+	if entry, ok := t.eventLog.ToolApprovalFor(toolCallID); ok {
+		approved, _ := entry["approved"].(bool)
+		reason, _ := entry["reason"].(string)
+		return approved, reason, nil
+	}
+	if t.nextJSONEvent == nil || t.egress == nil {
+		return false, "", fmt.Errorf("tool %s requires approval but no approval input is configured", toolName)
+	}
+	t.egress.OnEvent(map[string]any{
+		"type":       contracts.EgressTypeToolApprovalRequest,
+		"uuid":       runtime.NewUUID(),
+		"session_id": t.SessionID(),
+		"toolCallId": toolCallID,
+		"toolName":   toolName,
+		"input":      t.normalizeToolArgs(toolCall),
+	})
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, "", err
+		}
+		evt, err := t.nextJSONEvent()
+		if err != nil {
+			return false, "", fmt.Errorf("waiting for tool approval: %w", err)
+		}
+		if evt.Type != contracts.IngressTypeToolApproval {
+			return false, "", fmt.Errorf("expected tool_approval ingress while waiting for tool %s, got %s", toolName, evt.Type)
+		}
+		if strings.TrimSpace(evt.ToolCallID) != toolCallID {
+			return false, "", fmt.Errorf("tool approval for %s does not match pending tool call %s", evt.ToolCallID, toolCallID)
+		}
+		if evt.Approved == nil {
+			return false, "", fmt.Errorf("tool approval for %s missing approved", toolCallID)
+		}
+		if err := t.eventLog.AppendToolApproval(toolCallID, toolName, *evt.Approved, evt.Reason); err != nil {
+			return false, "", err
+		}
+		if t.egress != nil {
+			entries := t.eventLog.Entries()
+			t.egress.OnEvent(entries[len(entries)-1])
+		}
+		return *evt.Approved, evt.Reason, nil
+	}
 }
 
 // --- Main turn loop ---

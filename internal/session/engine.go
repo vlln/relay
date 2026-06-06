@@ -354,6 +354,10 @@ func (e *KernelEngine) RunStdinWorkerLoopJSON(egress contracts.EgressSink, first
 		"uuid":       runtime.NewUUID(),
 		"session_id": sessionID,
 	})
+	if e.Orchestrator != nil {
+		e.Orchestrator.SetApprovalIO(e.StdinReader.NextJSONEvent, egress)
+		defer e.Orchestrator.SetApprovalIO(nil, nil)
+	}
 
 	// Process firstIngress from CLI args if present
 	pendingFirst := firstIngress
@@ -555,6 +559,23 @@ loop:
 				"session_id": sessionID,
 			})
 
+		case contracts.IngressTypeToolApproval:
+			if err := e.handleToolApproval(evt, egress); err != nil {
+				egress.OnEvent(map[string]any{
+					"type":       "error",
+					"uuid":       runtime.NewUUID(),
+					"session_id": sessionID,
+					"subtype":    "tool_approval_error",
+					"message":    err.Error(),
+					"is_error":   true,
+				})
+			}
+			egress.OnEvent(map[string]any{
+				"type":       contracts.EgressTypeReady,
+				"uuid":       runtime.NewUUID(),
+				"session_id": sessionID,
+			})
+
 		default:
 			egress.OnEvent(map[string]any{
 				"type":       "error",
@@ -673,6 +694,18 @@ func (e *KernelEngine) handleModelChange(evt *contracts.IngressEvent, egress con
 
 func (e *KernelEngine) handleModelOptionsChange(evt *contracts.IngressEvent, egress contracts.EgressSink) error {
 	if err := e.EventLog.AppendModelOptionsChange(evt.Options); err != nil {
+		return err
+	}
+	entries := e.EventLog.Entries()
+	egress.OnEvent(entries[len(entries)-1])
+	return nil
+}
+
+func (e *KernelEngine) handleToolApproval(evt *contracts.IngressEvent, egress contracts.EgressSink) error {
+	if evt.Approved == nil {
+		return fmt.Errorf("tool approval missing approved")
+	}
+	if err := e.EventLog.AppendToolApproval(evt.ToolCallID, "", *evt.Approved, evt.Reason); err != nil {
 		return err
 	}
 	entries := e.EventLog.Entries()

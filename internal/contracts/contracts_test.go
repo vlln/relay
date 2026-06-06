@@ -13,6 +13,7 @@ func TestToolDefinitionJSON(t *testing.T) {
 		Name:        "my_tool",
 		Description: "does things",
 		Parameters:  map[string]any{"type": "object"},
+		Approval:    "always",
 	}
 
 	data, err := json.Marshal(td)
@@ -29,6 +30,9 @@ func TestToolDefinitionJSON(t *testing.T) {
 	}
 	if decoded.InputSchema != nil {
 		t.Error("expected InputSchema to be nil")
+	}
+	if decoded.Approval != "always" {
+		t.Errorf("expected approval='always', got %q", decoded.Approval)
 	}
 }
 

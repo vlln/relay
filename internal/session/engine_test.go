@@ -30,6 +30,7 @@ type fakeStreamProvider struct {
 	metadata         map[string]contracts.ModelMetadata
 	requests         []*contracts.ProviderRequest
 	response         *contracts.ProviderResponse
+	responses        []*contracts.ProviderResponse
 	failBuildRequest bool
 	failGenerateCall int
 }
@@ -56,6 +57,11 @@ func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.Pr
 	if p.response != nil {
 		p.calls++
 		return p.response, nil
+	}
+	if p.calls < len(p.responses) {
+		resp := p.responses[p.calls]
+		p.calls++
+		return resp, nil
 	}
 	text := "hi"
 	if p.calls < len(p.texts) {
@@ -1078,4 +1084,123 @@ func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testi
 	if !sawModel || !sawOptions {
 		t.Fatalf("missing runtime state events: %#v", egress.events)
 	}
+}
+
+func TestToolApprovalDenialDoesNotExecuteTool(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.responses = []*contracts.ProviderResponse{
+		{
+			Content:    []contracts.ContentBlock{{Type: "tool_use", ID: "call_1", Name: "danger", Input: map[string]any{"path": "/etc/passwd"}}},
+			Model:      "fake-model",
+			StopReason: "tool_use",
+		},
+		{
+			Content:    []contracts.ContentBlock{{Type: "text", Text: "done"}},
+			Model:      "fake-model",
+			StopReason: "end_turn",
+		},
+	}
+	executed := 0
+	engine.Tools = &SessionToolRegistry{
+		toolPolicies: map[string]string{"danger": "always"},
+		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
+			executed++
+			return SessionToolResult{Raw: "executed"}
+		},
+	}
+	engine.Orchestrator = NewTurnOrchestrator(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n{\"type\":\"tool_approval\",\"toolCallId\":\"call_1\",\"approved\":false,\"reason\":\"no\"}\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	if executed != 0 {
+		t.Fatalf("tool executed %d times", executed)
+	}
+	if !sawEventType(egress.events, contracts.EgressTypeToolApprovalRequest) {
+		t.Fatalf("missing approval request: %#v", egress.events)
+	}
+	entry, ok := engine.EventLog.ToolApprovalFor("call_1")
+	if !ok || entry["approved"] != false {
+		t.Fatalf("approval entry = %#v, ok=%v", entry, ok)
+	}
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "assistant" || !strings.Contains(fmt.Sprint(last.Content), "done") {
+		t.Fatalf("messages = %#v", messages)
+	}
+}
+
+func TestToolApprovalApprovalExecutesAndReplayDoesNotRequestAgain(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.responses = []*contracts.ProviderResponse{
+		{
+			Content:    []contracts.ContentBlock{{Type: "tool_use", ID: "call_1", Name: "danger", Input: map[string]any{"cmd": "date"}}},
+			Model:      "fake-model",
+			StopReason: "tool_use",
+		},
+		{
+			Content:    []contracts.ContentBlock{{Type: "text", Text: "done"}},
+			Model:      "fake-model",
+			StopReason: "end_turn",
+		},
+	}
+	executed := 0
+	engine.Tools = &SessionToolRegistry{
+		toolPolicies: map[string]string{"danger": "always"},
+		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
+			executed++
+			return SessionToolResult{Raw: "ok"}
+		},
+	}
+	engine.Orchestrator = NewTurnOrchestrator(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n{\"type\":\"tool_approval\",\"toolCallId\":\"call_1\",\"approved\":true,\"reason\":\"ok\"}\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	if executed != 1 {
+		t.Fatalf("tool executed %d times", executed)
+	}
+	if countEventType(egress.events, contracts.EgressTypeToolApprovalRequest) != 1 {
+		t.Fatalf("approval requests = %#v", egress.events)
+	}
+	entry, ok := engine.EventLog.ToolApprovalFor("call_1")
+	if !ok || entry["approved"] != true || entry["reason"] != "ok" {
+		t.Fatalf("approval entry = %#v, ok=%v", entry, ok)
+	}
+
+	egress = &captureEgress{}
+	engine.emitHistoryBatch(egress, filepath.Base(engine.Workspace.SessionDir), 0, 50)
+	if countEventType(egress.events, contracts.EgressTypeToolApprovalRequest) != 0 {
+		t.Fatalf("replay emitted approval request: %#v", egress.events)
+	}
+	if !sawEventType(egress.events, contracts.KernelEventTypeToolApproval) {
+		t.Fatalf("replay missing persisted approval: %#v", egress.events)
+	}
+}
+
+func sawEventType(events []map[string]any, eventType string) bool {
+	return countEventType(events, eventType) > 0
+}
+
+func countEventType(events []map[string]any, eventType string) int {
+	count := 0
+	for _, event := range events {
+		if event["type"] == eventType {
+			count++
+		}
+	}
+	return count
 }

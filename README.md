@@ -146,7 +146,8 @@ Provider Gateway 自身的模型别名、渠道、driver 与凭据配置见
       "tools": {
         "pty_exec": {
           "description": "Execute a command in a PTY session.",
-          "parameters": {"type": "object"}
+          "parameters": {"type": "object"},
+          "approval": "always"
         }
       }
     }
