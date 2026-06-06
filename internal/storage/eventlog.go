@@ -25,6 +25,10 @@ type KernelEventLog struct {
 // NewKernelEventLog creates a new event log or loads an existing one.
 // If the file does not exist, a session header is written.
 func NewKernelEventLog(path, sessionID, cwd string) (*KernelEventLog, error) {
+	return NewKernelEventLogWithMetadata(path, sessionID, cwd, nil)
+}
+
+func NewKernelEventLogWithMetadata(path, sessionID, cwd string, metadata map[string]any) (*KernelEventLog, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("mkdir %s: %w", dir, err)
@@ -43,6 +47,14 @@ func NewKernelEventLog(path, sessionID, cwd string) (*KernelEventLog, error) {
 			"id":        sessionID,
 			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 			"cwd":       cwd,
+		}
+		for key, value := range metadata {
+			switch key {
+			case "parentSession", "forkedFromEntryId":
+				if s, _ := value.(string); strings.TrimSpace(s) != "" {
+					header[key] = strings.TrimSpace(s)
+				}
+			}
 		}
 		if err := AppendJSONLFsync(path, header); err != nil {
 			return nil, fmt.Errorf("write header: %w", err)
@@ -496,6 +508,22 @@ func (l *KernelEventLog) AppendBranchSummary(summary, fromID string, details map
 	}
 	if len(details) > 0 {
 		entry["details"] = details
+	}
+	return l.AppendEntry(entry)
+}
+
+func (l *KernelEventLog) AppendSessionInfo(name string) error {
+	entry := map[string]any{
+		"type":      contracts.KernelEventTypeSessionInfo,
+		"id":        runtime.NewUUID()[:8],
+		"parentId":  nil,
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if strings.TrimSpace(name) != "" {
+		entry["name"] = strings.TrimSpace(name)
+	}
+	if l.activeLeafID != "" {
+		entry["parentId"] = l.activeLeafID
 	}
 	return l.AppendEntry(entry)
 }

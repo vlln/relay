@@ -20,18 +20,20 @@ const (
 	KernelEventTypeCompaction    = "compaction"
 	KernelEventTypeLeaf          = "leaf"
 	KernelEventTypeBranchSummary = "branch_summary"
+	KernelEventTypeSessionInfo   = "session_info"
 )
 
 // Ingress event type constants (stdin → kernel, JSON mode).
 const (
-	IngressTypeIngress   = "ingress"
-	IngressTypeReplay    = "replay"
-	IngressTypeConfigure = "configure"
-	IngressTypeRewind    = "rewind"
-	IngressTypeTree      = "tree"
-	IngressTypeEdit      = "edit"
-	IngressTypeFork      = "fork"
-	IngressTypeAbort     = "abort"
+	IngressTypeIngress     = "ingress"
+	IngressTypeReplay      = "replay"
+	IngressTypeConfigure   = "configure"
+	IngressTypeRewind      = "rewind"
+	IngressTypeTree        = "tree"
+	IngressTypeEdit        = "edit"
+	IngressTypeFork        = "fork"
+	IngressTypeAbort       = "abort"
+	IngressTypeSessionInfo = "session_info"
 )
 
 // Control egress event type constants (kernel → stdout, JSON mode).
@@ -161,6 +163,7 @@ type IngressEvent struct {
 	TargetID  string `json:"targetId,omitempty"`
 	EntryID   string `json:"entryId,omitempty"`
 	Title     string `json:"title,omitempty"`
+	Name      string `json:"name,omitempty"`
 	Offset    int    `json:"offset,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
 	Summarize bool   `json:"summarize,omitempty"`

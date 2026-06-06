@@ -49,7 +49,10 @@ func (e *KernelEngine) forkSession(targetID string) (ForkResult, error) {
 		return ForkResult{}, fmt.Errorf("create fork workspace: %w", err)
 	}
 	cwd, _ := os.Getwd()
-	targetLog, err := storage.NewKernelEventLog(ws.KernelEventsFile, newSessionID, cwd)
+	targetLog, err := storage.NewKernelEventLogWithMetadata(ws.KernelEventsFile, newSessionID, cwd, map[string]any{
+		"parentSession":     e.Workspace.SessionDir,
+		"forkedFromEntryId": targetID,
+	})
 	if err != nil {
 		return ForkResult{}, fmt.Errorf("create fork event log: %w", err)
 	}

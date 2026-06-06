@@ -907,6 +907,10 @@ func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load fork event log: %v", err)
 	}
+	header := newLog.Header()
+	if header["parentSession"] != engine.Workspace.SessionDir || header["forkedFromEntryId"] != targetID {
+		t.Fatalf("fork header = %#v", header)
+	}
 	if newLog.ActiveLeafID() != activeLeafID {
 		t.Fatalf("fork active leaf = %q, want %q", newLog.ActiveLeafID(), activeLeafID)
 	}
@@ -953,4 +957,45 @@ func newForkTestEngine(t *testing.T) *KernelEngine {
 	}
 	engine.Orchestrator = NewTurnOrchestrator(ws, eventLog, provider, &SessionToolRegistry{}, nil)
 	return engine
+}
+
+func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
+	engine := newTestEngine(t)
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte("{\"type\":\"session_info\",\"name\":\"Renamed session\"}\n{\"type\":\"tree\"}\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	var sawSessionInfo bool
+	for _, event := range egress.events {
+		if event["type"] == contracts.KernelEventTypeSessionInfo {
+			sawSessionInfo = true
+			if event["name"] != "Renamed session" {
+				t.Fatalf("session_info event = %#v", event)
+			}
+		}
+	}
+	if !sawSessionInfo {
+		t.Fatalf("missing session_info event: %#v", egress.events)
+	}
+	entries := engine.EventLog.Entries()
+	if len(entries) != 1 || entries[0]["type"] != contracts.KernelEventTypeSessionInfo {
+		t.Fatalf("entries = %#v", entries)
+	}
+	var tree map[string]any
+	for _, event := range egress.events {
+		if event["type"] == contracts.EgressTypeTree {
+			tree = event
+		}
+	}
+	if tree == nil {
+		t.Fatalf("missing tree event: %#v", egress.events)
+	}
+	nodes, _ := tree["nodes"].([]map[string]any)
+	if len(nodes) != 1 || nodes[0]["type"] != contracts.KernelEventTypeSessionInfo {
+		t.Fatalf("tree nodes = %#v", tree["nodes"])
+	}
 }

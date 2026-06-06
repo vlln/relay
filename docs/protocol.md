@@ -52,7 +52,9 @@ Every file begins with a session header:
   "version": 1,
   "id": "<session-id>",
   "timestamp": "<ISO 8601>",
-  "cwd": "<working-directory>"
+  "cwd": "<working-directory>",
+  "parentSession": "<source-session-dir-optional>",
+  "forkedFromEntryId": "<source-entry-id-optional>"
 }
 ```
 
@@ -63,6 +65,8 @@ Every file begins with a session header:
 | `id` | string | Session identifier (8-char hex or UUID) |
 | `timestamp` | string | Creation time in RFC 3339 |
 | `cwd` | string | Working directory at session creation |
+| `parentSession` | string? | Source session directory when this session was created by `fork` |
+| `forkedFromEntryId` | string? | Source entry id used as the fork point |
 
 ### Entry: `message`
 
@@ -233,6 +237,22 @@ input is the segment from the common ancestor's child through `fromId`, not the
 entire source or target branch. If the segment exceeds the summary model input
 budget, the kernel summarizes chunks and then summarizes those chunk summaries.
 
+### Entry: `session_info`
+
+```json
+{
+  "type": "session_info",
+  "id": "<8-char-hex>",
+  "parentId": "<active-leaf-or-null>",
+  "timestamp": "<ISO 8601>",
+  "name": "User-visible session name"
+}
+```
+
+Records mutable session metadata as append-only state. The latest
+`session_info.name` on the active path is the session display name. Future fields
+may include `tags` and `description`.
+
 ---
 
 ## Egress Protocol (stdout)
@@ -253,6 +273,7 @@ emitted directly, plus transient events for streaming and turn boundaries.
 | `compaction` | ✓ | Kernel-owned context compaction summary |
 | `leaf` | ✓ | Active leaf move for rewind/tree navigation |
 | `branch_summary` | ✓ | Summary of an abandoned branch |
+| `session_info` | ✓ | Append-only session metadata |
 | `tree` | ✗ | Current session tree snapshot |
 | `edit` | ✗ | User-message edit/resubmit payload |
 | `fork` | ✗ | Create an independent session from a conversation point |
@@ -582,6 +603,16 @@ Response:
 If a turn is cancelled after the user message was accepted, the kernel persists
 an assistant message with `stopReason: "aborted"` and `errorMessage` before the
 turn ends. If no turn is active, `aborted` is `false`.
+
+#### `session_info`
+
+Append session metadata.
+
+```json
+{"type": "session_info", "name": "Display name"}
+```
+
+Response: the persisted `session_info` entry followed by `ready`.
 
 ### JSON Mode Lifecycle
 
