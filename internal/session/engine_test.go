@@ -1,6 +1,7 @@
 package session
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,11 +21,12 @@ func (c *captureEgress) OnEvent(event map[string]any) {
 func (c *captureEgress) Flush() {}
 
 type fakeStreamProvider struct {
-	callback func(map[string]any)
-	texts    []string
-	calls    int
-	config   contracts.ModelConfig
-	requests []*contracts.ProviderRequest
+	callback         func(map[string]any)
+	texts            []string
+	calls            int
+	config           contracts.ModelConfig
+	requests         []*contracts.ProviderRequest
+	failGenerateCall int
 }
 
 func (p *fakeStreamProvider) BuildRequest() (*contracts.ProviderRequest, error) {
@@ -37,6 +39,9 @@ func (p *fakeStreamProvider) NextResponse(payload *contracts.ProviderRequest) (*
 
 func (p *fakeStreamProvider) Generate(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
 	p.requests = append(p.requests, payload)
+	if p.failGenerateCall > 0 && len(p.requests) == p.failGenerateCall {
+		return nil, fmt.Errorf("generate failed")
+	}
 	text := "hi"
 	if p.calls < len(p.texts) {
 		text = p.texts[p.calls]
@@ -194,6 +199,75 @@ func TestCompactionCanRunAgainAfterNewMessages(t *testing.T) {
 	}
 }
 
+func TestCompactionFailureDoesNotAbortTurn(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled: true,
+			Trigger: contracts.CompactionTrigger{
+				MaxMessages:        2,
+				KeepRecentMessages: 1,
+				MaxApproxTokens:    100000,
+			},
+		},
+	}
+	provider.failGenerateCall = 1
+	provider.texts = []string{"answer"}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "old"}); err != nil {
+		t.Fatalf("append old: %v", err)
+	}
+	egress := &captureEgress{}
+
+	_, rendered, _, err := engine.runOneIngress("new", egress)
+	if err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	}
+	if rendered != "answer" {
+		t.Fatalf("rendered = %q, want answer", rendered)
+	}
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeCompaction {
+			t.Fatalf("unexpected compaction entry after summary failure: %v", entry)
+		}
+	}
+}
+
+func TestCompactionSummaryDoesNotEmitStreamEvents(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled: true,
+			Trigger: contracts.CompactionTrigger{
+				MaxMessages:        2,
+				KeepRecentMessages: 1,
+				MaxApproxTokens:    100000,
+			},
+		},
+	}
+	provider.texts = []string{"summary", "answer"}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "old"}); err != nil {
+		t.Fatalf("append old: %v", err)
+	}
+	egress := &captureEgress{}
+
+	if _, _, _, err := engine.runOneIngress("new", egress); err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	}
+	var streamEvents int
+	for _, event := range egress.events {
+		if event["type"] == "stream_event" {
+			streamEvents++
+		}
+	}
+	if streamEvents != 1 {
+		t.Fatalf("stream events = %d, want only normal provider stream event; events=%v", streamEvents, egress.events)
+	}
+}
+
 func TestRunOneIngressEmitsPersistedAssistantMessage(t *testing.T) {
 	engine := newTestEngine(t)
 	egress := &captureEgress{}
@@ -259,6 +333,33 @@ func TestEmitHistoryBatchWrapsEntries(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("event types = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestEmitHistoryIncludesCompactionEntries(t *testing.T) {
+	engine := newTestEngine(t)
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "one"}); err != nil {
+		t.Fatalf("AppendMessage one: %v", err)
+	}
+	firstKeptID := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendCompaction("summary", firstKeptID, "summary-model", 10, 1); err != nil {
+		t.Fatalf("AppendCompaction: %v", err)
+	}
+	egress := &captureEgress{}
+
+	engine.EmitHistory(egress)
+
+	var sawCompaction bool
+	for _, event := range egress.events {
+		if event["type"] == contracts.KernelEventTypeCompaction {
+			sawCompaction = true
+			if event["summary"] != "summary" {
+				t.Fatalf("compaction event = %v", event)
+			}
+		}
+	}
+	if !sawCompaction {
+		t.Fatalf("history missing compaction entry: %v", egress.events)
 	}
 }
 
