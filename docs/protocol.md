@@ -100,7 +100,10 @@ content types (text, tool_use, tool_result) share the same entry type.
     ],
     "model": "claude-sonnet-4-5",
     "usage": {"input_tokens": 150, "output_tokens": 80},
-    "stopReason": "tool_use"
+    "stopReason": "tool_use",
+    "responseId": "msg_01...",
+    "cacheUsage": {"cache_read_input_tokens": 1024},
+    "diagnostics": {"system_fingerprint": "fp_abc"}
   }
 }
 ```
@@ -138,8 +141,10 @@ content types (text, tool_use, tool_result) share the same entry type.
 | `model` | string? | Provider model name (assistant only) |
 | `usage` | object? | Token usage `{input_tokens, output_tokens}` (assistant only) |
 | `stopReason` | string? | `"end_turn"`, `"tool_use"`, `"error"`, or `"aborted"` (assistant only) |
+| `responseId` | string? | Provider response id, when exposed by the gateway |
+| `cacheUsage` | object? | Provider-normalized prompt cache usage |
 | `errorMessage` | string? | Provider/kernel failure text for `stopReason: "error" \| "aborted"` |
-| `diagnostics` | object? | Redacted provider/kernel diagnostics for failed or aborted assistant messages |
+| `diagnostics` | object? | Redacted provider/kernel diagnostics |
 
 **`content` block types:**
 

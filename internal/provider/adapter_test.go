@@ -75,6 +75,29 @@ func TestReadGatewayConfig(t *testing.T) {
 	}
 }
 
+func TestReadGatewayConfigUsesRelayHome(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{
+  "providerGateway": {
+    "type": "stdio",
+    "command": "./relay-provider-gateway",
+    "args": ["serve", "--stdio"]
+  }
+}`), 0644); err != nil {
+		t.Fatalf("write gateway config: %v", err)
+	}
+	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", "")
+	t.Setenv("RELAY_HOME", dir)
+	_, _, configPath, err := readGatewayConfig()
+	if err != nil {
+		t.Fatalf("readGatewayConfig: %v", err)
+	}
+	if configPath != path {
+		t.Fatalf("configPath = %q, want %q", configPath, path)
+	}
+}
+
 func TestBuildRequestAppliesRuntimeState(t *testing.T) {
 	dir := t.TempDir()
 	modelFile := filepath.Join(dir, "model.json")
@@ -134,5 +157,41 @@ func TestBuildRequestAppliesRuntimeState(t *testing.T) {
 	}
 	if req.Options.Reasoning.Enabled == nil || !*req.Options.Reasoning.Enabled || req.Options.Reasoning.Effort != "high" || req.Options.Reasoning.BudgetTokens != 123 {
 		t.Fatalf("reasoning = %#v", req.Options.Reasoning)
+	}
+}
+
+func TestCollectResponseCapturesProviderDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
+	if err != nil {
+		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
+	}
+	provider := &GatewayProvider{streamStore: streamStore}
+	resp, err := provider.collectResponse([]map[string]any{
+		{"type": "message_start", "message": map[string]any{"model": "provider-model", "role": "assistant"}},
+		{"type": "content_block_start", "index": float64(0), "content_block": map[string]any{"type": "text", "text": ""}},
+		{"type": "content_block_delta", "index": float64(0), "delta": map[string]any{"type": "text_delta", "text": "hello"}},
+		{"type": "content_block_stop", "index": float64(0)},
+		{
+			"type":        "message_delta",
+			"delta":       map[string]any{"stop_reason": "end_turn"},
+			"usage":       map[string]any{"input_tokens": float64(3), "output_tokens": float64(4)},
+			"response_id": "resp_123",
+			"cache_usage": map[string]any{"cached_tokens": float64(2)},
+			"diagnostics": map[string]any{"system_fingerprint": "fp_abc"},
+		},
+		{"type": "message_stop"},
+	})
+	if err != nil {
+		t.Fatalf("collectResponse: %v", err)
+	}
+	if resp.ResponseID != "resp_123" {
+		t.Fatalf("ResponseID = %q", resp.ResponseID)
+	}
+	if resp.CacheUsage["cached_tokens"].(float64) != 2 {
+		t.Fatalf("CacheUsage = %#v", resp.CacheUsage)
+	}
+	if resp.Diagnostics["system_fingerprint"] != "fp_abc" {
+		t.Fatalf("Diagnostics = %#v", resp.Diagnostics)
 	}
 }

@@ -19,6 +19,9 @@ func TestReadAnthropicSSE(t *testing.T) {
 		`event: content_block_stop`,
 		`data: {"type":"content_block_stop","index":0}`,
 		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":5,"output_tokens":1,"cache_read_input_tokens":2}}`,
+		``,
 		`event: message_stop`,
 		`data: {"type":"message_stop"}`,
 		``,
@@ -28,8 +31,8 @@ func TestReadAnthropicSSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readAnthropicSSE: %v", err)
 	}
-	if len(events) != 5 {
-		t.Fatalf("event count = %d, want 5: %#v", len(events), events)
+	if len(events) != 6 {
+		t.Fatalf("event count = %d, want 6: %#v", len(events), events)
 	}
 	if events[1]["type"] != "content_block_start" {
 		t.Fatalf("event[1] = %#v", events[1])
@@ -41,5 +44,10 @@ func TestReadAnthropicSSE(t *testing.T) {
 	delta := events[2]["delta"].(map[string]any)
 	if delta["type"] != "thinking_delta" || delta["text"] != "think" {
 		t.Fatalf("delta = %#v", delta)
+	}
+	messageDelta := events[4]
+	cacheUsage := messageDelta["cache_usage"].(map[string]any)
+	if cacheUsage["cache_read_input_tokens"].(float64) != 2 {
+		t.Fatalf("cache_usage = %#v", cacheUsage)
 	}
 }

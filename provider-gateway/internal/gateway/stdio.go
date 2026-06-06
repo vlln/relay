@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"time"
 
 	"relay-provider-gateway/internal/config"
 	"relay-provider-gateway/internal/drivers"
@@ -54,9 +55,15 @@ func handleModelMetadata(encoder *json.Encoder, cfg *config.Config, modelAlias s
 	}
 	model := cfg.Models[modelAlias]
 	return encoder.Encode(protocol.ModelMetadata{
-		Type:          "model_metadata",
-		Model:         modelAlias,
-		ContextWindow: model.ContextWindow,
+		Type:                     "model_metadata",
+		Model:                    modelAlias,
+		ContextWindow:            model.ContextWindow,
+		MaxOutputTokens:          model.MaxOutputTokens,
+		SupportsTools:            model.Capabilities.SupportsTools,
+		SupportsReasoning:        model.Capabilities.SupportsReasoning,
+		SupportsImages:           model.Capabilities.SupportsImages,
+		SupportsPromptCache:      model.Capabilities.SupportsPromptCache,
+		SupportedReasoningLevels: model.Capabilities.SupportedReasoningLevels,
 	})
 }
 
@@ -70,7 +77,7 @@ func handleGenerate(ctx context.Context, encoder *json.Encoder, cfg *config.Conf
 	if err != nil {
 		return err
 	}
-	events, err := driver.Generate(ctx, resolved, req)
+	events, err := generateWithRetry(ctx, driver, resolved, req)
 	if err != nil {
 		return err
 	}
@@ -80,6 +87,37 @@ func handleGenerate(ctx context.Context, encoder *json.Encoder, cfg *config.Conf
 		}
 	}
 	return nil
+}
+
+func generateWithRetry(ctx context.Context, driver drivers.Driver, resolved config.Resolved, req protocol.Request) ([]protocol.Event, error) {
+	attempts := resolved.Channel.Defaults.MaxAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	if req.Options.MaxRetries > 0 {
+		attempts = req.Options.MaxRetries
+	}
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		events, err := driver.Generate(ctx, resolved, req)
+		if err == nil {
+			return events, nil
+		}
+		lastErr = err
+		if attempt >= attempts {
+			break
+		}
+		if resolved.Channel.Defaults.BaseDelayMs > 0 {
+			timer := time.NewTimer(time.Duration(resolved.Channel.Defaults.BaseDelayMs) * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return nil, lastErr
 }
 
 func mergeOptions(base, override protocol.Options) protocol.Options {
@@ -107,6 +145,18 @@ func mergeOptions(base, override protocol.Options) protocol.Options {
 	}
 	if override.Reasoning.Display != "" {
 		result.Reasoning.Display = override.Reasoning.Display
+	}
+	if override.CacheRetention != "" {
+		result.CacheRetention = override.CacheRetention
+	}
+	if override.SessionID != "" {
+		result.SessionID = override.SessionID
+	}
+	if override.TimeoutMs != 0 {
+		result.TimeoutMs = override.TimeoutMs
+	}
+	if override.MaxRetries != 0 {
+		result.MaxRetries = override.MaxRetries
 	}
 	if len(override.ToolChoice) > 0 {
 		result.ToolChoice = override.ToolChoice

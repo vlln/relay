@@ -18,6 +18,10 @@ type Options struct {
 	MaxTokens       int            `json:"maxTokens,omitempty"`
 	Sampling        Sampling       `json:"sampling,omitempty"`
 	Reasoning       Reasoning      `json:"reasoning,omitempty"`
+	CacheRetention  string         `json:"cacheRetention,omitempty"`
+	SessionID       string         `json:"sessionId,omitempty"`
+	TimeoutMs       int            `json:"timeoutMs,omitempty"`
+	MaxRetries      int            `json:"maxRetries,omitempty"`
 	ToolChoice      map[string]any `json:"toolChoice,omitempty"`
 	ResponseFormat  map[string]any `json:"responseFormat,omitempty"`
 	ProviderOptions map[string]any `json:"providerOptions,omitempty"`
@@ -55,7 +59,13 @@ func ErrorEvent(code, message string) Event {
 }
 
 type ModelMetadata struct {
-	Type          string `json:"type"`
-	Model         string `json:"model"`
-	ContextWindow int    `json:"contextWindow,omitempty"`
+	Type                     string   `json:"type"`
+	Model                    string   `json:"model"`
+	ContextWindow            int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens          int      `json:"maxOutputTokens,omitempty"`
+	SupportsTools            bool     `json:"supportsTools,omitempty"`
+	SupportsReasoning        bool     `json:"supportsReasoning,omitempty"`
+	SupportsImages           bool     `json:"supportsImages,omitempty"`
+	SupportsPromptCache      bool     `json:"supportsPromptCache,omitempty"`
+	SupportedReasoningLevels []string `json:"supportedReasoningLevels,omitempty"`
 }

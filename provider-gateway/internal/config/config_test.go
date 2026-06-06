@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"relay-provider-gateway/internal/protocol"
 )
 
 func TestValidateConfigAcceptsFakeModel(t *testing.T) {
@@ -67,6 +69,46 @@ func TestValidateConfigRejectsNegativeContextWindow(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "contextWindow") {
 		t.Fatalf("Validate error = %v", err)
 	}
+}
+
+func TestValidateConfigRejectsNegativeMaxOutputTokens(t *testing.T) {
+	cfg := &Config{
+		Models: map[string]Model{
+			"test-model": {
+				Routes:          []Route{{Channel: "fake"}},
+				MaxOutputTokens: -1,
+			},
+		},
+		Channels: map[string]Channel{
+			"fake": {Driver: "fake"},
+		},
+	}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "maxOutputTokens") {
+		t.Fatalf("Validate error = %v", err)
+	}
+}
+
+func TestValidateConfigRejectsNegativeRuntimeDefaults(t *testing.T) {
+	cfg := &Config{
+		Models: map[string]Model{
+			"test-model": {
+				Routes:   []Route{{Channel: "fake"}},
+				Defaults: protocolOptionsWithNegativeTimeout(),
+			},
+		},
+		Channels: map[string]Channel{
+			"fake": {Driver: "fake"},
+		},
+	}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "timeoutMs") {
+		t.Fatalf("Validate error = %v", err)
+	}
+}
+
+func protocolOptionsWithNegativeTimeout() protocol.Options {
+	return protocol.Options{TimeoutMs: -1}
 }
 
 func TestValidateConfigRequiresCredentialsForNetworkDrivers(t *testing.T) {

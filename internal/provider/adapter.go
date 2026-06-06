@@ -252,6 +252,9 @@ func (p *GatewayProvider) collectResponse(events []map[string]any) (*contracts.P
 	var model string
 	var usage map[string]any
 	var stopReason string
+	var responseID string
+	var cacheUsage map[string]any
+	var diagnostics map[string]any
 	stopped := false
 
 	for _, event := range events {
@@ -320,6 +323,15 @@ func (p *GatewayProvider) collectResponse(events []map[string]any) (*contracts.P
 					usage = um
 				}
 			}
+			if id, _ := event["response_id"].(string); id != "" {
+				responseID = id
+			}
+			if cu, ok := event["cache_usage"].(map[string]any); ok {
+				cacheUsage = cu
+			}
+			if d, ok := event["diagnostics"].(map[string]any); ok {
+				diagnostics = d
+			}
 		case contracts.EventMessageStop:
 			stopped = true
 		case "ping":
@@ -379,10 +391,13 @@ func (p *GatewayProvider) collectResponse(events []map[string]any) (*contracts.P
 	flushText()
 
 	return &contracts.ProviderResponse{
-		Content:    content,
-		Model:      model,
-		Usage:      usage,
-		StopReason: stopReason,
+		Content:     content,
+		Model:       model,
+		Usage:       usage,
+		StopReason:  stopReason,
+		ResponseID:  responseID,
+		CacheUsage:  cacheUsage,
+		Diagnostics: diagnostics,
 	}, nil
 }
 
@@ -417,11 +432,15 @@ func readCompactionHandoffTemplate(profileRoot string, cfg contracts.CompactionC
 func readGatewayConfig() (contracts.ProcessSpec, RetryPolicy, string, error) {
 	path := os.Getenv("RELAY_PROVIDER_GATEWAY_CONFIG")
 	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return contracts.ProcessSpec{}, RetryPolicy{}, "", err
+		if relayHome := strings.TrimSpace(os.Getenv("RELAY_HOME")); relayHome != "" {
+			path = filepath.Join(relayHome, "config.json")
+		} else {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return contracts.ProcessSpec{}, RetryPolicy{}, "", err
+			}
+			path = filepath.Join(home, ".relay", "config.json")
 		}
-		path = filepath.Join(home, ".relay", "config.json")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

@@ -17,9 +17,19 @@ type Config struct {
 }
 
 type Model struct {
-	Routes        []Route          `json:"routes"`
-	Defaults      protocol.Options `json:"defaults,omitempty"`
-	ContextWindow int              `json:"contextWindow,omitempty"`
+	Routes          []Route          `json:"routes"`
+	Defaults        protocol.Options `json:"defaults,omitempty"`
+	ContextWindow   int              `json:"contextWindow,omitempty"`
+	MaxOutputTokens int              `json:"maxOutputTokens,omitempty"`
+	Capabilities    Capabilities     `json:"capabilities,omitempty"`
+}
+
+type Capabilities struct {
+	SupportsTools            bool     `json:"supportsTools,omitempty"`
+	SupportsReasoning        bool     `json:"supportsReasoning,omitempty"`
+	SupportsImages           bool     `json:"supportsImages,omitempty"`
+	SupportsPromptCache      bool     `json:"supportsPromptCache,omitempty"`
+	SupportedReasoningLevels []string `json:"supportedReasoningLevels,omitempty"`
 }
 
 type Route struct {
@@ -132,6 +142,15 @@ func (c *Config) Validate() error {
 		}
 		if model.ContextWindow < 0 {
 			return fmt.Errorf("model alias %q contextWindow must be non-negative", modelName)
+		}
+		if model.MaxOutputTokens < 0 {
+			return fmt.Errorf("model alias %q maxOutputTokens must be non-negative", modelName)
+		}
+		if model.Defaults.TimeoutMs < 0 {
+			return fmt.Errorf("model alias %q timeoutMs must be non-negative", modelName)
+		}
+		if model.Defaults.MaxRetries < 0 {
+			return fmt.Errorf("model alias %q maxRetries must be non-negative", modelName)
 		}
 	}
 	return nil

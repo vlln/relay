@@ -9,13 +9,13 @@ import (
 
 func TestReadOpenAIChatSSETextAndReasoning(t *testing.T) {
 	input := strings.NewReader(strings.Join([]string{
-		`data: {"model":"provider-model","choices":[{"delta":{"reasoning_content":"think "}}]}`,
+		`data: {"id":"chatcmpl_123","model":"provider-model","service_tier":"default","system_fingerprint":"fp_abc","choices":[{"delta":{"reasoning_content":"think "}}]}`,
 		``,
 		`data: {"choices":[{"delta":{"reasoning_content":"more"}}]}`,
 		``,
 		`data: {"choices":[{"delta":{"content":"Hello"}}]}`,
 		``,
-		`data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`,
+		`data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":2}}}`,
 		``,
 		`data: [DONE]`,
 		``,
@@ -56,6 +56,17 @@ func TestReadOpenAIChatSSETextAndReasoning(t *testing.T) {
 	usage := events[9]["usage"].(map[string]any)
 	if usage["prompt_tokens"].(float64) != 3 || usage["completion_tokens"].(float64) != 4 {
 		t.Fatalf("usage = %#v", usage)
+	}
+	if events[9]["response_id"] != "chatcmpl_123" {
+		t.Fatalf("response_id = %#v", events[9])
+	}
+	cacheUsage := events[9]["cache_usage"].(map[string]any)
+	if cacheUsage["cached_tokens"].(float64) != 2 {
+		t.Fatalf("cache_usage = %#v", cacheUsage)
+	}
+	diagnostics := events[9]["diagnostics"].(map[string]any)
+	if diagnostics["service_tier"] != "default" || diagnostics["system_fingerprint"] != "fp_abc" {
+		t.Fatalf("diagnostics = %#v", diagnostics)
 	}
 }
 

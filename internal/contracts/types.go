@@ -62,10 +62,13 @@ type ContentBlock struct {
 
 // ProviderResponse is the structured result returned by NextResponse.
 type ProviderResponse struct {
-	Content    []ContentBlock `json:"content"`
-	Model      string         `json:"model,omitempty"`
-	Usage      map[string]any `json:"usage,omitempty"`
-	StopReason string         `json:"stop_reason,omitempty"`
+	Content     []ContentBlock `json:"content"`
+	Model       string         `json:"model,omitempty"`
+	Usage       map[string]any `json:"usage,omitempty"`
+	StopReason  string         `json:"stop_reason,omitempty"`
+	ResponseID  string         `json:"responseId,omitempty"`
+	CacheUsage  map[string]any `json:"cacheUsage,omitempty"`
+	Diagnostics map[string]any `json:"diagnostics,omitempty"`
 }
 
 // ToolDefinition describes a tool exposed to the LLM provider.
@@ -97,8 +100,14 @@ type ProviderRequest struct {
 }
 
 type ModelMetadata struct {
-	Model         string `json:"model"`
-	ContextWindow int    `json:"contextWindow,omitempty"`
+	Model                    string   `json:"model"`
+	ContextWindow            int      `json:"contextWindow,omitempty"`
+	MaxOutputTokens          int      `json:"maxOutputTokens,omitempty"`
+	SupportsTools            bool     `json:"supportsTools,omitempty"`
+	SupportsReasoning        bool     `json:"supportsReasoning,omitempty"`
+	SupportsImages           bool     `json:"supportsImages,omitempty"`
+	SupportsPromptCache      bool     `json:"supportsPromptCache,omitempty"`
+	SupportedReasoningLevels []string `json:"supportedReasoningLevels,omitempty"`
 }
 
 // ModelConfig is the agent-facing model selection contract.
@@ -136,6 +145,10 @@ type ModelOptions struct {
 	MaxTokens       int            `json:"maxTokens,omitempty"`
 	Sampling        Sampling       `json:"sampling,omitempty"`
 	Reasoning       Reasoning      `json:"reasoning,omitempty"`
+	CacheRetention  string         `json:"cacheRetention,omitempty"`
+	SessionID       string         `json:"sessionId,omitempty"`
+	TimeoutMs       int            `json:"timeoutMs,omitempty"`
+	MaxRetries      int            `json:"maxRetries,omitempty"`
 	ToolChoice      map[string]any `json:"toolChoice,omitempty"`
 	ResponseFormat  map[string]any `json:"responseFormat,omitempty"`
 	ProviderOptions map[string]any `json:"providerOptions,omitempty"`

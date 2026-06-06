@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"relay-provider-gateway/internal/config"
 	"relay-provider-gateway/internal/protocol"
@@ -32,10 +31,7 @@ func (OpenAIResponses) Generate(ctx context.Context, resolved config.Resolved, r
 		return nil, err
 	}
 
-	timeout := time.Duration(resolved.Channel.Defaults.TimeoutSec * float64(time.Second))
-	if timeout <= 0 {
-		timeout = 600 * time.Second
-	}
+	timeout := requestTimeout(resolved, req.Options)
 	httpClient := &http.Client{Timeout: timeout}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/responses", bytes.NewReader(data))
 	if err != nil {
@@ -91,6 +87,9 @@ func buildOpenAIResponsesPayload(resolved config.Resolved, req protocol.Request)
 	}
 	if req.Options.ResponseFormat != nil {
 		payload["text"] = map[string]any{"format": req.Options.ResponseFormat}
+	}
+	if req.Options.SessionID != "" {
+		payload["user"] = req.Options.SessionID
 	}
 	for key, value := range req.Options.ProviderOptions {
 		payload[key] = value
@@ -210,6 +209,9 @@ type openAIResponsesAccumulator struct {
 	toolCallOrder     []*openAIResponsesToolCallAccum
 	stopReason        string
 	usage             map[string]any
+	responseID        string
+	cacheUsage        map[string]any
+	diagnostics       map[string]any
 	normalizedEvents  []protocol.Event
 }
 
@@ -295,8 +297,18 @@ func (a *openAIResponsesAccumulator) consumeResponse(raw map[string]any) {
 		a.model = model
 		a.updateMessageStartModel(model)
 	}
+	if id, _ := response["id"].(string); id != "" {
+		a.responseID = id
+	}
 	if usage, ok := response["usage"].(map[string]any); ok {
 		a.usage = usage
+		a.cacheUsage = cacheUsageFromUsage(usage)
+	}
+	if serviceTier, _ := response["service_tier"].(string); serviceTier != "" {
+		if a.diagnostics == nil {
+			a.diagnostics = make(map[string]any)
+		}
+		a.diagnostics["service_tier"] = serviceTier
 	}
 	if status, _ := response["status"].(string); status == "incomplete" {
 		a.stopReason = "max_tokens"
@@ -449,9 +461,12 @@ func (a *openAIResponsesAccumulator) finish() {
 	}
 	a.normalizedEvents = append(a.normalizedEvents,
 		protocol.Event{
-			"type":  "message_delta",
-			"delta": map[string]any{"stop_reason": a.stopReason},
-			"usage": a.usage,
+			"type":        "message_delta",
+			"delta":       map[string]any{"stop_reason": a.stopReason},
+			"usage":       a.usage,
+			"response_id": a.responseID,
+			"cache_usage": a.cacheUsage,
+			"diagnostics": a.diagnostics,
 		},
 		protocol.Event{"type": "message_stop"},
 	)

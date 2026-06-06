@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"relay-provider-gateway/internal/config"
 	"relay-provider-gateway/internal/protocol"
@@ -32,10 +31,7 @@ func (OpenAIChat) Generate(ctx context.Context, resolved config.Resolved, req pr
 		return nil, err
 	}
 
-	timeout := time.Duration(resolved.Channel.Defaults.TimeoutSec * float64(time.Second))
-	if timeout <= 0 {
-		timeout = 600 * time.Second
-	}
+	timeout := requestTimeout(resolved, req.Options)
 	httpClient := &http.Client{Timeout: timeout}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(data))
 	if err != nil {
@@ -89,6 +85,9 @@ func buildOpenAIChatPayload(resolved config.Resolved, req protocol.Request) map[
 	}
 	if req.Options.ResponseFormat != nil {
 		payload["response_format"] = req.Options.ResponseFormat
+	}
+	if req.Options.SessionID != "" {
+		payload["user"] = req.Options.SessionID
 	}
 	for key, value := range req.Options.ProviderOptions {
 		payload[key] = value
@@ -212,6 +211,9 @@ type openAIChatAccumulator struct {
 	nextBlockIndex   int
 	stopReason       string
 	usage            map[string]any
+	responseID       string
+	cacheUsage       map[string]any
+	diagnostics      map[string]any
 	normalizedEvents []protocol.Event
 }
 
@@ -264,12 +266,28 @@ func readOpenAIChatSSE(r io.Reader, fallbackModel string) ([]protocol.Event, err
 }
 
 func (a *openAIChatAccumulator) consume(raw map[string]any) {
+	if id, _ := raw["id"].(string); id != "" {
+		a.responseID = id
+	}
 	if model, _ := raw["model"].(string); model != "" {
 		a.model = model
 		a.updateMessageStartModel(model)
 	}
 	if usage, ok := raw["usage"].(map[string]any); ok {
 		a.usage = usage
+		a.cacheUsage = cacheUsageFromUsage(usage)
+	}
+	if serviceTier, _ := raw["service_tier"].(string); serviceTier != "" {
+		if a.diagnostics == nil {
+			a.diagnostics = make(map[string]any)
+		}
+		a.diagnostics["service_tier"] = serviceTier
+	}
+	if fp, _ := raw["system_fingerprint"].(string); fp != "" {
+		if a.diagnostics == nil {
+			a.diagnostics = make(map[string]any)
+		}
+		a.diagnostics["system_fingerprint"] = fp
 	}
 	choices, _ := raw["choices"].([]any)
 	for _, item := range choices {
@@ -383,9 +401,12 @@ func (a *openAIChatAccumulator) finish() {
 	}
 	a.normalizedEvents = append(a.normalizedEvents,
 		protocol.Event{
-			"type":  "message_delta",
-			"delta": map[string]any{"stop_reason": a.stopReason},
-			"usage": a.usage,
+			"type":        "message_delta",
+			"delta":       map[string]any{"stop_reason": a.stopReason},
+			"usage":       a.usage,
+			"response_id": a.responseID,
+			"cache_usage": a.cacheUsage,
+			"diagnostics": a.diagnostics,
 		},
 		protocol.Event{"type": "message_stop"},
 	)

@@ -328,6 +328,15 @@ func (t *TurnOrchestrator) ExecuteTurn() (bool, error) {
 		if response.StopReason != "" {
 			assistantMsg["stopReason"] = response.StopReason
 		}
+		if response.ResponseID != "" {
+			assistantMsg["responseId"] = response.ResponseID
+		}
+		if response.CacheUsage != nil {
+			assistantMsg["cacheUsage"] = response.CacheUsage
+		}
+		if response.Diagnostics != nil {
+			assistantMsg["diagnostics"] = response.Diagnostics
+		}
 
 		// Append as a message entry. events.jsonl is the context source of truth,
 		// so a failed append must fail the turn.

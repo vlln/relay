@@ -200,9 +200,12 @@ func TestProviderResponseJSON(t *testing.T) {
 			{Type: "text", Text: "Let me read that file."},
 			{Type: "tool_use", ID: "tc_1", Name: "read_file", Input: map[string]any{"path": "main.go"}},
 		},
-		Model:      "claude-sonnet-4-6",
-		StopReason: "tool_use",
-		Usage:      map[string]any{"input_tokens": float64(50), "output_tokens": float64(30)},
+		Model:       "claude-sonnet-4-6",
+		StopReason:  "tool_use",
+		Usage:       map[string]any{"input_tokens": float64(50), "output_tokens": float64(30)},
+		ResponseID:  "resp_123",
+		CacheUsage:  map[string]any{"cached_tokens": float64(12)},
+		Diagnostics: map[string]any{"system_fingerprint": "fp_abc"},
 	}
 	data, err := json.Marshal(resp)
 	if err != nil {
@@ -220,6 +223,15 @@ func TestProviderResponseJSON(t *testing.T) {
 	}
 	if decoded.Model != "claude-sonnet-4-6" {
 		t.Errorf("expected model='claude-sonnet-4-6', got %q", decoded.Model)
+	}
+	if decoded.ResponseID != "resp_123" {
+		t.Errorf("expected responseId='resp_123', got %q", decoded.ResponseID)
+	}
+	if decoded.CacheUsage["cached_tokens"].(float64) != 12 {
+		t.Errorf("cacheUsage = %#v", decoded.CacheUsage)
+	}
+	if decoded.Diagnostics["system_fingerprint"] != "fp_abc" {
+		t.Errorf("diagnostics = %#v", decoded.Diagnostics)
 	}
 }
 

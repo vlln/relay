@@ -250,7 +250,7 @@ func truncatePreview(s string) string {
 func metadataEntry(entry map[string]any) map[string]any {
 	metadata := make(map[string]any)
 	if msg, ok := entry["message"].(map[string]any); ok {
-		for _, key := range []string{"model", "usage", "stopReason"} {
+		for _, key := range []string{"model", "usage", "stopReason", "responseId", "cacheUsage", "diagnostics"} {
 			if value, ok := msg[key]; ok {
 				metadata[key] = value
 			}
@@ -605,6 +605,18 @@ func mergeModelOptions(base, override contracts.ModelOptions) contracts.ModelOpt
 	}
 	if override.Reasoning.Display != "" {
 		result.Reasoning.Display = override.Reasoning.Display
+	}
+	if override.CacheRetention != "" {
+		result.CacheRetention = override.CacheRetention
+	}
+	if override.SessionID != "" {
+		result.SessionID = override.SessionID
+	}
+	if override.TimeoutMs != 0 {
+		result.TimeoutMs = override.TimeoutMs
+	}
+	if override.MaxRetries != 0 {
+		result.MaxRetries = override.MaxRetries
 	}
 	if len(override.ToolChoice) > 0 {
 		result.ToolChoice = override.ToolChoice

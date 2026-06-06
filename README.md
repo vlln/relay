@@ -84,7 +84,11 @@ agent/
       "enabled": true,
       "effort": "high",
       "display": "summary"
-    }
+    },
+    "cacheRetention": "ephemeral",
+    "sessionId": "agent-session",
+    "timeoutMs": 300000,
+    "maxRetries": 2
   },
   "compaction": {
     "enabled": true,

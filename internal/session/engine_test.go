@@ -29,6 +29,7 @@ type fakeStreamProvider struct {
 	config           contracts.ModelConfig
 	metadata         map[string]contracts.ModelMetadata
 	requests         []*contracts.ProviderRequest
+	response         *contracts.ProviderResponse
 	failBuildRequest bool
 	failGenerateCall int
 }
@@ -51,6 +52,10 @@ func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.Pr
 	}
 	if p.failGenerateCall > 0 && len(p.requests) == p.failGenerateCall {
 		return nil, fmt.Errorf("generate failed")
+	}
+	if p.response != nil {
+		p.calls++
+		return p.response, nil
 	}
 	text := "hi"
 	if p.calls < len(p.texts) {
@@ -291,6 +296,43 @@ func TestBuildRequestFailurePersistsAssistantErrorMessage(t *testing.T) {
 	diagnostics, _ := msg["diagnostics"].(map[string]any)
 	if diagnostics["source"] != "kernel" {
 		t.Fatalf("diagnostics = %#v", diagnostics)
+	}
+}
+
+func TestProviderDiagnosticsPersistOnAssistantMessageAndTree(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.response = &contracts.ProviderResponse{
+		Content:     []contracts.ContentBlock{{Type: "text", Text: "with diagnostics"}},
+		Model:       "provider-model",
+		Usage:       map[string]any{"input_tokens": float64(5), "output_tokens": float64(2)},
+		StopReason:  "end_turn",
+		ResponseID:  "resp_123",
+		CacheUsage:  map[string]any{"cached_tokens": float64(4)},
+		Diagnostics: map[string]any{"system_fingerprint": "fp_abc"},
+	}
+	egress := &captureEgress{}
+
+	if _, _, _, err := engine.runOneIngress("diagnose", egress); err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	}
+	entries := engine.EventLog.Entries()
+	msg, _ := entries[len(entries)-1]["message"].(map[string]any)
+	if msg["responseId"] != "resp_123" {
+		t.Fatalf("assistant message = %#v", msg)
+	}
+	cacheUsage := msg["cacheUsage"].(map[string]any)
+	if cacheUsage["cached_tokens"].(float64) != 4 {
+		t.Fatalf("cacheUsage = %#v", cacheUsage)
+	}
+	diagnostics := msg["diagnostics"].(map[string]any)
+	if diagnostics["system_fingerprint"] != "fp_abc" {
+		t.Fatalf("diagnostics = %#v", diagnostics)
+	}
+	nodes := engine.EventLog.TreeNodes()
+	metadata := nodes[len(nodes)-1]["metadata"].(map[string]any)
+	if metadata["responseId"] != "resp_123" {
+		t.Fatalf("tree metadata = %#v", metadata)
 	}
 }
 

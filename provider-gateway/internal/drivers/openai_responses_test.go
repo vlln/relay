@@ -26,7 +26,10 @@ func TestBuildOpenAIResponsesPayload(t *testing.T) {
 			Parameters: map[string]any{"type": "object"},
 		}},
 		Options: protocol.Options{
-			MaxTokens: 123,
+			MaxTokens:  123,
+			SessionID:  "session-123",
+			TimeoutMs:  5000,
+			MaxRetries: 2,
 			Reasoning: protocol.Reasoning{
 				Effort:  "medium",
 				Display: "summary",
@@ -37,6 +40,9 @@ func TestBuildOpenAIResponsesPayload(t *testing.T) {
 	payload := buildOpenAIResponsesPayload(config.Resolved{ProviderModel: "gpt-test"}, req)
 	if payload["model"] != "gpt-test" || payload["instructions"] != "You are concise." || payload["max_output_tokens"] != 123 {
 		t.Fatalf("payload basics = %#v", payload)
+	}
+	if payload["user"] != "session-123" {
+		t.Fatalf("payload user = %#v", payload)
 	}
 	input := payload["input"].([]map[string]any)
 	if len(input) != 4 {
@@ -63,7 +69,7 @@ func TestBuildOpenAIResponsesPayload(t *testing.T) {
 
 func TestReadOpenAIResponsesSSETextReasoningAndUsage(t *testing.T) {
 	input := strings.NewReader(strings.Join([]string{
-		`data: {"type":"response.created","response":{"model":"gpt-responses"}}`,
+		`data: {"type":"response.created","response":{"id":"resp_123","model":"gpt-responses","service_tier":"default"}}`,
 		``,
 		`data: {"type":"response.reasoning_summary_text.delta","delta":"think "}`,
 		``,
@@ -73,7 +79,7 @@ func TestReadOpenAIResponsesSSETextReasoningAndUsage(t *testing.T) {
 		``,
 		`data: {"type":"response.output_text.delta","delta":" world"}`,
 		``,
-		`data: {"type":"response.completed","response":{"model":"gpt-responses","status":"completed","usage":{"input_tokens":5,"output_tokens":6}}}`,
+		`data: {"type":"response.completed","response":{"id":"resp_123","model":"gpt-responses","status":"completed","usage":{"input_tokens":5,"output_tokens":6,"prompt_tokens_details":{"cached_tokens":3}}}}`,
 		``,
 	}, "\n"))
 
@@ -108,6 +114,17 @@ func TestReadOpenAIResponsesSSETextReasoningAndUsage(t *testing.T) {
 	usage := events[9]["usage"].(map[string]any)
 	if usage["input_tokens"].(float64) != 5 || usage["output_tokens"].(float64) != 6 {
 		t.Fatalf("usage = %#v", usage)
+	}
+	if events[9]["response_id"] != "resp_123" {
+		t.Fatalf("response_id = %#v", events[9])
+	}
+	cacheUsage := events[9]["cache_usage"].(map[string]any)
+	if cacheUsage["cached_tokens"].(float64) != 3 {
+		t.Fatalf("cache_usage = %#v", cacheUsage)
+	}
+	diagnostics := events[9]["diagnostics"].(map[string]any)
+	if diagnostics["service_tier"] != "default" {
+		t.Fatalf("diagnostics = %#v", diagnostics)
 	}
 }
 

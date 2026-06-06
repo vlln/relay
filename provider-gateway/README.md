@@ -55,7 +55,15 @@ Shape:
           "effort": "high"
         }
       },
-      "contextWindow": 128000
+      "contextWindow": 128000,
+      "maxOutputTokens": 8192,
+      "capabilities": {
+        "supportsTools": true,
+        "supportsReasoning": true,
+        "supportsImages": false,
+        "supportsPromptCache": true,
+        "supportedReasoningLevels": ["low", "medium", "high"]
+      }
     }
   },
   "channels": {
@@ -73,8 +81,9 @@ Shape:
 }
 ```
 
-`models` is the public model namespace seen by agents. `contextWindow` is model
-metadata exposed to the kernel for context budgeting and compaction decisions.
+`models` is the public model namespace seen by agents. `contextWindow`,
+`maxOutputTokens`, and `capabilities` are model metadata exposed to the kernel
+for context budgeting, compaction decisions, and UI/runtime feature gating.
 `channels` is the gateway-private provider namespace: endpoint, driver,
 credentials, retry, and provider-native model names live there.
 
@@ -89,9 +98,33 @@ The metadata response is:
 {
   "type": "model_metadata",
   "model": "reasoning-large",
-  "contextWindow": 128000
+  "contextWindow": 128000,
+  "maxOutputTokens": 8192,
+  "supportsTools": true,
+  "supportsReasoning": true,
+  "supportsImages": false,
+  "supportsPromptCache": true,
+  "supportedReasoningLevels": ["low", "medium", "high"]
 }
 ```
+
+Request `options` also support model-facing runtime controls:
+
+```json
+{
+  "maxTokens": 4096,
+  "reasoning": {"enabled": true, "effort": "high", "display": "summary"},
+  "cacheRetention": "ephemeral",
+  "sessionId": "session-123",
+  "timeoutMs": 300000,
+  "maxRetries": 2
+}
+```
+
+Drivers emit provider diagnostics through normalized `message_delta` fields
+when available: `response_id`, `cache_usage`, and redacted `diagnostics`. The
+kernel persists those as assistant message `responseId`, `cacheUsage`, and
+`diagnostics`.
 
 ## Drivers
 

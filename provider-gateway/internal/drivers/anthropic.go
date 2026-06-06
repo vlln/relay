@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"relay-provider-gateway/internal/config"
 	"relay-provider-gateway/internal/protocol"
@@ -33,10 +32,7 @@ func (Anthropic) Generate(ctx context.Context, resolved config.Resolved, req pro
 		return nil, err
 	}
 
-	timeout := time.Duration(resolved.Channel.Defaults.TimeoutSec * float64(time.Second))
-	if timeout <= 0 {
-		timeout = 600 * time.Second
-	}
+	timeout := requestTimeout(resolved, req.Options)
 	httpClient := &http.Client{Timeout: timeout}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/v1/messages", bytes.NewReader(data))
@@ -94,6 +90,12 @@ func buildAnthropicPayload(resolved config.Resolved, req protocol.Request) map[s
 	}
 	if len(req.Options.ToolChoice) > 0 {
 		payload["tool_choice"] = req.Options.ToolChoice
+	}
+	if req.Options.SessionID != "" {
+		payload["metadata"] = map[string]any{"user_id": req.Options.SessionID}
+	}
+	if req.Options.CacheRetention != "" {
+		payload["cache_control"] = map[string]any{"type": req.Options.CacheRetention}
 	}
 	for key, value := range req.Options.ProviderOptions {
 		payload[key] = value
@@ -184,7 +186,13 @@ func normalizeAnthropicEvent(raw map[string]any) []protocol.Event {
 	case "content_block_stop":
 		return []protocol.Event{{"type": "content_block_stop", "index": raw["index"]}}
 	case "message_delta":
-		return []protocol.Event{{"type": "message_delta", "delta": raw["delta"], "usage": raw["usage"]}}
+		event := protocol.Event{"type": "message_delta", "delta": raw["delta"], "usage": raw["usage"]}
+		if usage, _ := raw["usage"].(map[string]any); usage != nil {
+			if cacheUsage := cacheUsageFromUsage(usage); cacheUsage != nil {
+				event["cache_usage"] = cacheUsage
+			}
+		}
+		return []protocol.Event{event}
 	case "message_stop":
 		return []protocol.Event{{"type": "message_stop"}}
 	case "ping":
