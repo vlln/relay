@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -510,6 +511,117 @@ func (l *KernelEventLog) AppendBranchSummary(summary, fromID string, details map
 		entry["details"] = details
 	}
 	return l.AppendEntry(entry)
+}
+
+func (l *KernelEventLog) AppendModelChange(model string) error {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return fmt.Errorf("model must be non-empty")
+	}
+	entry := map[string]any{
+		"type":      contracts.KernelEventTypeModelChange,
+		"id":        runtime.NewUUID()[:8],
+		"parentId":  nil,
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"model":     model,
+	}
+	if l.activeLeafID != "" {
+		entry["parentId"] = l.activeLeafID
+	}
+	return l.AppendEntry(entry)
+}
+
+func (l *KernelEventLog) AppendModelOptionsChange(options contracts.ModelOptions) error {
+	data, err := json.Marshal(options)
+	if err != nil {
+		return err
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return err
+	}
+	entry := map[string]any{
+		"type":      contracts.KernelEventTypeOptionsChange,
+		"id":        runtime.NewUUID()[:8],
+		"parentId":  nil,
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"options":   obj,
+	}
+	if l.activeLeafID != "" {
+		entry["parentId"] = l.activeLeafID
+	}
+	return l.AppendEntry(entry)
+}
+
+func (l *KernelEventLog) RuntimeState(base contracts.ModelConfig) contracts.ModelConfig {
+	state := base
+	for _, entry := range l.ActivePath() {
+		switch entry["type"] {
+		case contracts.KernelEventTypeModelChange:
+			if model, _ := entry["model"].(string); strings.TrimSpace(model) != "" {
+				state.Model = strings.TrimSpace(model)
+			}
+		case contracts.KernelEventTypeOptionsChange:
+			raw, ok := entry["options"].(map[string]any)
+			if !ok {
+				continue
+			}
+			data, err := json.Marshal(raw)
+			if err != nil {
+				continue
+			}
+			var options contracts.ModelOptions
+			if err := json.Unmarshal(data, &options); err != nil {
+				continue
+			}
+			state.Options = mergeModelOptions(state.Options, options)
+		}
+	}
+	return state
+}
+
+func mergeModelOptions(base, override contracts.ModelOptions) contracts.ModelOptions {
+	result := base
+	if override.MaxTokens != 0 {
+		result.MaxTokens = override.MaxTokens
+	}
+	if override.Sampling.Temperature != nil {
+		result.Sampling.Temperature = override.Sampling.Temperature
+	}
+	if override.Sampling.TopP != nil {
+		result.Sampling.TopP = override.Sampling.TopP
+	}
+	if len(override.Sampling.StopSequences) > 0 {
+		result.Sampling.StopSequences = override.Sampling.StopSequences
+	}
+	if override.Reasoning.Enabled != nil {
+		result.Reasoning.Enabled = override.Reasoning.Enabled
+	}
+	if override.Reasoning.Effort != "" {
+		result.Reasoning.Effort = override.Reasoning.Effort
+	}
+	if override.Reasoning.BudgetTokens != 0 {
+		result.Reasoning.BudgetTokens = override.Reasoning.BudgetTokens
+	}
+	if override.Reasoning.Display != "" {
+		result.Reasoning.Display = override.Reasoning.Display
+	}
+	if len(override.ToolChoice) > 0 {
+		result.ToolChoice = override.ToolChoice
+	}
+	if len(override.ResponseFormat) > 0 {
+		result.ResponseFormat = override.ResponseFormat
+	}
+	if len(base.ProviderOptions) > 0 || len(override.ProviderOptions) > 0 {
+		result.ProviderOptions = make(map[string]any)
+		for k, v := range base.ProviderOptions {
+			result.ProviderOptions[k] = v
+		}
+		for k, v := range override.ProviderOptions {
+			result.ProviderOptions[k] = v
+		}
+	}
+	return result
 }
 
 func (l *KernelEventLog) AppendSessionInfo(name string) error {

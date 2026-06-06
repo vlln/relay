@@ -521,6 +521,40 @@ loop:
 				"session_id": sessionID,
 			})
 
+		case contracts.IngressTypeModelChange:
+			if err := e.handleModelChange(evt, egress); err != nil {
+				egress.OnEvent(map[string]any{
+					"type":       "error",
+					"uuid":       runtime.NewUUID(),
+					"session_id": sessionID,
+					"subtype":    "model_change_error",
+					"message":    err.Error(),
+					"is_error":   true,
+				})
+			}
+			egress.OnEvent(map[string]any{
+				"type":       contracts.EgressTypeReady,
+				"uuid":       runtime.NewUUID(),
+				"session_id": sessionID,
+			})
+
+		case contracts.IngressTypeOptionsChange:
+			if err := e.handleModelOptionsChange(evt, egress); err != nil {
+				egress.OnEvent(map[string]any{
+					"type":       "error",
+					"uuid":       runtime.NewUUID(),
+					"session_id": sessionID,
+					"subtype":    "model_options_change_error",
+					"message":    err.Error(),
+					"is_error":   true,
+				})
+			}
+			egress.OnEvent(map[string]any{
+				"type":       contracts.EgressTypeReady,
+				"uuid":       runtime.NewUUID(),
+				"session_id": sessionID,
+			})
+
 		default:
 			egress.OnEvent(map[string]any{
 				"type":       "error",
@@ -625,6 +659,24 @@ func (e *KernelEngine) handleFork(evt *contracts.IngressEvent, egress contracts.
 		event["title"] = strings.TrimSpace(evt.Title)
 	}
 	egress.OnEvent(event)
+	return nil
+}
+
+func (e *KernelEngine) handleModelChange(evt *contracts.IngressEvent, egress contracts.EgressSink) error {
+	if err := e.EventLog.AppendModelChange(evt.Model); err != nil {
+		return err
+	}
+	entries := e.EventLog.Entries()
+	egress.OnEvent(entries[len(entries)-1])
+	return nil
+}
+
+func (e *KernelEngine) handleModelOptionsChange(evt *contracts.IngressEvent, egress contracts.EgressSink) error {
+	if err := e.EventLog.AppendModelOptionsChange(evt.Options); err != nil {
+		return err
+	}
+	entries := e.EventLog.Entries()
+	egress.OnEvent(entries[len(entries)-1])
 	return nil
 }
 

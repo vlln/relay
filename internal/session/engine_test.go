@@ -999,3 +999,41 @@ func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 		t.Fatalf("tree nodes = %#v", tree["nodes"])
 	}
 }
+
+func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{Model: "base-model"}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(strings.Join([]string{
+			`{"type":"model_change","model":"runtime-model"}`,
+			`{"type":"model_options_change","options":{"maxTokens":321,"reasoning":{"enabled":true,"effort":"high","budgetTokens":123}}}`,
+			`{"type":"ingress","content":"hello"}`,
+			"",
+		}, "\n")),
+		eof: true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	state := engine.EventLog.RuntimeState(provider.ModelConfig())
+	if state.Model != "runtime-model" || state.Options.MaxTokens != 321 {
+		t.Fatalf("runtime state = %#v", state)
+	}
+	if state.Options.Reasoning.Enabled == nil || !*state.Options.Reasoning.Enabled || state.Options.Reasoning.Effort != "high" || state.Options.Reasoning.BudgetTokens != 123 {
+		t.Fatalf("reasoning = %#v", state.Options.Reasoning)
+	}
+	var sawModel, sawOptions bool
+	for _, event := range egress.events {
+		switch event["type"] {
+		case contracts.KernelEventTypeModelChange:
+			sawModel = event["model"] == "runtime-model"
+		case contracts.KernelEventTypeOptionsChange:
+			sawOptions = true
+		}
+	}
+	if !sawModel || !sawOptions {
+		t.Fatalf("missing runtime state events: %#v", egress.events)
+	}
+}

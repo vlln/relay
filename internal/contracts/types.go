@@ -21,19 +21,23 @@ const (
 	KernelEventTypeLeaf          = "leaf"
 	KernelEventTypeBranchSummary = "branch_summary"
 	KernelEventTypeSessionInfo   = "session_info"
+	KernelEventTypeModelChange   = "model_change"
+	KernelEventTypeOptionsChange = "model_options_change"
 )
 
 // Ingress event type constants (stdin → kernel, JSON mode).
 const (
-	IngressTypeIngress     = "ingress"
-	IngressTypeReplay      = "replay"
-	IngressTypeConfigure   = "configure"
-	IngressTypeRewind      = "rewind"
-	IngressTypeTree        = "tree"
-	IngressTypeEdit        = "edit"
-	IngressTypeFork        = "fork"
-	IngressTypeAbort       = "abort"
-	IngressTypeSessionInfo = "session_info"
+	IngressTypeIngress       = "ingress"
+	IngressTypeReplay        = "replay"
+	IngressTypeConfigure     = "configure"
+	IngressTypeRewind        = "rewind"
+	IngressTypeTree          = "tree"
+	IngressTypeEdit          = "edit"
+	IngressTypeFork          = "fork"
+	IngressTypeAbort         = "abort"
+	IngressTypeSessionInfo   = "session_info"
+	IngressTypeModelChange   = "model_change"
+	IngressTypeOptionsChange = "model_options_change"
 )
 
 // Control egress event type constants (kernel → stdout, JSON mode).
@@ -158,13 +162,15 @@ type ProviderEvent struct {
 
 // IngressEvent is a structured control message received from stdin in JSON mode.
 type IngressEvent struct {
-	Type      string `json:"type"`
-	Content   string `json:"content,omitempty"`
-	TargetID  string `json:"targetId,omitempty"`
-	EntryID   string `json:"entryId,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Offset    int    `json:"offset,omitempty"`
-	Limit     int    `json:"limit,omitempty"`
-	Summarize bool   `json:"summarize,omitempty"`
+	Type      string       `json:"type"`
+	Content   string       `json:"content,omitempty"`
+	Model     string       `json:"model,omitempty"`
+	TargetID  string       `json:"targetId,omitempty"`
+	EntryID   string       `json:"entryId,omitempty"`
+	Title     string       `json:"title,omitempty"`
+	Name      string       `json:"name,omitempty"`
+	Options   ModelOptions `json:"options,omitempty"`
+	Offset    int          `json:"offset,omitempty"`
+	Limit     int          `json:"limit,omitempty"`
+	Summarize bool         `json:"summarize,omitempty"`
 }

@@ -3,6 +3,8 @@ package storage
 import (
 	"path/filepath"
 	"testing"
+
+	"relay-go/internal/contracts"
 )
 
 func TestMessagesForContextAppliesLatestCompaction(t *testing.T) {
@@ -179,5 +181,52 @@ func TestCopyPathToCopiesOnlyRequestedPathWithNewIDs(t *testing.T) {
 	}
 	if target.Entries()[1]["parentId"] != idMap[rootID] {
 		t.Fatalf("parent not rewritten: %#v", target.Entries()[1])
+	}
+}
+
+func TestRuntimeStateFollowsActivePath(t *testing.T) {
+	dir := t.TempDir()
+	log, err := NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	if err != nil {
+		t.Fatalf("NewKernelEventLog: %v", err)
+	}
+	temp := 0.2
+	base := contracts.ModelConfig{
+		Model: "base-model",
+		Options: contracts.ModelOptions{
+			MaxTokens: 100,
+			Sampling:  contracts.Sampling{Temperature: &temp},
+		},
+	}
+	if err := log.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("AppendMessage root: %v", err)
+	}
+	rootID := log.LeafID()
+	if err := log.AppendModelChange("branch-a-model"); err != nil {
+		t.Fatalf("AppendModelChange branch a: %v", err)
+	}
+	if _, err := log.SetLeaf(rootID); err != nil {
+		t.Fatalf("SetLeaf: %v", err)
+	}
+	enabled := true
+	if err := log.AppendModelOptionsChange(contracts.ModelOptions{
+		MaxTokens: 200,
+		Reasoning: contracts.Reasoning{
+			Enabled:      &enabled,
+			Effort:       "high",
+			BudgetTokens: 128,
+		},
+	}); err != nil {
+		t.Fatalf("AppendModelOptionsChange: %v", err)
+	}
+	state := log.RuntimeState(base)
+	if state.Model != "base-model" {
+		t.Fatalf("model = %q, want base-model from active path", state.Model)
+	}
+	if state.Options.MaxTokens != 200 || state.Options.Reasoning.Enabled == nil || !*state.Options.Reasoning.Enabled || state.Options.Reasoning.Effort != "high" {
+		t.Fatalf("options = %#v", state.Options)
+	}
+	if state.Options.Sampling.Temperature == nil || *state.Options.Sampling.Temperature != temp {
+		t.Fatalf("base sampling not preserved: %#v", state.Options.Sampling)
 	}
 }

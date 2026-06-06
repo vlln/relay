@@ -94,7 +94,8 @@ func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
-	options := p.modelConfig.Options
+	runtimeConfig := p.eventLog.RuntimeState(p.modelConfig)
+	options := runtimeConfig.Options
 	maxTokens := options.MaxTokens
 	if maxTokens == 0 {
 		maxTokens = DefaultMaxTokens
@@ -103,7 +104,7 @@ func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
 		System:    systemPrompt,
 		Messages:  messages,
 		Tools:     p.tools,
-		Model:     p.modelConfig.Model,
+		Model:     runtimeConfig.Model,
 		MaxTokens: maxTokens,
 		Options:   options,
 	}, nil

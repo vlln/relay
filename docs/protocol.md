@@ -253,6 +253,38 @@ Records mutable session metadata as append-only state. The latest
 `session_info.name` on the active path is the session display name. Future fields
 may include `tags` and `description`.
 
+### Entry: `model_change`
+
+```json
+{
+  "type": "model_change",
+  "id": "<8-char-hex>",
+  "parentId": "<active-leaf-or-null>",
+  "timestamp": "<ISO 8601>",
+  "model": "model-alias"
+}
+```
+
+Changes the model alias for subsequent provider requests on this active path.
+
+### Entry: `model_options_change`
+
+```json
+{
+  "type": "model_options_change",
+  "id": "<8-char-hex>",
+  "parentId": "<active-leaf-or-null>",
+  "timestamp": "<ISO 8601>",
+  "options": {
+    "maxTokens": 4096,
+    "reasoning": {"enabled": true, "effort": "high", "budgetTokens": 1024}
+  }
+}
+```
+
+Changes model options for subsequent provider requests on this active path.
+Runtime options are merged over `model.json` defaults.
+
 ---
 
 ## Egress Protocol (stdout)
@@ -274,6 +306,8 @@ emitted directly, plus transient events for streaming and turn boundaries.
 | `leaf` | ✓ | Active leaf move for rewind/tree navigation |
 | `branch_summary` | ✓ | Summary of an abandoned branch |
 | `session_info` | ✓ | Append-only session metadata |
+| `model_change` | ✓ | Active-path model override |
+| `model_options_change` | ✓ | Active-path model option override |
 | `tree` | ✗ | Current session tree snapshot |
 | `edit` | ✗ | User-message edit/resubmit payload |
 | `fork` | ✗ | Create an independent session from a conversation point |
@@ -614,6 +648,32 @@ Append session metadata.
 
 Response: the persisted `session_info` entry followed by `ready`.
 
+#### `model_change`
+
+Append an active-path model override.
+
+```json
+{"type": "model_change", "model": "model-alias"}
+```
+
+#### `model_options_change`
+
+Append active-path model options. The options object uses the same shape as
+`model.json` `options`.
+
+```json
+{
+  "type": "model_options_change",
+  "options": {
+    "maxTokens": 4096,
+    "reasoning": {"enabled": true, "effort": "high", "budgetTokens": 1024}
+  }
+}
+```
+
+Both commands respond with the persisted entry followed by `ready`. Forked
+sessions copy these entries when they are on the forked active path.
+
 ### JSON Mode Lifecycle
 
 ```
@@ -672,12 +732,14 @@ The kernel builds provider context from `events.jsonl` by:
 
 1. Replay append-only entries to determine the active leaf.
 2. Walk from active leaf to root through `parentId`, then reverse that path.
-3. Find the latest `compaction` entry on that active path, if any.
-4. If present, render the configured handoff template with `summary` and append
+3. Resolve runtime state from `model_change` and `model_options_change` entries
+   on that active path, merged over `model.json`.
+4. Find the latest `compaction` entry on that active path, if any.
+5. If present, render the configured handoff template with `summary` and append
    it as a synthetic `user` message.
-5. If present, skip path entries before `firstKeptEntryId`.
-6. Append remaining `message` entries as `{role, content}` pairs.
-7. Append `branch_summary` entries as synthetic user messages.
+6. If present, skip path entries before `firstKeptEntryId`.
+7. Append remaining `message` entries as `{role, content}` pairs.
+8. Append `branch_summary` entries as synthetic user messages.
 
 ```go
 func (l *KernelEventLog) MessagesForContext() []ContextMessage {

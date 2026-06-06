@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"relay-go/internal/contracts"
+	"relay-go/internal/storage"
 )
 
 func TestReadModelConfig(t *testing.T) {
@@ -69,5 +72,67 @@ func TestReadGatewayConfig(t *testing.T) {
 	}
 	if retry.TimeoutSec != 5 || retry.MaxAttempts != 2 || retry.BaseDelayMs != 10 {
 		t.Fatalf("retry = %#v", retry)
+	}
+}
+
+func TestBuildRequestAppliesRuntimeState(t *testing.T) {
+	dir := t.TempDir()
+	modelFile := filepath.Join(dir, "model.json")
+	systemFile := filepath.Join(dir, "system.md")
+	if err := os.WriteFile(modelFile, []byte(`{"model":"base-model","options":{"maxTokens":100}}`), 0644); err != nil {
+		t.Fatalf("write model: %v", err)
+	}
+	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
+		t.Fatalf("write system: %v", err)
+	}
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{
+  "providerGateway": {
+    "type": "stdio",
+    "command": "./gateway",
+    "args": ["serve", "--stdio"]
+  }
+}`), 0644); err != nil {
+		t.Fatalf("write gateway config: %v", err)
+	}
+	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", cfgPath)
+	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	if err != nil {
+		t.Fatalf("NewKernelEventLog: %v", err)
+	}
+	if err := eventLog.AppendMessage(map[string]any{"role": "user", "content": "hello"}); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+	if err := eventLog.AppendModelChange("runtime-model"); err != nil {
+		t.Fatalf("AppendModelChange: %v", err)
+	}
+	enabled := true
+	if err := eventLog.AppendModelOptionsChange(contracts.ModelOptions{
+		MaxTokens: 321,
+		Reasoning: contracts.Reasoning{
+			Enabled:      &enabled,
+			Effort:       "high",
+			BudgetTokens: 123,
+		},
+	}); err != nil {
+		t.Fatalf("AppendModelOptionsChange: %v", err)
+	}
+	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
+	if err != nil {
+		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
+	}
+	provider, err := NewGatewayProvider(modelFile, systemFile, eventLog, streamStore, dir, nil)
+	if err != nil {
+		t.Fatalf("NewGatewayProvider: %v", err)
+	}
+	req, err := provider.BuildRequest()
+	if err != nil {
+		t.Fatalf("BuildRequest: %v", err)
+	}
+	if req.Model != "runtime-model" || req.MaxTokens != 321 {
+		t.Fatalf("request = %#v", req)
+	}
+	if req.Options.Reasoning.Enabled == nil || !*req.Options.Reasoning.Enabled || req.Options.Reasoning.Effort != "high" || req.Options.Reasoning.BudgetTokens != 123 {
+		t.Fatalf("reasoning = %#v", req.Options.Reasoning)
 	}
 }
