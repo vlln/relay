@@ -15,9 +15,11 @@ const (
 
 // Kernel event log entry type constants.
 const (
-	KernelEventTypeSession    = "session"
-	KernelEventTypeMessage    = "message"
-	KernelEventTypeCompaction = "compaction"
+	KernelEventTypeSession       = "session"
+	KernelEventTypeMessage       = "message"
+	KernelEventTypeCompaction    = "compaction"
+	KernelEventTypeLeaf          = "leaf"
+	KernelEventTypeBranchSummary = "branch_summary"
 )
 
 // Ingress event type constants (stdin → kernel, JSON mode).
@@ -25,6 +27,10 @@ const (
 	IngressTypeIngress   = "ingress"
 	IngressTypeReplay    = "replay"
 	IngressTypeConfigure = "configure"
+	IngressTypeRewind    = "rewind"
+	IngressTypeTree      = "tree"
+	IngressTypeEdit      = "edit"
+	IngressTypeFork      = "fork"
 )
 
 // Control egress event type constants (kernel → stdout, JSON mode).
@@ -32,6 +38,9 @@ const (
 	EgressTypeReady           = "ready"
 	EgressTypeHistoryBatch    = "history_batch"
 	EgressTypeHistoryBatchEnd = "history_batch_end"
+	EgressTypeTree            = "tree"
+	EgressTypeEdit            = "edit"
+	EgressTypeFork            = "fork"
 )
 
 // ContentBlock represents a single content block in an assistant message.
@@ -80,6 +89,11 @@ type ProviderRequest struct {
 	Options   ModelOptions     `json:"options,omitempty"`
 }
 
+type ModelMetadata struct {
+	Model         string `json:"model"`
+	ContextWindow int    `json:"contextWindow,omitempty"`
+}
+
 // ModelConfig is the agent-facing model selection contract.
 type ModelConfig struct {
 	Model      string           `json:"model"`
@@ -89,17 +103,25 @@ type ModelConfig struct {
 
 // CompactionConfig controls kernel-owned conversation compaction.
 type CompactionConfig struct {
-	Enabled   bool              `json:"enabled,omitempty"`
-	Model     string            `json:"model,omitempty"`
-	MaxTokens int               `json:"maxTokens,omitempty"`
-	Prompt    string            `json:"prompt,omitempty"`
-	Trigger   CompactionTrigger `json:"trigger,omitempty"`
+	Enabled          bool                   `json:"enabled,omitempty"`
+	Model            string                 `json:"model,omitempty"`
+	MaxTokens        int                    `json:"maxTokens,omitempty"`
+	ReserveTokens    int                    `json:"reserveTokens,omitempty"`
+	KeepRecentTokens int                    `json:"keepRecentTokens,omitempty"`
+	ContextWindow    int                    `json:"contextWindow,omitempty"`
+	PromptFiles      CompactionPromptFiles  `json:"promptFiles,omitempty"`
+	Options          CompactionModelOptions `json:"options,omitempty"`
 }
 
-type CompactionTrigger struct {
-	MaxMessages        int `json:"maxMessages,omitempty"`
-	MaxApproxTokens    int `json:"maxApproxTokens,omitempty"`
-	KeepRecentMessages int `json:"keepRecentMessages,omitempty"`
+type CompactionPromptFiles struct {
+	Summary string `json:"summary,omitempty"`
+	Handoff string `json:"handoff,omitempty"`
+}
+
+type CompactionModelOptions struct {
+	Sampling        Sampling       `json:"sampling,omitempty"`
+	Reasoning       Reasoning      `json:"reasoning,omitempty"`
+	ProviderOptions map[string]any `json:"providerOptions,omitempty"`
 }
 
 // ModelOptions captures model behavior preferences while hiding provider channels.
@@ -133,8 +155,12 @@ type ProviderEvent struct {
 
 // IngressEvent is a structured control message received from stdin in JSON mode.
 type IngressEvent struct {
-	Type    string `json:"type"`
-	Content string `json:"content,omitempty"`
-	Offset  int    `json:"offset,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
+	Type      string `json:"type"`
+	Content   string `json:"content,omitempty"`
+	TargetID  string `json:"targetId,omitempty"`
+	EntryID   string `json:"entryId,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Offset    int    `json:"offset,omitempty"`
+	Limit     int    `json:"limit,omitempty"`
+	Summarize bool   `json:"summarize,omitempty"`
 }

@@ -25,18 +25,39 @@ func ServeStdio(ctx context.Context, r io.Reader, w io.Writer, cfg *config.Confi
 			_ = encoder.Encode(protocol.ErrorEvent("bad_request", "invalid JSON: "+err.Error()))
 			continue
 		}
-		if envelope.Type != "generate" || envelope.Request == nil {
-			_ = encoder.Encode(protocol.ErrorEvent("bad_request", "expected generate request"))
-			continue
-		}
-		if err := handleGenerate(ctx, encoder, cfg, *envelope.Request); err != nil {
-			_ = encoder.Encode(protocol.ErrorEvent("gateway_error", err.Error()))
+		switch envelope.Type {
+		case "generate":
+			if envelope.Request == nil {
+				_ = encoder.Encode(protocol.ErrorEvent("bad_request", "expected generate request"))
+				continue
+			}
+			if err := handleGenerate(ctx, encoder, cfg, *envelope.Request); err != nil {
+				_ = encoder.Encode(protocol.ErrorEvent("gateway_error", err.Error()))
+			}
+		case "model_metadata":
+			if err := handleModelMetadata(encoder, cfg, envelope.Model); err != nil {
+				_ = encoder.Encode(protocol.ErrorEvent("gateway_error", err.Error()))
+			}
+		default:
+			_ = encoder.Encode(protocol.ErrorEvent("bad_request", "expected generate or model_metadata request"))
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read stdin: %w", err)
 	}
 	return nil
+}
+
+func handleModelMetadata(encoder *json.Encoder, cfg *config.Config, modelAlias string) error {
+	if _, err := cfg.Resolve(modelAlias); err != nil {
+		return err
+	}
+	model := cfg.Models[modelAlias]
+	return encoder.Encode(protocol.ModelMetadata{
+		Type:          "model_metadata",
+		Model:         modelAlias,
+		ContextWindow: model.ContextWindow,
+	})
 }
 
 func handleGenerate(ctx context.Context, encoder *json.Encoder, cfg *config.Config, req protocol.Request) error {

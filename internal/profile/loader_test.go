@@ -16,6 +16,7 @@ func TestMaterializeEffectiveProfileWritesSkillsRegistryAndSystemXML(t *testing.
 	writeFile(t, filepath.Join(agentDir, "agent.json"), `{"name":"coder"}`)
 	writeFile(t, filepath.Join(agentDir, "model.json"), `{"model":"test-model"}`)
 	writeFile(t, filepath.Join(agentDir, "SYSTEM.d", "10-base.md"), "Base system.\n")
+	writeFile(t, filepath.Join(agentDir, "prompts", "compaction-summary.md"), "summary prompt\n")
 	writeFile(t, filepath.Join(agentDir, "skills", "my-skill", "SKILL.md"), `---
 name: my-skill
 description: Does <something> & useful
@@ -49,6 +50,9 @@ description: Does <something> & useful
 	if _, err := os.Stat(filepath.Join(effective, "skills", "my-skill", "assets", "large.bin")); !os.IsNotExist(err) {
 		t.Fatalf("skill assets should not be copied into effective profile")
 	}
+	if prompt := readFile(t, filepath.Join(effective, "prompts", "compaction-summary.md")); prompt != "summary prompt\n" {
+		t.Fatalf("prompt = %q", prompt)
+	}
 }
 
 func TestMaterializeEffectiveProfileChildSkillOverridesParent(t *testing.T) {
@@ -60,12 +64,14 @@ func TestMaterializeEffectiveProfileChildSkillOverridesParent(t *testing.T) {
 
 	writeFile(t, filepath.Join(parentDir, "agent.json"), `{"name":"base"}`)
 	writeFile(t, filepath.Join(parentDir, "model.json"), `{"model":"parent-model"}`)
+	writeFile(t, filepath.Join(parentDir, "prompts", "compaction-summary.md"), "parent prompt\n")
 	writeFile(t, filepath.Join(parentDir, "skills", "shared", "SKILL.md"), `---
 description: parent skill
 ---
 `)
 	writeFile(t, filepath.Join(childDir, "agent.json"), `{"name":"child","extends":"base"}`)
 	writeFile(t, filepath.Join(childDir, "model.json"), `{"model":"child-model"}`)
+	writeFile(t, filepath.Join(childDir, "prompts", "compaction-summary.md"), "child prompt\n")
 	writeFile(t, filepath.Join(childDir, "skills", "shared", "SKILL.md"), `---
 description: child skill
 ---
@@ -83,6 +89,9 @@ description: child skill
 	assertContains(t, registry, `"location": "`+filepath.Join(childDir, "skills", "shared", "SKILL.md")+`"`)
 	if strings.Contains(registry, "parent skill") {
 		t.Fatalf("parent skill should be overridden: %s", registry)
+	}
+	if prompt := readFile(t, filepath.Join(effective, "prompts", "compaction-summary.md")); prompt != "child prompt\n" {
+		t.Fatalf("prompt = %q", prompt)
 	}
 }
 

@@ -37,6 +37,7 @@ type DirectoryOverlay struct {
 	SystemDir     string
 	ModelFile     string
 	ComponentsDir string
+	PromptsDir    string
 	Skills        map[string]SkillDefinition
 	TempRoot      string
 }
@@ -55,6 +56,7 @@ type EffectiveProfile struct {
 	SystemFile      string            // path to compiled system.md in effective profile
 	ModelFile       string
 	ComponentsDir   string
+	PromptsDir      string
 	Skills          map[string]SkillDefinition
 	TempRoots       []string
 }
@@ -227,6 +229,11 @@ func loadDirectoryOverlay(source string) (*DirectoryOverlay, error) {
 		overlay.ComponentsDir = componentsDir
 	}
 
+	promptsDir := filepath.Join(source, "prompts")
+	if info, err := os.Stat(promptsDir); err == nil && info.IsDir() {
+		overlay.PromptsDir = promptsDir
+	}
+
 	skillsDir := filepath.Join(source, "skills")
 	if info, err := os.Stat(skillsDir); err == nil && info.IsDir() {
 		skills, err := discoverSkills(skillsDir)
@@ -364,6 +371,9 @@ func mergeOverlay(effective *EffectiveProfile, overlay *DirectoryOverlay) {
 	if overlay.ComponentsDir != "" {
 		effective.ComponentsDir = overlay.ComponentsDir
 	}
+	if overlay.PromptsDir != "" {
+		effective.PromptsDir = overlay.PromptsDir
+	}
 	for name, skill := range overlay.Skills {
 		effective.Skills[name] = skill
 	}
@@ -389,7 +399,10 @@ func writeEffectiveProfile(target string, effective *EffectiveProfile, profileNa
 	if err := copyFile(effective.ModelFile, filepath.Join(target, "model.json")); err != nil {
 		return err
 	}
-	if err := copyComponentsTree(effective.ComponentsDir, filepath.Join(target, "components")); err != nil {
+	if err := copyOptionalDir(effective.ComponentsDir, filepath.Join(target, "components")); err != nil {
+		return err
+	}
+	if err := copyOptionalDir(effective.PromptsDir, filepath.Join(target, "prompts")); err != nil {
 		return err
 	}
 	return nil
@@ -607,7 +620,7 @@ func escapeXML(value string) string {
 	return b.String()
 }
 
-func copyComponentsTree(source, target string) error {
+func copyOptionalDir(source, target string) error {
 	if source == "" {
 		return os.MkdirAll(target, 0755)
 	}

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	relaycompaction "relay-go/internal/compaction"
 	"relay-go/internal/contracts"
 	"relay-go/internal/runtime"
 )
@@ -14,10 +15,11 @@ import (
 // KernelEventLog wraps kernel/events.jsonl, providing append-only access to the
 // session event log with a typed session header line.
 type KernelEventLog struct {
-	path    string
-	header  map[string]any
-	entries []map[string]any
-	leafID  string
+	path         string
+	header       map[string]any
+	entries      []map[string]any
+	byID         map[string]map[string]any
+	activeLeafID string
 }
 
 // NewKernelEventLog creates a new event log or loads an existing one.
@@ -48,6 +50,7 @@ func NewKernelEventLog(path, sessionID, cwd string) (*KernelEventLog, error) {
 		return &KernelEventLog{
 			path:   path,
 			header: header,
+			byID:   make(map[string]map[string]any),
 		}, nil
 	}
 
@@ -58,19 +61,14 @@ func NewKernelEventLog(path, sessionID, cwd string) (*KernelEventLog, error) {
 	}
 
 	entries := records[1:]
-	var leafID string
-	for _, e := range entries {
-		if id, _ := e["id"].(string); id != "" {
-			leafID = id
-		}
-	}
-
-	return &KernelEventLog{
+	log := &KernelEventLog{
 		path:    path,
 		header:  header,
 		entries: entries,
-		leafID:  leafID,
-	}, nil
+		byID:    make(map[string]map[string]any),
+	}
+	log.rebuildIndex()
+	return log, nil
 }
 
 // Header returns the session header.
@@ -83,49 +81,315 @@ func (l *KernelEventLog) Entries() []map[string]any {
 	return l.entries
 }
 
-// LeafID returns the id of the last entry, or empty string.
+// LeafID returns the current active leaf entry id, or empty string.
 func (l *KernelEventLog) LeafID() string {
-	return l.leafID
+	return l.activeLeafID
+}
+
+func (l *KernelEventLog) ActiveLeafID() string {
+	return l.activeLeafID
+}
+
+func (l *KernelEventLog) EntryByID(id string) map[string]any {
+	return l.byID[id]
+}
+
+func (l *KernelEventLog) ActivePath() []map[string]any {
+	return l.PathToRoot(l.activeLeafID)
+}
+
+func (l *KernelEventLog) PathToRoot(leafID string) []map[string]any {
+	if strings.TrimSpace(leafID) == "" {
+		return nil
+	}
+	var reversed []map[string]any
+	seen := make(map[string]bool)
+	currentID := leafID
+	for currentID != "" {
+		if seen[currentID] {
+			break
+		}
+		seen[currentID] = true
+		entry := l.byID[currentID]
+		if entry == nil {
+			break
+		}
+		reversed = append(reversed, entry)
+		parentID, _ := entry["parentId"].(string)
+		currentID = parentID
+	}
+	path := make([]map[string]any, 0, len(reversed))
+	for i := len(reversed) - 1; i >= 0; i-- {
+		path = append(path, reversed[i])
+	}
+	return path
+}
+
+func (l *KernelEventLog) TreeNodes() []map[string]any {
+	nodes := make([]map[string]any, 0, len(l.entries))
+	children := make(map[string][]string)
+	for _, entry := range l.entries {
+		t, _ := entry["type"].(string)
+		if t == contracts.KernelEventTypeLeaf {
+			continue
+		}
+		id, _ := entry["id"].(string)
+		if id == "" {
+			continue
+		}
+		parentID, _ := entry["parentId"].(string)
+		if parentID != "" {
+			children[parentID] = append(children[parentID], id)
+		}
+	}
+	activePath := make(map[string]bool)
+	for _, entry := range l.ActivePath() {
+		if id, _ := entry["id"].(string); id != "" {
+			activePath[id] = true
+		}
+	}
+	for _, entry := range l.entries {
+		t, _ := entry["type"].(string)
+		if t == contracts.KernelEventTypeLeaf {
+			continue
+		}
+		id, _ := entry["id"].(string)
+		if id == "" {
+			continue
+		}
+		node := map[string]any{
+			"id":         id,
+			"type":       t,
+			"parentId":   entry["parentId"],
+			"timestamp":  entry["timestamp"],
+			"children":   children[id],
+			"active":     id == l.activeLeafID,
+			"activePath": activePath[id],
+			"preview":    previewEntry(entry),
+			"metadata":   metadataEntry(entry),
+		}
+		if msg, ok := entry["message"].(map[string]any); ok {
+			if role, _ := msg["role"].(string); role != "" {
+				node["role"] = role
+			}
+		}
+		if summary, ok := entry["summary"].(string); ok {
+			node["summary"] = summary
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes
+}
+
+func previewEntry(entry map[string]any) string {
+	switch t, _ := entry["type"].(string); t {
+	case contracts.KernelEventTypeMessage:
+		msg, _ := entry["message"].(map[string]any)
+		return previewContent(msg["content"])
+	case contracts.KernelEventTypeCompaction, contracts.KernelEventTypeBranchSummary:
+		summary, _ := entry["summary"].(string)
+		return truncatePreview(summary)
+	default:
+		return ""
+	}
+}
+
+func previewContent(content any) string {
+	switch v := content.(type) {
+	case string:
+		return truncatePreview(v)
+	case []any:
+		var parts []string
+		for _, block := range v {
+			bm, ok := block.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch bm["type"] {
+			case "text":
+				if text, _ := bm["text"].(string); text != "" {
+					parts = append(parts, text)
+				}
+			case "tool_use":
+				name, _ := bm["name"].(string)
+				if name == "" {
+					name = "tool"
+				}
+				parts = append(parts, "Tool call: "+name)
+			case "tool_result":
+				parts = append(parts, "Tool result")
+			}
+		}
+		return truncatePreview(strings.Join(parts, "\n"))
+	default:
+		return ""
+	}
+}
+
+func truncatePreview(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= 160 {
+		return s
+	}
+	return strings.TrimSpace(s[:157]) + "..."
+}
+
+func metadataEntry(entry map[string]any) map[string]any {
+	metadata := make(map[string]any)
+	if msg, ok := entry["message"].(map[string]any); ok {
+		for _, key := range []string{"model", "usage", "stopReason"} {
+			if value, ok := msg[key]; ok {
+				metadata[key] = value
+			}
+		}
+	}
+	for _, key := range []string{"details", "model", "tokensBefore", "messageCountBefore", "firstKeptEntryId", "fromId"} {
+		if value, ok := entry[key]; ok {
+			metadata[key] = value
+		}
+	}
+	return metadata
+}
+
+func (l *KernelEventLog) CopyPathTo(target *KernelEventLog, targetID string) (map[string]string, string, error) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		targetID = l.activeLeafID
+	}
+	if targetID == "" {
+		return nil, "", fmt.Errorf("cannot fork empty session")
+	}
+	if l.byID[targetID] == nil {
+		return nil, "", fmt.Errorf("entry %s not found", targetID)
+	}
+	path := l.PathToRoot(targetID)
+	if len(path) == 0 {
+		return nil, "", fmt.Errorf("entry %s is not reachable", targetID)
+	}
+	idMap := make(map[string]string, len(path))
+	var activeLeafID string
+	for _, entry := range path {
+		copied := copyEntryForFork(entry, idMap)
+		oldID, _ := entry["id"].(string)
+		newID, _ := copied["id"].(string)
+		idMap[oldID] = newID
+		if err := target.AppendEntry(copied); err != nil {
+			return nil, "", err
+		}
+		activeLeafID = newID
+	}
+	return idMap, activeLeafID, nil
+}
+
+func copyEntryForFork(entry map[string]any, idMap map[string]string) map[string]any {
+	copied := cloneMap(entry)
+	oldParentID, _ := entry["parentId"].(string)
+	if oldParentID == "" {
+		copied["parentId"] = nil
+	} else {
+		copied["parentId"] = idMap[oldParentID]
+	}
+	copied["id"] = runtime.NewUUID()[:8]
+	copied["timestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
+	if oldFirstKeptID, _ := entry["firstKeptEntryId"].(string); oldFirstKeptID != "" {
+		if newFirstKeptID, ok := idMap[oldFirstKeptID]; ok {
+			copied["firstKeptEntryId"] = newFirstKeptID
+		}
+	}
+	if oldFromID, _ := entry["fromId"].(string); oldFromID != "" {
+		if newFromID, ok := idMap[oldFromID]; ok {
+			copied["fromId"] = newFromID
+		}
+	}
+	return copied
+}
+
+func cloneMap(src map[string]any) map[string]any {
+	dst := make(map[string]any, len(src))
+	for key, value := range src {
+		switch v := value.(type) {
+		case map[string]any:
+			dst[key] = cloneMap(v)
+		case []any:
+			dst[key] = cloneSlice(v)
+		default:
+			dst[key] = v
+		}
+	}
+	return dst
+}
+
+func cloneSlice(src []any) []any {
+	dst := make([]any, len(src))
+	for i, value := range src {
+		switch v := value.(type) {
+		case map[string]any:
+			dst[i] = cloneMap(v)
+		case []any:
+			dst[i] = cloneSlice(v)
+		default:
+			dst[i] = v
+		}
+	}
+	return dst
 }
 
 // AppendEntry appends a kernel event entry to the log and fsyncs.
 func (l *KernelEventLog) AppendEntry(entry map[string]any) error {
+	if _, ok := entry["parentId"]; !ok {
+		if l.activeLeafID != "" {
+			entry["parentId"] = l.activeLeafID
+		} else {
+			entry["parentId"] = nil
+		}
+	}
 	if err := AppendJSONLFsync(l.path, entry); err != nil {
 		return err
 	}
 	l.entries = append(l.entries, entry)
-	if id, _ := entry["id"].(string); id != "" {
-		l.leafID = id
-	}
+	l.applyEntry(entry)
 	return nil
 }
 
 // MessagesForContext filters entries with type="message" and returns
 // ContextMessage suitable for the provider's BuildRequest.
 func (l *KernelEventLog) MessagesForContext() ([]contracts.ContextMessage, error) {
+	return l.MessagesForContextWithHandoff(relaycompaction.DefaultHandoffTemplate)
+}
+
+func (l *KernelEventLog) MessagesForContextWithHandoff(handoffTemplate string) ([]contracts.ContextMessage, error) {
 	var msgs []contracts.ContextMessage
-	entries := l.entries
-	if compaction := l.LatestCompaction(); compaction != nil {
+	path := l.ActivePath()
+	if compaction := latestCompaction(path); compaction != nil {
 		summary, _ := compaction["summary"].(string)
 		firstKeptID, _ := compaction["firstKeptEntryId"].(string)
 		if strings.TrimSpace(summary) != "" {
 			msgs = append(msgs, contracts.ContextMessage{
 				Role:    "user",
-				Content: "Previous conversation summary:\n" + summary,
+				Content: relaycompaction.RenderHandoff(handoffTemplate, summary),
 			})
 		}
 		if firstKeptID != "" {
-			for i, entry := range entries {
+			for i, entry := range path {
 				id, _ := entry["id"].(string)
 				if id == firstKeptID {
-					entries = entries[i:]
+					path = path[i:]
 					break
 				}
 			}
 		}
 	}
-	for _, e := range entries {
+	for _, e := range path {
 		t, _ := e["type"].(string)
+		if t == contracts.KernelEventTypeBranchSummary {
+			if summary, _ := e["summary"].(string); strings.TrimSpace(summary) != "" {
+				msgs = append(msgs, contracts.ContextMessage{
+					Role:    "user",
+					Content: "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n" + strings.TrimSpace(summary) + "\n</summary>",
+				})
+			}
+			continue
+		}
 		if t != contracts.KernelEventTypeMessage {
 			continue
 		}
@@ -150,16 +414,10 @@ func (l *KernelEventLog) MessagesForContext() ([]contracts.ContextMessage, error
 }
 
 func (l *KernelEventLog) LatestCompaction() map[string]any {
-	for i := len(l.entries) - 1; i >= 0; i-- {
-		entry := l.entries[i]
-		if t, _ := entry["type"].(string); t == contracts.KernelEventTypeCompaction {
-			return entry
-		}
-	}
-	return nil
+	return latestCompaction(l.ActivePath())
 }
 
-func (l *KernelEventLog) AppendCompaction(summary, firstKeptEntryID, model string, tokensBefore, messageCountBefore int) error {
+func (l *KernelEventLog) AppendCompaction(summary, firstKeptEntryID, model string, tokensBefore, messageCountBefore int, details map[string]any) error {
 	entry := map[string]any{
 		"type":               contracts.KernelEventTypeCompaction,
 		"id":                 runtime.NewUUID()[:8],
@@ -173,8 +431,11 @@ func (l *KernelEventLog) AppendCompaction(summary, firstKeptEntryID, model strin
 	if model != "" {
 		entry["model"] = model
 	}
-	if l.leafID != "" {
-		entry["parentId"] = l.leafID
+	if len(details) > 0 {
+		entry["details"] = details
+	}
+	if l.activeLeafID != "" {
+		entry["parentId"] = l.activeLeafID
 	}
 	return l.AppendEntry(entry)
 }
@@ -189,8 +450,86 @@ func (l *KernelEventLog) AppendMessage(message map[string]any) error {
 		"message":   message,
 	}
 	// Set parentId to the current leaf
-	if l.leafID != "" {
-		entry["parentId"] = l.leafID
+	if l.activeLeafID != "" {
+		entry["parentId"] = l.activeLeafID
 	}
 	return l.AppendEntry(entry)
+}
+
+func (l *KernelEventLog) SetLeaf(targetID string) (map[string]any, error) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID != "" {
+		if _, ok := l.byID[targetID]; !ok {
+			return nil, fmt.Errorf("entry %s not found", targetID)
+		}
+	}
+	entry := map[string]any{
+		"type":      contracts.KernelEventTypeLeaf,
+		"id":        runtime.NewUUID()[:8],
+		"parentId":  nil,
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"targetId":  nil,
+	}
+	if l.activeLeafID != "" {
+		entry["parentId"] = l.activeLeafID
+	}
+	if targetID != "" {
+		entry["targetId"] = targetID
+	}
+	if err := l.AppendEntry(entry); err != nil {
+		return nil, err
+	}
+	return entry, nil
+}
+
+func (l *KernelEventLog) AppendBranchSummary(summary, fromID string, details map[string]any) error {
+	entry := map[string]any{
+		"type":      contracts.KernelEventTypeBranchSummary,
+		"id":        runtime.NewUUID()[:8],
+		"parentId":  nil,
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"summary":   summary,
+		"fromId":    fromID,
+	}
+	if l.activeLeafID != "" {
+		entry["parentId"] = l.activeLeafID
+	}
+	if len(details) > 0 {
+		entry["details"] = details
+	}
+	return l.AppendEntry(entry)
+}
+
+func (l *KernelEventLog) rebuildIndex() {
+	l.byID = make(map[string]map[string]any)
+	l.activeLeafID = ""
+	for _, entry := range l.entries {
+		l.applyEntry(entry)
+	}
+}
+
+func (l *KernelEventLog) applyEntry(entry map[string]any) {
+	t, _ := entry["type"].(string)
+	id, _ := entry["id"].(string)
+	if id != "" {
+		l.byID[id] = entry
+	}
+	if t == contracts.KernelEventTypeLeaf {
+		targetID, _ := entry["targetId"].(string)
+		l.activeLeafID = targetID
+		return
+	}
+	if id != "" {
+		l.activeLeafID = id
+	}
+}
+
+func latestCompaction(entries []map[string]any) map[string]any {
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		if t, _ := entry["type"].(string); t == contracts.KernelEventTypeCompaction {
+			return entry
+		}
+	}
+	return nil
 }

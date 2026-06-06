@@ -17,8 +17,9 @@ type Config struct {
 }
 
 type Model struct {
-	Routes   []Route          `json:"routes"`
-	Defaults protocol.Options `json:"defaults,omitempty"`
+	Routes        []Route          `json:"routes"`
+	Defaults      protocol.Options `json:"defaults,omitempty"`
+	ContextWindow int              `json:"contextWindow,omitempty"`
 }
 
 type Route struct {
@@ -128,6 +129,9 @@ func (c *Config) Validate() error {
 		}
 		if model.Defaults.Reasoning.BudgetTokens < 0 {
 			return fmt.Errorf("model alias %q reasoning budgetTokens must be non-negative", modelName)
+		}
+		if model.ContextWindow < 0 {
+			return fmt.Errorf("model alias %q contextWindow must be non-negative", modelName)
 		}
 	}
 	return nil

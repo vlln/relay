@@ -51,6 +51,24 @@ func TestValidateConfigRejectsUnsupportedDriver(t *testing.T) {
 	}
 }
 
+func TestValidateConfigRejectsNegativeContextWindow(t *testing.T) {
+	cfg := &Config{
+		Models: map[string]Model{
+			"test-model": {
+				Routes:        []Route{{Channel: "fake"}},
+				ContextWindow: -1,
+			},
+		},
+		Channels: map[string]Channel{
+			"fake": {Driver: "fake"},
+		},
+	}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "contextWindow") {
+		t.Fatalf("Validate error = %v", err)
+	}
+}
+
 func TestValidateConfigRequiresCredentialsForNetworkDrivers(t *testing.T) {
 	cfg := &Config{
 		Models: map[string]Model{

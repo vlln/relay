@@ -57,6 +57,9 @@ Agent profile 定义模型别名、系统提示、skills 与 components。真实
 agent/
 ├── agent.json
 ├── model.json
+├── prompts/
+│   ├── compaction-summary.md
+│   └── compaction-handoff.md
 ├── SYSTEM.d/
 ├── skills/
 │   └── my-skill/
@@ -87,19 +90,26 @@ agent/
     "enabled": true,
     "model": "summary-small",
     "maxTokens": 2048,
-    "trigger": {
-      "maxMessages": 80,
-      "maxApproxTokens": 60000,
-      "keepRecentMessages": 20
+    "reserveTokens": 16384,
+    "keepRecentTokens": 20000,
+    "promptFiles": {
+      "summary": "prompts/compaction-summary.md",
+      "handoff": "prompts/compaction-handoff.md"
     },
-    "prompt": "Summarize the conversation so future turns can continue faithfully."
+    "contextWindow": 128000
   }
 }
 ```
 
 Compaction is kernel-owned: the kernel decides when to compact, calls Provider
 Gateway with the configured summary model, appends a `compaction` event, and
-uses summary + recent messages for future provider context.
+uses a handoff-wrapped summary + recent messages for future provider context.
+The summary prompt and handoff wrapper have kernel defaults; `promptFiles`
+optionally overrides them with files relative to the agent profile root.
+Compaction triggering is based on the main model context window:
+`currentContextTokens > contextWindow - reserveTokens`. `contextWindow` is read
+from Provider Gateway model metadata when available, with the profile value as a
+fallback.
 
 全局 provider gateway 启动配置位于 `~/.relay/config.json`：
 
@@ -228,6 +238,11 @@ Skill 目录可以包含图片、参考资料或可执行程序。materializatio
     ├── kernel/{history,stream}.jsonl  # 内核拥有的诊断
     └── runtime/                       # 运行时私有存储
 ```
+
+`events.jsonl` is append-only and tree-shaped. Conversation entries use
+`parentId` as the branch edge. Rewind/navigation appends a `leaf` entry that
+moves the active leaf without deleting history; future provider context is built
+only from the active branch path.
 
 ## 开发
 

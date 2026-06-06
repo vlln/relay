@@ -28,8 +28,10 @@ session/
 
 The profile symlink points to an effective profile with `model.json`, `SYSTEM.d`
 compiled into `system.md`, and component declarations under
-`components/<name>/{tools,hooks,mcps}.json`. Real provider channels, API keys,
-endpoints, and protocol drivers are handled by the global Provider Gateway.
+`components/<name>/{tools,hooks,mcps}.json`. Optional `prompts/` files are copied
+into the effective profile and may be referenced by `model.json` compaction
+`promptFiles`. Real provider channels, API keys, endpoints, and protocol drivers
+are handled by the global Provider Gateway.
 
 Profile `skills/<name>/SKILL.md` files are not copied into the effective profile.
 The materialized profile writes `registry/skills.json` with `name`,
@@ -120,7 +122,7 @@ content types (text, tool_use, tool_result) share the same entry type.
 |---|---|---|
 | `type` | string | Always `"message"` |
 | `id` | string | 8-char hex identifier, unique within session |
-| `parentId` | string\|null | Linear chain: points to previous entry, `null` for first |
+| `parentId` | string\|null | Tree edge: points to the parent entry on this branch, `null` for root |
 | `timestamp` | string | ISO 8601 timestamp |
 
 **`message` field:**
@@ -155,18 +157,79 @@ content types (text, tool_use, tool_result) share the same entry type.
   "firstKeptEntryId": "<oldest-kept-entry-id>",
   "tokensBefore": 8500,
   "messageCountBefore": 64,
-  "model": "summary-small"
+  "model": "summary-small",
+  "details": {
+    "inputTokens": 1800,
+    "truncated": false,
+    "chunks": 1
+  }
 }
 ```
 
 Records a kernel-owned context compaction. The entry is append-only: old events
 remain in `events.jsonl` for replay/history, but future provider context uses a
-synthetic summary message followed by message entries from `firstKeptEntryId`.
+synthetic handoff summary message followed by message entries from
+`firstKeptEntryId`.
 
 The kernel decides when to compact, constructs the summary prompt, calls
 Provider Gateway with the configured compaction model, and appends this event.
 Hooks may be added later as optional policy extension points, but no external
 process owns compaction state or writes `compaction` entries directly.
+
+The summary text is data. The handoff wrapper is a separate prompt template used
+only when rebuilding future provider context. The default wrapper is:
+
+```text
+The conversation history before this point was compacted into the following summary:
+
+<summary>
+{{summary}}
+</summary>
+```
+
+### Entry: `leaf`
+
+```json
+{
+  "type": "leaf",
+  "id": "<8-char-hex>",
+  "parentId": "<previous-active-leaf-or-null>",
+  "timestamp": "<ISO 8601>",
+  "targetId": "<active-entry-id-or-null>"
+}
+```
+
+Records an append-only active-leaf move. `leaf` entries do not become normal
+conversation parents. They update the session's active position; the next
+message or compaction is appended as a child of `targetId`.
+
+### Entry: `branch_summary`
+
+```json
+{
+  "type": "branch_summary",
+  "id": "<8-char-hex>",
+  "parentId": "<target-entry-id-or-null>",
+  "timestamp": "<ISO 8601>",
+  "summary": "Summary of the branch that was left...",
+  "fromId": "<old-leaf-id>",
+  "details": {
+    "model": "summary-small",
+    "inputTokens": 1800,
+    "truncated": false,
+    "chunks": 1,
+    "commonAncestorId": "<shared-entry-id>",
+    "fromId": "<old-leaf-id>",
+    "targetId": "<rewind-target-id>"
+  }
+}
+```
+
+Records optional context carried from an abandoned branch after a tree rewind.
+It is represented in provider context as a synthetic user message. The summary
+input is the segment from the common ancestor's child through `fromId`, not the
+entire source or target branch. If the segment exceeds the summary model input
+budget, the kernel summarizes chunks and then summarizes those chunk summaries.
 
 ---
 
@@ -186,6 +249,11 @@ emitted directly, plus transient events for streaming and turn boundaries.
 | `result` | ✗ | Turn boundary summary |
 | `error` | ✗ | Transient error |
 | `compaction` | ✓ | Kernel-owned context compaction summary |
+| `leaf` | ✓ | Active leaf move for rewind/tree navigation |
+| `branch_summary` | ✓ | Summary of an abandoned branch |
+| `tree` | ✗ | Current session tree snapshot |
+| `edit` | ✗ | User-message edit/resubmit payload |
+| `fork` | ✗ | Create an independent session from a conversation point |
 | `ready` | ✗ | Kernel ready for commands (JSON ingress mode only) |
 | `history_batch` | ✗ | History replay batch start (JSON ingress mode only) |
 | `history_batch_end` | ✗ | History replay batch end (JSON ingress mode only) |
@@ -373,6 +441,102 @@ Response: `history_batch` + N × `message` + `history_batch_end` + `ready`.
 Multiple `replay` requests can be sent (e.g. for infinite scroll). Each batch
 is independent.
 
+#### `tree`
+
+Request the current session tree snapshot.
+
+```json
+{"type": "tree"}
+```
+
+Response: a transient `tree` event with `activeLeafId` and `nodes`.
+
+```json
+{
+  "type": "tree",
+  "uuid": "<uuid>",
+  "session_id": "abc12345",
+  "activeLeafId": "b34f6a81",
+  "nodes": [
+    {
+      "id": "b34f6a81",
+      "type": "message",
+      "parentId": "e12a5f70",
+      "timestamp": "2026-05-31T10:00:02Z",
+      "children": ["c45f7b92"],
+      "active": true,
+      "activePath": true,
+      "role": "assistant",
+      "preview": "Hi there!",
+      "summary": "optional summary text for summary-like nodes",
+      "metadata": {
+        "model": "claude-sonnet-4-5",
+        "usage": {"input_tokens": 150, "output_tokens": 80},
+        "stopReason": "end_turn"
+      }
+    }
+  ]
+}
+```
+
+`leaf` entries are not included in `nodes`; they only determine
+`activeLeafId`. Tree nodes intentionally do not expose raw persisted `message`
+objects. UIs should render `preview`, `role`, `summary`, and `metadata`.
+
+#### `rewind`
+
+Move the active leaf to an existing entry without deleting history.
+
+```json
+{"type": "rewind", "targetId": "b34f6a81"}
+```
+
+With `"summarize": true`, the kernel first summarizes the branch being left and
+appends a `branch_summary` under the target leaf when summarization succeeds.
+
+#### `edit`
+
+Prepare a user message for edit-and-resubmit.
+
+```json
+{"type": "edit", "targetId": "c45f7b92"}
+```
+
+The target must be a `message` entry whose role is `user`. The kernel moves the
+active leaf to that message's parent and emits an `edit` event containing the
+original content. Submitting a later `ingress` creates a new branch.
+
+#### `fork`
+
+Create an independent session from a point in the current conversation.
+
+```json
+{"type": "fork", "targetId": "b34f6a81", "title": "Optional title"}
+```
+
+`targetId` is optional; when omitted, the kernel forks from the current
+`activeLeafId`. The new session contains only the path from root to `targetId`,
+with fresh entry ids and rewritten `parentId` edges. It reuses the same
+effective profile symlink as the source session. The source session is not
+mutated.
+
+Response:
+
+```json
+{
+  "type": "fork",
+  "uuid": "<uuid>",
+  "session_id": "<source-session-id>",
+  "newSessionId": "<new-session-id>",
+  "sourceEntryId": "<source-target-entry-id>",
+  "activeLeafId": "<new-session-active-leaf-id>",
+  "idMap": {
+    "<old-entry-id>": "<new-entry-id>"
+  },
+  "title": "Optional title"
+}
+```
+
 ### JSON Mode Lifecycle
 
 ```
@@ -427,17 +591,36 @@ ready                      ← kernel ready
 
 ## LLM Context Derivation
 
-The provider reads `events.jsonl` and builds its request by:
+The kernel builds provider context from `events.jsonl` by:
 
-1. Filter entries where `type == "message"`
-2. Extract the `message` field
-3. Collect into `{role, content}` pairs
+1. Replay append-only entries to determine the active leaf.
+2. Walk from active leaf to root through `parentId`, then reverse that path.
+3. Find the latest `compaction` entry on that active path, if any.
+4. If present, render the configured handoff template with `summary` and append
+   it as a synthetic `user` message.
+5. If present, skip path entries before `firstKeptEntryId`.
+6. Append remaining `message` entries as `{role, content}` pairs.
+7. Append `branch_summary` entries as synthetic user messages.
 
 ```go
 func (l *KernelEventLog) MessagesForContext() []ContextMessage {
     var msgs []ContextMessage
-    for _, e := range l.entries {
-        if e["type"] != "message" { continue }
+    path := l.ActivePath()
+    if compaction := latestCompaction(path); compaction != nil {
+        msgs = append(msgs, ContextMessage{
+            Role: "user",
+            Content: renderHandoff(compaction["summary"]),
+        })
+        path = entriesFromFirstKeptID(path, compaction["firstKeptEntryId"])
+    }
+    for _, e := range path {
+        if e["type"] == "branch_summary" {
+            msgs = append(msgs, branchSummaryMessage(e["summary"]))
+            continue
+        }
+        if e["type"] != "message" {
+            continue
+        }
         msg := e["message"].(map[string]any)
         msgs = append(msgs, ContextMessage{
             Role:    msg["role"].(string),
@@ -448,8 +631,9 @@ func (l *KernelEventLog) MessagesForContext() []ContextMessage {
 }
 ```
 
-Non-`message` entries (`session`, `compaction`, future extension types) are
-transparent to the LLM provider.
+Non-`message` entries (`session`, `leaf`, future extension types) are not
+forwarded directly to the LLM provider. `compaction` and `branch_summary` affect
+context only through synthetic summary messages on the active path.
 
 ---
 

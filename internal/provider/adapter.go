@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	relaycompaction "relay-go/internal/compaction"
 	"relay-go/internal/contracts"
 	"relay-go/internal/ipc"
 	"relay-go/internal/storage"
@@ -85,7 +86,11 @@ func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read system file: %w", err)
 	}
-	messages, err := p.eventLog.MessagesForContext()
+	handoffTemplate, err := readCompactionHandoffTemplate(filepath.Dir(p.systemFile), p.modelConfig.Compaction)
+	if err != nil {
+		return nil, fmt.Errorf("read compaction handoff template: %w", err)
+	}
+	messages, err := p.eventLog.MessagesForContextWithHandoff(handoffTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
@@ -124,6 +129,47 @@ func (p *GatewayProvider) Generate(payload *contracts.ProviderRequest) (*contrac
 		return nil, err
 	}
 	return p.collectResponse(events)
+}
+
+func (p *GatewayProvider) ModelMetadata(model string) (contracts.ModelMetadata, error) {
+	if strings.TrimSpace(model) == "" {
+		model = p.modelConfig.Model
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(p.retryPolicy.TimeoutSec*float64(time.Second)))
+	defer cancel()
+
+	request := map[string]any{
+		"type":  "model_metadata",
+		"model": model,
+	}
+	opts := ipc.InvokeOptions{
+		CWD:      p.gateway.WorkingDir(p.baseDir),
+		Env:      p.gateway.EnvPairs(nil),
+		TraceLog: p.traceLog(),
+	}
+	result, err := p.invoker.Invoke(ctx, p.gateway.Argv(p.baseDir), request, opts)
+	if err != nil {
+		return contracts.ModelMetadata{}, err
+	}
+	if eventType, _ := result["type"].(string); eventType == contracts.EventError {
+		errMsg, _ := result["error"].(string)
+		if errMsg == "" {
+			errMsg = "provider gateway metadata error"
+		}
+		return contracts.ModelMetadata{}, fmt.Errorf("%s", errMsg)
+	}
+	var metadata contracts.ModelMetadata
+	data, err := json.Marshal(result)
+	if err != nil {
+		return contracts.ModelMetadata{}, err
+	}
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return contracts.ModelMetadata{}, err
+	}
+	if metadata.Model == "" {
+		metadata.Model = model
+	}
+	return metadata, nil
 }
 
 func (p *GatewayProvider) traceLog() string {
@@ -354,6 +400,14 @@ func readModelConfig(path string) (contracts.ModelConfig, error) {
 		return contracts.ModelConfig{}, contracts.NewProviderManifestError("model config model must be a non-empty string")
 	}
 	return cfg, nil
+}
+
+func readCompactionHandoffTemplate(profileRoot string, cfg contracts.CompactionConfig) (string, error) {
+	prompts, err := relaycompaction.ResolvePrompts(profileRoot, cfg)
+	if err != nil {
+		return "", err
+	}
+	return prompts.Handoff, nil
 }
 
 func readGatewayConfig() (contracts.ProcessSpec, RetryPolicy, string, error) {

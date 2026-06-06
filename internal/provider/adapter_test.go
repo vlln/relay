@@ -15,7 +15,13 @@ func TestReadModelConfig(t *testing.T) {
   "compaction": {
     "enabled": true,
     "model": "summary-small",
-    "trigger": {"maxMessages": 10, "keepRecentMessages": 3}
+    "reserveTokens": 1000,
+    "keepRecentTokens": 500,
+    "contextWindow": 16000,
+    "promptFiles": {
+      "summary": "prompts/summary.md",
+      "handoff": "prompts/handoff.md"
+    }
   }
 }`), 0644); err != nil {
 		t.Fatalf("write model: %v", err)
@@ -27,7 +33,10 @@ func TestReadModelConfig(t *testing.T) {
 	if cfg.Model != "reasoning-large" || cfg.Options.MaxTokens != 123 {
 		t.Fatalf("cfg = %#v", cfg)
 	}
-	if !cfg.Compaction.Enabled || cfg.Compaction.Model != "summary-small" || cfg.Compaction.Trigger.MaxMessages != 10 || cfg.Compaction.Trigger.KeepRecentMessages != 3 {
+	if !cfg.Compaction.Enabled || cfg.Compaction.Model != "summary-small" || cfg.Compaction.ReserveTokens != 1000 || cfg.Compaction.KeepRecentTokens != 500 || cfg.Compaction.ContextWindow != 16000 {
+		t.Fatalf("compaction = %#v", cfg.Compaction)
+	}
+	if cfg.Compaction.PromptFiles.Summary != "prompts/summary.md" || cfg.Compaction.PromptFiles.Handoff != "prompts/handoff.md" {
 		t.Fatalf("compaction = %#v", cfg.Compaction)
 	}
 }

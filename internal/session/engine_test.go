@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ type fakeStreamProvider struct {
 	texts            []string
 	calls            int
 	config           contracts.ModelConfig
+	metadata         map[string]contracts.ModelMetadata
 	requests         []*contracts.ProviderRequest
 	failGenerateCall int
 }
@@ -64,6 +66,22 @@ func (p *fakeStreamProvider) Generate(payload *contracts.ProviderRequest) (*cont
 	}, nil
 }
 
+func (p *fakeStreamProvider) ModelMetadata(model string) (contracts.ModelMetadata, error) {
+	if p.metadata != nil {
+		if metadata, ok := p.metadata[model]; ok {
+			return metadata, nil
+		}
+	}
+	if model == "" {
+		model = p.ModelConfig().Model
+	}
+	contextWindow := p.ModelConfig().Compaction.ContextWindow
+	if contextWindow == 0 {
+		contextWindow = 128000
+	}
+	return contracts.ModelMetadata{Model: model, ContextWindow: contextWindow}, nil
+}
+
 func (p *fakeStreamProvider) SetStreamEventCallback(cb func(map[string]any)) {
 	p.callback = cb
 }
@@ -82,7 +100,7 @@ func newTestEngine(t *testing.T) *KernelEngine {
 	if err != nil {
 		t.Fatalf("NewKernelEventLog: %v", err)
 	}
-	ws := &Workspace{SessionDir: filepath.Join(dir, "test-session")}
+	ws := &Workspace{SessionDir: filepath.Join(dir, "test-session"), ProfileDir: dir}
 	provider := &fakeStreamProvider{}
 	engine := &KernelEngine{
 		Workspace: ws,
@@ -99,15 +117,17 @@ func TestRunOneIngressAppendsCompactionBeforeProviderTurn(t *testing.T) {
 	provider.config = contracts.ModelConfig{
 		Model: "main-model",
 		Compaction: contracts.CompactionConfig{
-			Enabled:   true,
-			Model:     "summary-model",
-			MaxTokens: 64,
-			Trigger: contracts.CompactionTrigger{
-				MaxMessages:        2,
-				KeepRecentMessages: 1,
-				MaxApproxTokens:    100000,
-			},
+			Enabled:          true,
+			Model:            "summary-model",
+			MaxTokens:        64,
+			ReserveTokens:    10,
+			KeepRecentTokens: 1,
+			ContextWindow:    40,
 		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"main-model":    {Model: "main-model", ContextWindow: 40},
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
 	}
 	provider.texts = []string{"summary", "answer"}
 	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "old one"}); err != nil {
@@ -160,13 +180,16 @@ func TestCompactionCanRunAgainAfterNewMessages(t *testing.T) {
 	provider.config = contracts.ModelConfig{
 		Model: "main-model",
 		Compaction: contracts.CompactionConfig{
-			Enabled: true,
-			Trigger: contracts.CompactionTrigger{
-				MaxMessages:        3,
-				KeepRecentMessages: 1,
-				MaxApproxTokens:    100000,
-			},
+			Enabled:          true,
+			Model:            "summary-model",
+			ReserveTokens:    10,
+			KeepRecentTokens: 10,
+			ContextWindow:    20,
 		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"main-model":    {Model: "main-model", ContextWindow: 20},
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
 	}
 	provider.texts = []string{"answer-one", "summary-one", "answer-two", "summary-two", "answer-three"}
 	egress := &captureEgress{}
@@ -205,17 +228,20 @@ func TestCompactionFailureDoesNotAbortTurn(t *testing.T) {
 	provider.config = contracts.ModelConfig{
 		Model: "main-model",
 		Compaction: contracts.CompactionConfig{
-			Enabled: true,
-			Trigger: contracts.CompactionTrigger{
-				MaxMessages:        2,
-				KeepRecentMessages: 1,
-				MaxApproxTokens:    100000,
-			},
+			Enabled:          true,
+			Model:            "summary-model",
+			ReserveTokens:    10,
+			KeepRecentTokens: 1,
+			ContextWindow:    20,
 		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"main-model":    {Model: "main-model", ContextWindow: 20},
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
 	}
 	provider.failGenerateCall = 1
 	provider.texts = []string{"answer"}
-	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "old"}); err != nil {
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "old message with enough content to compact"}); err != nil {
 		t.Fatalf("append old: %v", err)
 	}
 	egress := &captureEgress{}
@@ -240,13 +266,16 @@ func TestCompactionSummaryDoesNotEmitStreamEvents(t *testing.T) {
 	provider.config = contracts.ModelConfig{
 		Model: "main-model",
 		Compaction: contracts.CompactionConfig{
-			Enabled: true,
-			Trigger: contracts.CompactionTrigger{
-				MaxMessages:        2,
-				KeepRecentMessages: 1,
-				MaxApproxTokens:    100000,
-			},
+			Enabled:          true,
+			Model:            "summary-model",
+			ReserveTokens:    10,
+			KeepRecentTokens: 10,
+			ContextWindow:    40,
 		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"main-model":    {Model: "main-model", ContextWindow: 40},
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
 	}
 	provider.texts = []string{"summary", "answer"}
 	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "old"}); err != nil {
@@ -265,6 +294,117 @@ func TestCompactionSummaryDoesNotEmitStreamEvents(t *testing.T) {
 	}
 	if streamEvents != 1 {
 		t.Fatalf("stream events = %d, want only normal provider stream event; events=%v", streamEvents, egress.events)
+	}
+}
+
+func TestCompactionUsesPromptFilesAndSerializedConversation(t *testing.T) {
+	engine := newTestEngine(t)
+	if err := os.MkdirAll(filepath.Join(engine.Workspace.ProfileDir, "prompts"), 0755); err != nil {
+		t.Fatalf("mkdir prompts: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(engine.Workspace.ProfileDir, "prompts", "summary.md"), []byte("CUSTOM SUMMARY {{ignored}}\n"), 0644); err != nil {
+		t.Fatalf("write summary prompt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(engine.Workspace.ProfileDir, "prompts", "handoff.md"), []byte("CUSTOM HANDOFF\n{{summary}}\n"), 0644); err != nil {
+		t.Fatalf("write handoff prompt: %v", err)
+	}
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:          true,
+			Model:            "summary-model",
+			MaxTokens:        64,
+			ReserveTokens:    10,
+			KeepRecentTokens: 1,
+			ContextWindow:    40,
+			PromptFiles: contracts.CompactionPromptFiles{
+				Summary: "prompts/summary.md",
+				Handoff: "prompts/handoff.md",
+			},
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"main-model":    {Model: "main-model", ContextWindow: 40},
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
+	}
+	provider.texts = []string{"summary", "answer"}
+	if err := engine.EventLog.AppendMessage(map[string]any{
+		"role": "assistant",
+		"content": []any{
+			map[string]any{"type": "text", "text": "looked at files"},
+			map[string]any{"type": "tool_use", "name": "read", "input": map[string]any{"path": "main.go"}},
+		},
+	}); err != nil {
+		t.Fatalf("append assistant: %v", err)
+	}
+
+	if _, _, _, err := engine.runOneIngress("new", &captureEgress{}); err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	}
+	if len(provider.requests) < 2 {
+		t.Fatalf("requests = %d, want summary and answer", len(provider.requests))
+	}
+	summaryReq := provider.requests[0]
+	if summaryReq.System != "You are a context summarization assistant. Read the serialized conversation and produce only the structured summary. Do not continue the conversation." {
+		t.Fatalf("summary system = %q", summaryReq.System)
+	}
+	if len(summaryReq.Tools) != 0 {
+		t.Fatalf("summary request inherited tools: %#v", summaryReq.Tools)
+	}
+	prompt, _ := summaryReq.Messages[0].Content.(string)
+	for _, want := range []string{"CUSTOM SUMMARY", "[Assistant]: looked at files", "[Assistant tool calls]: read({\"path\":\"main.go\"})"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("summary prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	messages, err := engine.EventLog.MessagesForContextWithHandoff("CUSTOM HANDOFF\n{{summary}}\n")
+	if err != nil {
+		t.Fatalf("MessagesForContextWithHandoff: %v", err)
+	}
+	if len(messages) == 0 {
+		t.Fatalf("messages has no context")
+	}
+	if got, _ := messages[0].Content.(string); !strings.Contains(got, "CUSTOM HANDOFF\nsummary") {
+		t.Fatalf("handoff context = %q", got)
+	}
+}
+
+func TestCompactionSummaryBudgetFailureDoesNotWriteEvent(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:          true,
+			Model:            "summary-model",
+			MaxTokens:        64,
+			ReserveTokens:    10,
+			KeepRecentTokens: 1,
+			ContextWindow:    40,
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"main-model":    {Model: "main-model", ContextWindow: 40},
+		"summary-model": {Model: "summary-model", ContextWindow: 64},
+	}
+	provider.texts = []string{"answer"}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": strings.Repeat("old ", 100)}); err != nil {
+		t.Fatalf("append old: %v", err)
+	}
+
+	if _, rendered, _, err := engine.runOneIngress("new", &captureEgress{}); err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	} else if rendered != "answer" {
+		t.Fatalf("rendered = %q", rendered)
+	}
+	if len(provider.requests) != 1 {
+		t.Fatalf("requests = %d, want only normal provider request after budget failure", len(provider.requests))
+	}
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeCompaction {
+			t.Fatalf("unexpected compaction entry: %v", entry)
+		}
 	}
 }
 
@@ -342,7 +482,7 @@ func TestEmitHistoryIncludesCompactionEntries(t *testing.T) {
 		t.Fatalf("AppendMessage one: %v", err)
 	}
 	firstKeptID := engine.EventLog.LeafID()
-	if err := engine.EventLog.AppendCompaction("summary", firstKeptID, "summary-model", 10, 1); err != nil {
+	if err := engine.EventLog.AppendCompaction("summary", firstKeptID, "summary-model", 10, 1, nil); err != nil {
 		t.Fatalf("AppendCompaction: %v", err)
 	}
 	egress := &captureEgress{}
@@ -391,4 +531,330 @@ func TestRunStdinWorkerLoopJSONStopsWhenProviderReturnsExit(t *testing.T) {
 	if userMessages != 1 {
 		t.Fatalf("user message events = %d, want 1; events=%v", userMessages, egress.events)
 	}
+}
+
+func TestRunStdinWorkerLoopJSONRewindAndTree(t *testing.T) {
+	engine := newTestEngine(t)
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("append root: %v", err)
+	}
+	rootID := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "branch one"}); err != nil {
+		t.Fatalf("append branch one: %v", err)
+	}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(fmt.Sprintf("{\"type\":\"rewind\",\"targetId\":\"%s\"}\n{\"type\":\"tree\"}\n", rootID)),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	if got := engine.EventLog.ActiveLeafID(); got != rootID {
+		t.Fatalf("active leaf = %q, want %q", got, rootID)
+	}
+	var sawLeaf, sawTree bool
+	for _, event := range egress.events {
+		switch event["type"] {
+		case contracts.KernelEventTypeLeaf:
+			sawLeaf = true
+			if event["targetId"] != rootID {
+				t.Fatalf("leaf event = %#v", event)
+			}
+		case contracts.EgressTypeTree:
+			sawTree = true
+			if event["activeLeafId"] != rootID {
+				t.Fatalf("tree event = %#v", event)
+			}
+		}
+	}
+	if !sawLeaf || !sawTree {
+		t.Fatalf("events missing leaf/tree: %#v", egress.events)
+	}
+}
+
+func TestRunStdinWorkerLoopJSONEditUserMessage(t *testing.T) {
+	engine := newTestEngine(t)
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "first"}); err != nil {
+		t.Fatalf("append first: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "answer"}); err != nil {
+		t.Fatalf("append answer: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "edit me"}); err != nil {
+		t.Fatalf("append edit target: %v", err)
+	}
+	targetID := engine.EventLog.LeafID()
+	target := engine.EventLog.EntryByID(targetID)
+	parentID, _ := target["parentId"].(string)
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(fmt.Sprintf("{\"type\":\"edit\",\"targetId\":\"%s\"}\n", targetID)),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	if got := engine.EventLog.ActiveLeafID(); got != parentID {
+		t.Fatalf("active leaf = %q, want parent %q", got, parentID)
+	}
+	var sawEdit bool
+	for _, event := range egress.events {
+		if event["type"] != contracts.EgressTypeEdit {
+			continue
+		}
+		sawEdit = true
+		if event["entryId"] != targetID || event["parentId"] != parentID || event["content"] != "edit me" {
+			t.Fatalf("edit event = %#v", event)
+		}
+	}
+	if !sawEdit {
+		t.Fatalf("missing edit event: %#v", egress.events)
+	}
+}
+
+func TestRunStdinWorkerLoopJSONRewindWithBranchSummary(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:          true,
+			Model:            "summary-model",
+			MaxTokens:        64,
+			ReserveTokens:    10,
+			KeepRecentTokens: 1,
+			ContextWindow:    128000,
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
+	}
+	provider.texts = []string{"branch summary"}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("append root: %v", err)
+	}
+	rootID := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "abandoned work"}); err != nil {
+		t.Fatalf("append abandoned: %v", err)
+	}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(fmt.Sprintf("{\"type\":\"rewind\",\"targetId\":\"%s\",\"summarize\":true}\n", rootID)),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	var sawSummary bool
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeBranchSummary {
+			sawSummary = true
+			if entry["summary"] != "branch summary" {
+				t.Fatalf("branch summary entry = %#v", entry)
+			}
+		}
+	}
+	if !sawSummary {
+		t.Fatalf("missing branch summary entries: %#v", engine.EventLog.Entries())
+	}
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("messages = %#v, want root + branch summary", messages)
+	}
+	if !strings.Contains(fmt.Sprint(messages[1].Content), "branch summary") {
+		t.Fatalf("branch summary missing from context: %#v", messages)
+	}
+}
+
+func TestSummarizeBranchUsesCommonAncestorSegment(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:       true,
+			Model:         "summary-model",
+			MaxTokens:     64,
+			ContextWindow: 128000,
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
+	}
+	provider.texts = []string{"branch summary"}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("append root: %v", err)
+	}
+	rootID := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "target branch"}); err != nil {
+		t.Fatalf("append target: %v", err)
+	}
+	targetID := engine.EventLog.LeafID()
+	if _, err := engine.EventLog.SetLeaf(rootID); err != nil {
+		t.Fatalf("rewind root: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "abandoned branch"}); err != nil {
+		t.Fatalf("append abandoned: %v", err)
+	}
+	fromID := engine.EventLog.LeafID()
+
+	manager := NewCompactionManager(engine.EventLog, provider, provider.ModelConfig(), engine.Workspace.ProfileDir, nil)
+	summary, details, err := manager.SummarizeBranch(fromID, targetID)
+	if err != nil {
+		t.Fatalf("SummarizeBranch: %v", err)
+	}
+	if summary != "branch summary" {
+		t.Fatalf("summary = %q", summary)
+	}
+	if details["commonAncestorId"] != rootID || details["fromId"] != fromID || details["targetId"] != targetID {
+		t.Fatalf("details = %#v", details)
+	}
+	if len(provider.requests) != 1 {
+		t.Fatalf("provider requests = %d, want 1", len(provider.requests))
+	}
+	prompt := fmt.Sprint(provider.requests[0].Messages[0].Content)
+	if !strings.Contains(prompt, "abandoned branch") {
+		t.Fatalf("prompt missing abandoned segment: %s", prompt)
+	}
+	if strings.Contains(prompt, "target branch") || strings.Contains(prompt, "root") {
+		t.Fatalf("prompt included non-abandoned path: %s", prompt)
+	}
+}
+
+func TestSummarizeBranchChunksWhenOverBudget(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:       true,
+			Model:         "summary-model",
+			MaxTokens:     16,
+			ContextWindow: 1100,
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"summary-model": {Model: "summary-model", ContextWindow: 1100},
+	}
+	provider.texts = []string{"chunk one", "chunk two", "final summary"}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("append root: %v", err)
+	}
+	rootID := engine.EventLog.LeafID()
+	for _, content := range []string{strings.Repeat("alpha ", 360), strings.Repeat("beta ", 360)} {
+		if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": content}); err != nil {
+			t.Fatalf("append long branch: %v", err)
+		}
+	}
+	fromID := engine.EventLog.LeafID()
+
+	manager := NewCompactionManager(engine.EventLog, provider, provider.ModelConfig(), engine.Workspace.ProfileDir, nil)
+	summary, details, err := manager.SummarizeBranch(fromID, rootID)
+	if err != nil {
+		t.Fatalf("SummarizeBranch: %v", err)
+	}
+	if summary != "final summary" {
+		t.Fatalf("summary = %q, want final summary", summary)
+	}
+	if details["chunks"] != 2 {
+		t.Fatalf("details = %#v, want two chunks", details)
+	}
+	if len(provider.requests) != 3 {
+		t.Fatalf("provider requests = %d, want 2 chunks + final", len(provider.requests))
+	}
+}
+
+func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
+	engine := newForkTestEngine(t)
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("append root: %v", err)
+	}
+	rootID := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "abandoned"}); err != nil {
+		t.Fatalf("append abandoned: %v", err)
+	}
+	if _, err := engine.EventLog.SetLeaf(rootID); err != nil {
+		t.Fatalf("rewind root: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "kept"}); err != nil {
+		t.Fatalf("append kept: %v", err)
+	}
+	targetID := engine.EventLog.LeafID()
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(fmt.Sprintf("{\"type\":\"fork\",\"targetId\":\"%s\",\"title\":\"Fork title\"}\n", targetID)),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	var forkEvent map[string]any
+	for _, event := range egress.events {
+		if event["type"] == contracts.EgressTypeFork {
+			forkEvent = event
+			break
+		}
+	}
+	if forkEvent == nil {
+		t.Fatalf("missing fork event: %#v", egress.events)
+	}
+	newSessionID, _ := forkEvent["newSessionId"].(string)
+	activeLeafID, _ := forkEvent["activeLeafId"].(string)
+	if newSessionID == "" || activeLeafID == "" || forkEvent["sourceEntryId"] != targetID {
+		t.Fatalf("fork event = %#v", forkEvent)
+	}
+	newLog, err := storage.NewKernelEventLog(filepath.Join(filepath.Dir(engine.Workspace.SessionDir), newSessionID, "kernel", "events.jsonl"), newSessionID, "")
+	if err != nil {
+		t.Fatalf("load fork event log: %v", err)
+	}
+	if newLog.ActiveLeafID() != activeLeafID {
+		t.Fatalf("fork active leaf = %q, want %q", newLog.ActiveLeafID(), activeLeafID)
+	}
+	messages, err := newLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) != 2 || messages[0].Content != "root" || messages[1].Content != "kept" {
+		t.Fatalf("fork messages = %#v, want root + kept only", messages)
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(engine.Workspace.SessionDir), newSessionID, "profile")); err != nil {
+		t.Fatalf("fork profile symlink missing: %v", err)
+	}
+}
+
+func newForkTestEngine(t *testing.T) *KernelEngine {
+	t.Helper()
+	dir := t.TempDir()
+	profileDir := filepath.Join(dir, "effective-profile")
+	if err := os.MkdirAll(profileDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "model.json"), []byte(`{"model":"fake-model"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "system.md"), []byte("System.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sessionDir := filepath.Join(dir, "sessions", "source-session")
+	ws, err := NewWorkspace(profileDir, sessionDir)
+	if err != nil {
+		t.Fatalf("NewWorkspace: %v", err)
+	}
+	eventLog, err := storage.NewKernelEventLog(ws.KernelEventsFile, "source-session", dir)
+	if err != nil {
+		t.Fatalf("NewKernelEventLog: %v", err)
+	}
+	provider := &fakeStreamProvider{}
+	engine := &KernelEngine{
+		Workspace:   ws,
+		EventLog:    eventLog,
+		Provider:    provider,
+		StdinReader: NewStdinIngressReader(),
+	}
+	engine.Orchestrator = NewTurnOrchestrator(ws, eventLog, provider, &SessionToolRegistry{}, nil)
+	return engine
 }

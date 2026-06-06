@@ -13,6 +13,9 @@ type ProviderProtocol interface {
 	// Generate sends a caller-constructed payload to the provider without reading
 	// or mutating session context.
 	Generate(payload *ProviderRequest) (*ProviderResponse, error)
+
+	// ModelMetadata returns model-facing metadata from the provider gateway.
+	ModelMetadata(model string) (ModelMetadata, error)
 }
 
 // EgressSink abstracts all kernel output I/O so the engine is decoupled from

@@ -208,7 +208,7 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 	egress.OnEvent(entries[len(entries)-1])
 	emitFrom := contextStart + 1
 
-	compactor := NewCompactionManager(e.EventLog, e.Provider, e.Provider.ModelConfig(), e.traceKernelEvent)
+	compactor := NewCompactionManager(e.EventLog, e.Provider, e.Provider.ModelConfig(), e.Workspace.ProfileDir, e.traceKernelEvent)
 	if compacted, err := compactor.CompactIfNeeded(); err != nil {
 		e.traceKernelEvent("compaction skipped: " + err.Error())
 	} else if compacted {
@@ -403,6 +403,60 @@ loop:
 			}
 			e.emitHistoryBatch(egress, sessionID, evt.Offset, limit)
 
+		case contracts.IngressTypeTree:
+			e.emitTree(egress, sessionID)
+
+		case contracts.IngressTypeRewind:
+			if err := e.handleRewind(evt, egress, sessionID); err != nil {
+				egress.OnEvent(map[string]any{
+					"type":       "error",
+					"uuid":       runtime.NewUUID(),
+					"session_id": sessionID,
+					"subtype":    "rewind_error",
+					"message":    err.Error(),
+					"is_error":   true,
+				})
+			}
+			egress.OnEvent(map[string]any{
+				"type":       contracts.EgressTypeReady,
+				"uuid":       runtime.NewUUID(),
+				"session_id": sessionID,
+			})
+
+		case contracts.IngressTypeEdit:
+			if err := e.handleEdit(evt, egress, sessionID); err != nil {
+				egress.OnEvent(map[string]any{
+					"type":       "error",
+					"uuid":       runtime.NewUUID(),
+					"session_id": sessionID,
+					"subtype":    "edit_error",
+					"message":    err.Error(),
+					"is_error":   true,
+				})
+			}
+			egress.OnEvent(map[string]any{
+				"type":       contracts.EgressTypeReady,
+				"uuid":       runtime.NewUUID(),
+				"session_id": sessionID,
+			})
+
+		case contracts.IngressTypeFork:
+			if err := e.handleFork(evt, egress, sessionID); err != nil {
+				egress.OnEvent(map[string]any{
+					"type":       "error",
+					"uuid":       runtime.NewUUID(),
+					"session_id": sessionID,
+					"subtype":    "fork_error",
+					"message":    err.Error(),
+					"is_error":   true,
+				})
+			}
+			egress.OnEvent(map[string]any{
+				"type":       contracts.EgressTypeReady,
+				"uuid":       runtime.NewUUID(),
+				"session_id": sessionID,
+			})
+
 		default:
 			egress.OnEvent(map[string]any{
 				"type":       "error",
@@ -416,6 +470,108 @@ loop:
 	}
 
 	egress.Flush()
+}
+
+func (e *KernelEngine) handleRewind(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) error {
+	targetID := strings.TrimSpace(evt.TargetID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(evt.EntryID)
+	}
+	oldLeafID := e.EventLog.ActiveLeafID()
+	if evt.Summarize && oldLeafID != "" && oldLeafID != targetID {
+		compactor := NewCompactionManager(e.EventLog, e.Provider, e.Provider.ModelConfig(), e.Workspace.ProfileDir, e.traceKernelEvent)
+		if summary, details, err := compactor.SummarizeBranch(oldLeafID, targetID); err != nil {
+			e.traceKernelEvent("branch summary skipped: " + err.Error())
+		} else if strings.TrimSpace(summary) != "" {
+			if _, err := e.EventLog.SetLeaf(targetID); err != nil {
+				return err
+			}
+			leafEntry := e.EventLog.Entries()[len(e.EventLog.Entries())-1]
+			egress.OnEvent(leafEntry)
+			if err := e.EventLog.AppendBranchSummary(summary, oldLeafID, details); err != nil {
+				return err
+			}
+			egress.OnEvent(e.EventLog.Entries()[len(e.EventLog.Entries())-1])
+			e.emitTree(egress, sessionID)
+			return nil
+		}
+	}
+	entry, err := e.EventLog.SetLeaf(targetID)
+	if err != nil {
+		return err
+	}
+	egress.OnEvent(entry)
+	e.emitTree(egress, sessionID)
+	return nil
+}
+
+func (e *KernelEngine) handleEdit(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) error {
+	targetID := strings.TrimSpace(evt.TargetID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(evt.EntryID)
+	}
+	entry := e.EventLog.EntryByID(targetID)
+	if entry == nil {
+		return fmt.Errorf("entry %s not found", targetID)
+	}
+	msg, _ := entry["message"].(map[string]any)
+	if msg == nil {
+		return fmt.Errorf("entry %s is not a message", targetID)
+	}
+	if role, _ := msg["role"].(string); role != "user" {
+		return fmt.Errorf("entry %s is not a user message", targetID)
+	}
+	parentID, _ := entry["parentId"].(string)
+	leafEntry, err := e.EventLog.SetLeaf(parentID)
+	if err != nil {
+		return err
+	}
+	egress.OnEvent(leafEntry)
+	egress.OnEvent(map[string]any{
+		"type":       contracts.EgressTypeEdit,
+		"uuid":       runtime.NewUUID(),
+		"session_id": sessionID,
+		"entryId":    targetID,
+		"parentId":   parentID,
+		"content":    msg["content"],
+	})
+	e.emitTree(egress, sessionID)
+	return nil
+}
+
+func (e *KernelEngine) handleFork(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) error {
+	targetID := strings.TrimSpace(evt.TargetID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(evt.EntryID)
+	}
+	result, err := e.forkSession(targetID)
+	if err != nil {
+		return err
+	}
+	event := map[string]any{
+		"type":          contracts.EgressTypeFork,
+		"uuid":          runtime.NewUUID(),
+		"session_id":    sessionID,
+		"newSessionId":  result.NewSessionID,
+		"sourceEntryId": result.SourceEntryID,
+		"activeLeafId":  result.ActiveLeafID,
+		"idMap":         result.IDMap,
+	}
+	if strings.TrimSpace(evt.Title) != "" {
+		event["title"] = strings.TrimSpace(evt.Title)
+	}
+	egress.OnEvent(event)
+	return nil
+}
+
+func (e *KernelEngine) emitTree(egress contracts.EgressSink, sessionID string) {
+	egress.OnEvent(map[string]any{
+		"type":         contracts.EgressTypeTree,
+		"uuid":         runtime.NewUUID(),
+		"session_id":   sessionID,
+		"activeLeafId": e.EventLog.ActiveLeafID(),
+		"nodes":        e.EventLog.TreeNodes(),
+	})
 }
 
 func (e *KernelEngine) historyRangeCounts(offset, limit int) (total int, shown int) {

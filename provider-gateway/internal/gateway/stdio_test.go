@@ -40,6 +40,36 @@ func TestServeStdioFakeGenerate(t *testing.T) {
 	}
 }
 
+func TestServeStdioModelMetadata(t *testing.T) {
+	cfg := &config.Config{
+		Models: map[string]config.Model{
+			"test-model": {
+				Routes:        []config.Route{{Channel: "fake", ProviderModel: "fake-model"}},
+				ContextWindow: 12345,
+			},
+		},
+		Channels: map[string]config.Channel{
+			"fake": {Driver: "fake"},
+		},
+	}
+	input := strings.NewReader(`{"type":"model_metadata","model":"test-model"}` + "\n")
+	var output bytes.Buffer
+
+	if err := ServeStdio(context.Background(), input, &output, cfg); err != nil {
+		t.Fatalf("ServeStdio: %v", err)
+	}
+	got := output.String()
+	for _, want := range []string{
+		`"type":"model_metadata"`,
+		`"model":"test-model"`,
+		`"contextWindow":12345`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("output %q missing %q", got, want)
+		}
+	}
+}
+
 func TestMergeOptions(t *testing.T) {
 	enabled := true
 	temperature := 0.2

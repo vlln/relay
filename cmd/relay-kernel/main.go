@@ -64,8 +64,8 @@ func run() int {
 
 	if resumeSessionID != "" {
 		// Try to resume existing session
-		sessionPath = sessionsRoot + "/" + resumeSessionID
-		if _, err := os.Stat(sessionPath + "/kernel/session-layout.json"); os.IsNotExist(err) {
+		candidateSessionPath := sessionsRoot + "/" + resumeSessionID
+		if _, err := os.Stat(candidateSessionPath + "/kernel/session-layout.json"); os.IsNotExist(err) {
 			// Session doesn't exist — need --agent to create
 			if *agentName == "" {
 				reportError(outputFormat, fmt.Errorf("session %s does not exist; use --agent to create", resumeSessionID))
@@ -75,6 +75,10 @@ func run() int {
 		} else if err == nil {
 			// Session exists, resume it
 			// profile is a symlink in the session
+			sessionPath = candidateSessionPath
+		} else {
+			reportError(outputFormat, fmt.Errorf("cannot inspect session %s: %w", resumeSessionID, err))
+			return 1
 		}
 	}
 

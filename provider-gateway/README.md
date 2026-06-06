@@ -54,7 +54,8 @@ Shape:
           "enabled": true,
           "effort": "high"
         }
-      }
+      },
+      "contextWindow": 128000
     }
   },
   "channels": {
@@ -72,9 +73,25 @@ Shape:
 }
 ```
 
-`models` is the public model namespace seen by agents. `channels` is the
-gateway-private provider namespace: endpoint, driver, credentials, retry, and
-provider-native model names live there.
+`models` is the public model namespace seen by agents. `contextWindow` is model
+metadata exposed to the kernel for context budgeting and compaction decisions.
+`channels` is the gateway-private provider namespace: endpoint, driver,
+credentials, retry, and provider-native model names live there.
+
+The stdio protocol supports:
+
+- `{"type":"generate","request":{...}}`
+- `{"type":"model_metadata","model":"reasoning-large"}`
+
+The metadata response is:
+
+```json
+{
+  "type": "model_metadata",
+  "model": "reasoning-large",
+  "contextWindow": 128000
+}
+```
 
 ## Drivers
 

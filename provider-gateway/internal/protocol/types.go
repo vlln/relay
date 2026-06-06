@@ -3,6 +3,7 @@ package protocol
 type Envelope struct {
 	Type    string   `json:"type"`
 	Request *Request `json:"request,omitempty"`
+	Model   string   `json:"model,omitempty"`
 }
 
 type Request struct {
@@ -51,4 +52,10 @@ type Event map[string]any
 
 func ErrorEvent(code, message string) Event {
 	return Event{"type": "error", "code": code, "error": message}
+}
+
+type ModelMetadata struct {
+	Type          string `json:"type"`
+	Model         string `json:"model"`
+	ContextWindow int    `json:"contextWindow,omitempty"`
 }
