@@ -230,12 +230,42 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 	defer e.Provider.SetStreamEventCallback(nil)
 
 	shouldContinue, err := e.Orchestrator.ExecuteTurn()
+	if err != nil && !hasAssistantMessageAfter(e.EventLog.Entries(), contextStart) {
+		if appendErr := e.EventLog.AppendMessage(map[string]any{
+			"role":         "assistant",
+			"content":      []any{map[string]any{"type": "text", "text": err.Error()}},
+			"stopReason":   "error",
+			"errorMessage": err.Error(),
+			"diagnostics":  map[string]any{"source": "kernel"},
+		}); appendErr != nil {
+			err = fmt.Errorf("%v; additionally failed to append assistant error message: %w", err, appendErr)
+		}
+	}
 	entries = e.EventLog.Entries()
 	for i := emitFrom; i < len(entries); i++ {
 		egress.OnEvent(entries[i])
 	}
 
 	return shouldContinue, e.renderAssistantDelta(contextStart), contextStart, err
+}
+
+func hasAssistantMessageAfter(entries []map[string]any, start int) bool {
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < len(entries); i++ {
+		if entries[i]["type"] != contracts.KernelEventTypeMessage {
+			continue
+		}
+		msg, _ := entries[i]["message"].(map[string]any)
+		if msg == nil {
+			continue
+		}
+		if role, _ := msg["role"].(string); role == "assistant" {
+			return true
+		}
+	}
+	return false
 }
 
 // RunStdinWorkerLoop runs the long-lived multi-turn stdin worker loop.
@@ -451,6 +481,23 @@ loop:
 					"is_error":   true,
 				})
 			}
+			egress.OnEvent(map[string]any{
+				"type":       contracts.EgressTypeReady,
+				"uuid":       runtime.NewUUID(),
+				"session_id": sessionID,
+			})
+
+		case contracts.IngressTypeAbort:
+			aborted := false
+			if e.Orchestrator != nil {
+				aborted = e.Orchestrator.Abort()
+			}
+			egress.OnEvent(map[string]any{
+				"type":       "abort",
+				"uuid":       runtime.NewUUID(),
+				"session_id": sessionID,
+				"aborted":    aborted,
+			})
 			egress.OnEvent(map[string]any{
 				"type":       contracts.EgressTypeReady,
 				"uuid":       runtime.NewUUID(),

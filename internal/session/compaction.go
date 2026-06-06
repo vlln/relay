@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -99,7 +100,7 @@ func (m *CompactionManager) CompactIfNeeded() (bool, error) {
 		MaxTokens: cfg.MaxTokens,
 		Options:   compactionOptions(cfg),
 	}
-	response, err := m.provider.Generate(req)
+	response, err := m.provider.Generate(context.Background(), req)
 	if err != nil {
 		return false, err
 	}
@@ -226,7 +227,7 @@ func (m *CompactionManager) generateSummary(prompt, summaryModel string, cfg con
 		MaxTokens: cfg.MaxTokens,
 		Options:   compactionOptions(cfg),
 	}
-	response, err := m.provider.Generate(req)
+	response, err := m.provider.Generate(context.Background(), req)
 	if err != nil {
 		return "", "", err
 	}

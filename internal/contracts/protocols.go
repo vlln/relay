@@ -1,5 +1,7 @@
 package contracts
 
+import "context"
+
 // ProviderProtocol is the dependency-inversion boundary for LLM provider backends.
 // Concrete implementations include GatewayProvider (calls the global provider gateway).
 type ProviderProtocol interface {
@@ -8,11 +10,11 @@ type ProviderProtocol interface {
 
 	// NextResponse sends a payload (or nil for a new turn) to the provider and
 	// returns the structured response with content blocks and metadata.
-	NextResponse(payload *ProviderRequest) (*ProviderResponse, error)
+	NextResponse(ctx context.Context, payload *ProviderRequest) (*ProviderResponse, error)
 
 	// Generate sends a caller-constructed payload to the provider without reading
 	// or mutating session context.
-	Generate(payload *ProviderRequest) (*ProviderResponse, error)
+	Generate(ctx context.Context, payload *ProviderRequest) (*ProviderResponse, error)
 
 	// ModelMetadata returns model-facing metadata from the provider gateway.
 	ModelMetadata(model string) (ModelMetadata, error)

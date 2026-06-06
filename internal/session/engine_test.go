@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,19 +29,26 @@ type fakeStreamProvider struct {
 	config           contracts.ModelConfig
 	metadata         map[string]contracts.ModelMetadata
 	requests         []*contracts.ProviderRequest
+	failBuildRequest bool
 	failGenerateCall int
 }
 
 func (p *fakeStreamProvider) BuildRequest() (*contracts.ProviderRequest, error) {
+	if p.failBuildRequest {
+		return nil, fmt.Errorf("build failed")
+	}
 	return &contracts.ProviderRequest{}, nil
 }
 
-func (p *fakeStreamProvider) NextResponse(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
-	return p.Generate(payload)
+func (p *fakeStreamProvider) NextResponse(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+	return p.Generate(ctx, payload)
 }
 
-func (p *fakeStreamProvider) Generate(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
 	p.requests = append(p.requests, payload)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if p.failGenerateCall > 0 && len(p.requests) == p.failGenerateCall {
 		return nil, fmt.Errorf("generate failed")
 	}
@@ -219,6 +227,94 @@ func TestCompactionCanRunAgainAfterNewMessages(t *testing.T) {
 	secondSummaryPrompt, _ := provider.requests[3].Messages[0].Content.(string)
 	if !strings.Contains(secondSummaryPrompt, "summary-one") {
 		t.Fatalf("second summary prompt missing previous summary: %q", secondSummaryPrompt)
+	}
+}
+
+func TestProviderFailurePersistsAssistantErrorMessage(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.failGenerateCall = 1
+	egress := &captureEgress{}
+
+	_, _, _, err := engine.runOneIngress("fail please", egress)
+	if err == nil {
+		t.Fatalf("runOneIngress error = nil")
+	}
+	entries := engine.EventLog.Entries()
+	if len(entries) != 2 {
+		t.Fatalf("entries = %#v, want user + assistant error", entries)
+	}
+	msg, _ := entries[1]["message"].(map[string]any)
+	if msg["role"] != "assistant" || msg["stopReason"] != "error" || msg["errorMessage"] != "generate failed" {
+		t.Fatalf("assistant error message = %#v", msg)
+	}
+	diagnostics, _ := msg["diagnostics"].(map[string]any)
+	if diagnostics["source"] != "provider" {
+		t.Fatalf("diagnostics = %#v", diagnostics)
+	}
+	var emitted bool
+	for _, event := range egress.events {
+		if event["id"] == entries[1]["id"] {
+			emitted = true
+		}
+	}
+	if !emitted {
+		t.Fatalf("assistant error entry not emitted: %#v", egress.events)
+	}
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) != 2 || messages[1].Role != "assistant" {
+		t.Fatalf("messages = %#v", messages)
+	}
+}
+
+func TestBuildRequestFailurePersistsAssistantErrorMessage(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.failBuildRequest = true
+	egress := &captureEgress{}
+
+	_, _, _, err := engine.runOneIngress("fail before provider", egress)
+	if err == nil {
+		t.Fatalf("runOneIngress error = nil")
+	}
+	entries := engine.EventLog.Entries()
+	if len(entries) != 2 {
+		t.Fatalf("entries = %#v, want user + assistant error", entries)
+	}
+	msg, _ := entries[1]["message"].(map[string]any)
+	if msg["role"] != "assistant" || msg["stopReason"] != "error" || !strings.Contains(fmt.Sprint(msg["errorMessage"]), "build failed") {
+		t.Fatalf("assistant error message = %#v", msg)
+	}
+	diagnostics, _ := msg["diagnostics"].(map[string]any)
+	if diagnostics["source"] != "kernel" {
+		t.Fatalf("diagnostics = %#v", diagnostics)
+	}
+}
+
+func TestAbortIngressEmitsAbortEvent(t *testing.T) {
+	engine := newTestEngine(t)
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte("{\"type\":\"abort\"}\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	var sawAbort bool
+	for _, event := range egress.events {
+		if event["type"] == "abort" {
+			sawAbort = true
+			if event["aborted"] != false {
+				t.Fatalf("abort event = %#v", event)
+			}
+		}
+	}
+	if !sawAbort {
+		t.Fatalf("missing abort event: %#v", egress.events)
 	}
 }
 

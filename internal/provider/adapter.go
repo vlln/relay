@@ -109,7 +109,7 @@ func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
 	}, nil
 }
 
-func (p *GatewayProvider) NextResponse(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+func (p *GatewayProvider) NextResponse(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
 	if payload == nil {
 		var err error
 		payload, err = p.BuildRequest()
@@ -117,14 +117,14 @@ func (p *GatewayProvider) NextResponse(payload *contracts.ProviderRequest) (*con
 			return nil, err
 		}
 	}
-	return p.Generate(payload)
+	return p.Generate(ctx, payload)
 }
 
-func (p *GatewayProvider) Generate(payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+func (p *GatewayProvider) Generate(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
 	if payload == nil {
 		return nil, fmt.Errorf("provider payload is nil")
 	}
-	events, err := p.invokeWithRetry(payload)
+	events, err := p.invokeWithRetry(ctx, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -179,11 +179,14 @@ func (p *GatewayProvider) traceLog() string {
 	return filepath.Join(p.errorLogDir, "provider.err.log")
 }
 
-func (p *GatewayProvider) invokeWithRetry(payload *contracts.ProviderRequest) ([]map[string]any, error) {
+func (p *GatewayProvider) invokeWithRetry(parent context.Context, payload *contracts.ProviderRequest) ([]map[string]any, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	traceLog := p.traceLog()
 	var lastErr error
 	for attempt := 1; attempt <= p.retryPolicy.MaxAttempts; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(),
+		ctx, cancel := context.WithTimeout(parent,
 			time.Duration(p.retryPolicy.TimeoutSec*float64(time.Second)))
 
 		request := map[string]any{

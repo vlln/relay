@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -212,7 +213,13 @@ func (r *ResidentToolRuntime) Stop() error {
 }
 
 // Call invokes a tool by name with the given arguments and returns the result.
-func (r *ResidentToolRuntime) Call(name string, arguments map[string]any) SessionToolResult {
+func (r *ResidentToolRuntime) Call(ctx context.Context, name string, arguments map[string]any) SessionToolResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return SessionToolResult{Raw: err.Error(), IsError: true}
+	}
 	if r.channel == nil {
 		return SessionToolResult{Raw: fmt.Sprintf("tool runtime %s is not running", r.Definition.Name), IsError: true}
 	}
@@ -250,12 +257,18 @@ func (r *ResidentToolRuntime) Call(name string, arguments map[string]any) Sessio
 		if foregroundPID > 0 {
 			runtime.ForegroundTracker.Set(foregroundPID)
 		}
-		response, err := receiveWithTimeout(r.channel, defaultToolCallTimeout)
+		response, err := receiveWithContext(ctx, r.channel, defaultToolCallTimeout)
 		if foregroundPID > 0 {
 			runtime.ForegroundTracker.Clear()
 		}
 
 		if err != nil {
+			if ctx.Err() != nil {
+				return SessionToolResult{
+					Raw:     ctx.Err().Error(),
+					IsError: true,
+				}
+			}
 			return SessionToolResult{
 				Raw:     fmt.Sprintf("tool runtime %s: receive failed: %v", r.Definition.Name, err),
 				IsError: true,
@@ -392,16 +405,16 @@ func (reg *SessionToolRegistry) Close() {
 }
 
 // Execute dispatches a tool call to the appropriate runtime.
-func (reg *SessionToolRegistry) Execute(name string, arguments map[string]any) SessionToolResult {
+func (reg *SessionToolRegistry) Execute(ctx context.Context, name string, arguments map[string]any) SessionToolResult {
 	runtime, ok := reg.toolToRuntime[name]
 	if !ok {
 		return SessionToolResult{Raw: fmt.Sprintf("unsupported tool: %s", name), IsError: true}
 	}
-	return runtime.Call(name, arguments)
+	return runtime.Call(ctx, name, arguments)
 }
 
-// receiveWithTimeout performs a channel receive with a deadline.
-func receiveWithTimeout(channel *ipc.JsonlChannel, timeout time.Duration) (map[string]any, error) {
+// receiveWithContext performs a channel receive with a deadline and cancellation.
+func receiveWithContext(ctx context.Context, channel *ipc.JsonlChannel, timeout time.Duration) (map[string]any, error) {
 	type result struct {
 		msg map[string]any
 		err error
@@ -414,6 +427,8 @@ func receiveWithTimeout(channel *ipc.JsonlChannel, timeout time.Duration) (map[s
 	select {
 	case res := <-ch:
 		return res.msg, res.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-time.After(timeout):
 		return nil, fmt.Errorf("tool runtime receive timed out after %v", timeout)
 	}

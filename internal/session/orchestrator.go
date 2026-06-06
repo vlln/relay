@@ -1,10 +1,12 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"relay-go/internal/contracts"
 	"relay-go/internal/storage"
@@ -19,6 +21,9 @@ type TurnOrchestrator struct {
 	tools             *SessionToolRegistry
 	refreshEnvBuilder func() map[string]string
 	hookScripts       map[string][]HookEntry
+	mu                sync.Mutex
+	cancelCurrent     context.CancelFunc
+	turnSeq           uint64
 }
 
 // NewTurnOrchestrator creates a turn orchestrator with discovered hook scripts.
@@ -206,7 +211,50 @@ func (t *TurnOrchestrator) invokeShouldStop(assistantText string, toolResults []
 
 // --- Tool execution ---
 
-func (t *TurnOrchestrator) executeToolCall(toolCall map[string]any) error {
+func (t *TurnOrchestrator) Abort() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.cancelCurrent == nil {
+		return false
+	}
+	t.cancelCurrent()
+	return true
+}
+
+func (t *TurnOrchestrator) beginTurnContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.mu.Lock()
+	t.turnSeq++
+	turnID := t.turnSeq
+	t.cancelCurrent = cancel
+	t.mu.Unlock()
+	return ctx, func() {
+		cancel()
+		t.mu.Lock()
+		if t.turnSeq == turnID {
+			t.cancelCurrent = nil
+		}
+		t.mu.Unlock()
+	}
+}
+
+func (t *TurnOrchestrator) appendAssistantFailure(stopReason, message string, diagnostics map[string]any) error {
+	if strings.TrimSpace(message) == "" {
+		message = stopReason
+	}
+	msg := map[string]any{
+		"role":         "assistant",
+		"content":      []any{map[string]any{"type": "text", "text": message}},
+		"stopReason":   stopReason,
+		"errorMessage": message,
+	}
+	if len(diagnostics) > 0 {
+		msg["diagnostics"] = diagnostics
+	}
+	return t.eventLog.AppendMessage(msg)
+}
+
+func (t *TurnOrchestrator) executeToolCall(ctx context.Context, toolCall map[string]any) error {
 	preResult := t.invokePreTool(toolCall)
 	if preResult != nil {
 		reason, _ := preResult["reason"].(string)
@@ -219,7 +267,7 @@ func (t *TurnOrchestrator) executeToolCall(toolCall map[string]any) error {
 
 	name, _ := toolCall["name"].(string)
 	name = strings.TrimSpace(name)
-	result := t.tools.Execute(name, t.normalizeToolArgs(toolCall))
+	result := t.tools.Execute(ctx, name, t.normalizeToolArgs(toolCall))
 
 	finalContent, finalIsError := t.invokePostTool(toolCall, result.Raw, result.IsError)
 
@@ -232,7 +280,16 @@ func (t *TurnOrchestrator) executeToolCall(toolCall map[string]any) error {
 // ExecuteTurn runs one full turn: provider call, tool dispatch loop, refresh/exit check.
 // Returns true if the session should continue, false to stop.
 func (t *TurnOrchestrator) ExecuteTurn() (bool, error) {
+	ctx, endTurn := t.beginTurnContext()
+	defer endTurn()
+
 	for {
+		if err := ctx.Err(); err != nil {
+			if appendErr := t.appendAssistantFailure("aborted", err.Error(), map[string]any{"source": "kernel"}); appendErr != nil {
+				return false, fmt.Errorf("append aborted assistant message: %w", appendErr)
+			}
+			return false, err
+		}
 		req, err := t.provider.BuildRequest()
 		if err != nil {
 			return false, fmt.Errorf("build request: %w", err)
@@ -245,8 +302,15 @@ func (t *TurnOrchestrator) ExecuteTurn() (bool, error) {
 		}
 
 		finalReq := mapToRequest(reqMap)
-		response, err := t.provider.NextResponse(finalReq)
+		response, err := t.provider.NextResponse(ctx, finalReq)
 		if err != nil {
+			stopReason := "error"
+			if ctx.Err() != nil {
+				stopReason = "aborted"
+			}
+			if appendErr := t.appendAssistantFailure(stopReason, err.Error(), map[string]any{"source": "provider"}); appendErr != nil {
+				return false, fmt.Errorf("append provider failure assistant message: %w", appendErr)
+			}
 			return false, contracts.NewProviderUnavailableError("%v", err)
 		}
 
@@ -304,7 +368,7 @@ func (t *TurnOrchestrator) ExecuteTurn() (bool, error) {
 
 		var toolResultsForStop []map[string]any
 		for _, tc := range toolCalls {
-			if err := t.executeToolCall(tc); err != nil {
+			if err := t.executeToolCall(ctx, tc); err != nil {
 				return false, fmt.Errorf("append tool result: %w", err)
 			}
 			toolResultsForStop = append(toolResultsForStop, map[string]any{

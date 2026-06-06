@@ -133,7 +133,9 @@ content types (text, tool_use, tool_result) share the same entry type.
 | `content` | string \| ContentBlock[] | Anthropic Messages API format |
 | `model` | string? | Provider model name (assistant only) |
 | `usage` | object? | Token usage `{input_tokens, output_tokens}` (assistant only) |
-| `stopReason` | string? | `"end_turn"` or `"tool_use"` (assistant only) |
+| `stopReason` | string? | `"end_turn"`, `"tool_use"`, `"error"`, or `"aborted"` (assistant only) |
+| `errorMessage` | string? | Provider/kernel failure text for `stopReason: "error" \| "aborted"` |
+| `diagnostics` | object? | Redacted provider/kernel diagnostics for failed or aborted assistant messages |
 
 **`content` block types:**
 
@@ -334,7 +336,10 @@ Emitted at the end of each turn. Signals the frontend that a response is complet
 
 ### `error` (transient)
 
-Emitted when a turn encounters an error.
+Emitted when a turn encounters an error. Provider and abort failures are also
+persisted as assistant `message` entries with `stopReason: "error"` or
+`"aborted"` so replay, tree, and future context derive from stable session
+state rather than transient egress alone.
 
 ```json
 {
@@ -344,6 +349,24 @@ Emitted when a turn encounters an error.
   "subtype": "provider_error",
   "message": "provider timeout",
   "is_error": true
+}
+```
+
+Persisted assistant failure example:
+
+```json
+{
+  "type": "message",
+  "id": "b34f6a81",
+  "parentId": "e12a5f70",
+  "timestamp": "2026-05-31T10:00:02Z",
+  "message": {
+    "role": "assistant",
+    "content": [{"type": "text", "text": "provider unavailable"}],
+    "stopReason": "error",
+    "errorMessage": "provider unavailable",
+    "diagnostics": {"source": "provider"}
+  }
 }
 ```
 
@@ -536,6 +559,29 @@ Response:
   "title": "Optional title"
 }
 ```
+
+#### `abort`
+
+Request cancellation of the currently running provider/tool turn.
+
+```json
+{"type": "abort"}
+```
+
+Response:
+
+```json
+{
+  "type": "abort",
+  "uuid": "<uuid>",
+  "session_id": "abc12345",
+  "aborted": true
+}
+```
+
+If a turn is cancelled after the user message was accepted, the kernel persists
+an assistant message with `stopReason: "aborted"` and `errorMessage` before the
+turn ends. If no turn is active, `aborted` is `false`.
 
 ### JSON Mode Lifecycle
 

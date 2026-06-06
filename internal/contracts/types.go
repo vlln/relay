@@ -31,6 +31,7 @@ const (
 	IngressTypeTree      = "tree"
 	IngressTypeEdit      = "edit"
 	IngressTypeFork      = "fork"
+	IngressTypeAbort     = "abort"
 )
 
 // Control egress event type constants (kernel → stdout, JSON mode).
