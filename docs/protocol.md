@@ -759,7 +759,7 @@ stdout:  session                    ← header
 stdout:  ready                      ← kernel ready for commands
 stdin:   {"type":"replay","limit":50}
 stdout:  history_batch              ← batch metadata
-stdout:  message * N                ← history entries
+stdout:  event * N                  ← active-path history entries
 stdout:  history_batch_end
 stdout:  ready                      ← kernel ready again
 stdin:   {"type":"ingress","content":"hi"}
@@ -786,11 +786,11 @@ message                    ← tool_result (may repeat with assistant)
 result                     ← turn complete
 ```
 
-### Session Resume (Replay, text mode)
+### Session Resume (text mode)
 
 ```
 session                    ← header
-message * N                ← all entries from events.jsonl
+event * N                  ← active-path entries
   (then live turn events as above)
 ```
 
@@ -799,8 +799,12 @@ message * N                ← all entries from events.jsonl
 ```
 session                    ← header
 ready                      ← kernel ready
-  (UI sends replay, then ingress)
+  (UI sends replay for active-path entries, then ingress)
 ```
+
+Replay is intentionally active-path scoped in both modes. It is the conversation
+history for display and continuation, not a full dump of the append-only
+`events.jsonl`. Use `tree` to inspect all branches in the current session.
 
 ---
 
