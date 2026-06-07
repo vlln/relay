@@ -67,11 +67,23 @@ type ContentBlock struct {
 type ProviderResponse struct {
 	Content     []ContentBlock `json:"content"`
 	Model       string         `json:"model,omitempty"`
-	Usage       map[string]any `json:"usage,omitempty"`
+	Usage       *Usage         `json:"usage,omitempty"`
 	StopReason  string         `json:"stop_reason,omitempty"`
 	ResponseID  string         `json:"responseId,omitempty"`
 	CacheUsage  map[string]any `json:"cacheUsage,omitempty"`
 	Diagnostics map[string]any `json:"diagnostics,omitempty"`
+}
+
+// Usage is the provider-normalized token accounting stored on assistant messages.
+// totalTokens represents the provider prompt context size when available; otherwise
+// it is computed as input + output + cacheRead + cacheWrite.
+type Usage struct {
+	Input       int            `json:"input,omitempty"`
+	Output      int            `json:"output,omitempty"`
+	CacheRead   int            `json:"cacheRead,omitempty"`
+	CacheWrite  int            `json:"cacheWrite,omitempty"`
+	TotalTokens int            `json:"totalTokens,omitempty"`
+	Cost        map[string]any `json:"cost,omitempty"`
 }
 
 // ToolDefinition describes a tool exposed to the LLM provider.

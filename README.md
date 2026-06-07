@@ -247,7 +247,9 @@ Skill 目录可以包含图片、参考资料或可执行程序。materializatio
 `events.jsonl` is append-only and tree-shaped. Conversation entries use
 `parentId` as the branch edge. Rewind/navigation appends a `leaf` entry that
 moves the active leaf without deleting history; future provider context is built
-only from the active branch path.
+only from the active branch path. In-session branches are created by rewinding
+to an earlier user message and submitting new input. `fork` creates a separate
+session and is not part of the source session tree.
 
 ## 开发
 

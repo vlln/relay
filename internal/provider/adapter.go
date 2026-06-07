@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -250,7 +251,7 @@ func (p *GatewayProvider) collectResponse(events []map[string]any) (*contracts.P
 	blocksByIndex := make(map[int]*blockAccum)
 	var blockOrder []int
 	var model string
-	var usage map[string]any
+	var rawUsage map[string]any
 	var stopReason string
 	var responseID string
 	var cacheUsage map[string]any
@@ -320,7 +321,7 @@ func (p *GatewayProvider) collectResponse(events []map[string]any) (*contracts.P
 			}
 			if u, ok := event["usage"]; ok {
 				if um, ok := u.(map[string]any); ok {
-					usage = um
+					rawUsage = um
 				}
 			}
 			if id, _ := event["response_id"].(string); id != "" {
@@ -393,12 +394,86 @@ func (p *GatewayProvider) collectResponse(events []map[string]any) (*contracts.P
 	return &contracts.ProviderResponse{
 		Content:     content,
 		Model:       model,
-		Usage:       usage,
+		Usage:       normalizeUsage(rawUsage, cacheUsage),
 		StopReason:  stopReason,
 		ResponseID:  responseID,
 		CacheUsage:  cacheUsage,
 		Diagnostics: diagnostics,
 	}, nil
+}
+
+func normalizeUsage(rawUsage map[string]any, cacheUsage map[string]any) *contracts.Usage {
+	if rawUsage == nil && cacheUsage == nil {
+		return nil
+	}
+	usage := &contracts.Usage{}
+	if rawUsage != nil {
+		usage.Input = firstInt(rawUsage,
+			"input", "input_tokens", "prompt_tokens", "promptTokens", "prompt_token_count", "promptTokenCount",
+		)
+		usage.Output = firstInt(rawUsage,
+			"output", "output_tokens", "completion_tokens", "completionTokens", "completion_token_count", "completionTokenCount",
+		)
+		usage.CacheRead = firstInt(rawUsage,
+			"cacheRead", "cache_read", "cache_read_input_tokens", "cached_tokens", "cachedTokens",
+		)
+		usage.CacheWrite = firstInt(rawUsage,
+			"cacheWrite", "cache_write", "cache_creation_input_tokens", "cache_write_input_tokens", "cacheCreationInputTokens",
+		)
+		usage.TotalTokens = firstInt(rawUsage,
+			"totalTokens", "total_tokens", "totalTokenCount", "total_token_count",
+		)
+		if cost, ok := rawUsage["cost"].(map[string]any); ok {
+			usage.Cost = cost
+		}
+	}
+	if cacheUsage != nil {
+		if usage.CacheRead == 0 {
+			usage.CacheRead = firstInt(cacheUsage, "cacheRead", "cache_read", "cache_read_input_tokens", "cached_tokens", "cachedTokens")
+		}
+		if usage.CacheWrite == 0 {
+			usage.CacheWrite = firstInt(cacheUsage, "cacheWrite", "cache_write", "cache_creation_input_tokens", "cache_write_input_tokens", "cacheCreationInputTokens")
+		}
+	}
+	if usage.TotalTokens == 0 {
+		usage.TotalTokens = usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite
+	}
+	if usage.Input == 0 && usage.Output == 0 && usage.CacheRead == 0 && usage.CacheWrite == 0 && usage.TotalTokens == 0 && usage.Cost == nil {
+		return nil
+	}
+	return usage
+}
+
+func firstInt(values map[string]any, keys ...string) int {
+	for _, key := range keys {
+		if value, ok := values[key]; ok {
+			if n, ok := numberToInt(value); ok {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func numberToInt(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			return int(math.Round(v)), true
+		}
+	case json.Number:
+		if i, err := v.Int64(); err == nil {
+			return int(i), true
+		}
+		if f, err := v.Float64(); err == nil {
+			return int(math.Round(f)), true
+		}
+	}
+	return 0, false
 }
 
 func eventIndex(event map[string]any) int {

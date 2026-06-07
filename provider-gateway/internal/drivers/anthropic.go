@@ -21,7 +21,7 @@ func (Anthropic) Generate(ctx context.Context, resolved config.Resolved, req pro
 	if baseURL == "" {
 		baseURL = "https://api.anthropic.com"
 	}
-	apiKey, err := channelAPIKey(resolved.Channel)
+	apiKey, err := channelAPIKey(resolved)
 	if err != nil {
 		return nil, err
 	}

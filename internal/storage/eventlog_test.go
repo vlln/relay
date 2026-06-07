@@ -132,6 +132,47 @@ func TestTreeNodesUsesStableSchema(t *testing.T) {
 	if nodes[1]["role"] != "assistant" || nodes[1]["preview"] != "answer" || metadata["model"] != "model-a" {
 		t.Fatalf("assistant node = %#v", nodes[1])
 	}
+	if nodes[0]["rewindable"] != true || nodes[1]["rewindable"] != false {
+		t.Fatalf("rewindable flags = %#v %#v", nodes[0], nodes[1])
+	}
+}
+
+func TestTreeNodesOnlyUserAuthoredTextIsRewindable(t *testing.T) {
+	dir := t.TempDir()
+	log, err := NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	if err != nil {
+		t.Fatalf("NewKernelEventLog: %v", err)
+	}
+	if err := log.AppendMessage(map[string]any{"role": "user", "content": "hi"}); err != nil {
+		t.Fatalf("AppendMessage user: %v", err)
+	}
+	if err := log.AppendMessage(map[string]any{
+		"role": "assistant",
+		"content": []any{
+			map[string]any{"type": "text", "text": "I'll run ls."},
+			map[string]any{"type": "tool_use", "id": "call_1", "name": "pty"},
+		},
+	}); err != nil {
+		t.Fatalf("AppendMessage assistant: %v", err)
+	}
+	if err := log.AppendMessage(map[string]any{
+		"role": "user",
+		"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "call_1", "content": "result"},
+		},
+	}); err != nil {
+		t.Fatalf("AppendMessage tool result: %v", err)
+	}
+	nodes := log.TreeNodes()
+	if len(nodes) != 3 {
+		t.Fatalf("nodes = %#v", nodes)
+	}
+	if nodes[0]["rewindable"] != true {
+		t.Fatalf("user text should be rewindable: %#v", nodes[0])
+	}
+	if nodes[1]["rewindable"] != false || nodes[2]["rewindable"] != false {
+		t.Fatalf("non-user-authored nodes should not be rewindable: %#v", nodes)
+	}
 }
 
 func TestCopyPathToCopiesOnlyRequestedPathWithNewIDs(t *testing.T) {
@@ -202,7 +243,7 @@ func TestRuntimeStateFollowsActivePath(t *testing.T) {
 		t.Fatalf("AppendMessage root: %v", err)
 	}
 	rootID := log.LeafID()
-	if err := log.AppendModelChange("branch-a-model"); err != nil {
+	if err := log.AppendModelChange("branch-a-model", 0); err != nil {
 		t.Fatalf("AppendModelChange branch a: %v", err)
 	}
 	if _, err := log.SetLeaf(rootID); err != nil {

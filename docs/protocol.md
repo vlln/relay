@@ -99,7 +99,7 @@ content types (text, tool_use, tool_result) share the same entry type.
       {"type": "tool_use", "id": "toolu_01", "name": "read", "input": {"path": "/tmp/x"}}
     ],
     "model": "claude-sonnet-4-5",
-    "usage": {"input_tokens": 150, "output_tokens": 80},
+    "usage": {"input": 150, "output": 80, "cacheRead": 1024, "cacheWrite": 0, "totalTokens": 1254},
     "stopReason": "tool_use",
     "responseId": "msg_01...",
     "cacheUsage": {"cache_read_input_tokens": 1024},
@@ -139,10 +139,10 @@ content types (text, tool_use, tool_result) share the same entry type.
 | `role` | string | `"user"` or `"assistant"` |
 | `content` | string \| ContentBlock[] | Anthropic Messages API format |
 | `model` | string? | Provider model name (assistant only) |
-| `usage` | object? | Token usage `{input_tokens, output_tokens}` (assistant only) |
+| `usage` | object? | Provider-normalized token usage `{input, output, cacheRead, cacheWrite, totalTokens, cost?}` (assistant only) |
 | `stopReason` | string? | `"end_turn"`, `"tool_use"`, `"error"`, or `"aborted"` (assistant only) |
 | `responseId` | string? | Provider response id, when exposed by the gateway |
-| `cacheUsage` | object? | Provider-normalized prompt cache usage |
+| `cacheUsage` | object? | Raw provider prompt-cache usage details for diagnostics |
 | `errorMessage` | string? | Provider/kernel failure text for `stopReason: "error" \| "aborted"` |
 | `diagnostics` | object? | Redacted provider/kernel diagnostics |
 
@@ -530,7 +530,7 @@ User message. Equivalent to text mode plain text.
 
 #### `replay`
 
-Request history replay at a given offset.
+Request current active-path history replay at a given offset.
 
 ```json
 {"type": "replay", "offset": 0, "limit": 50}
@@ -541,7 +541,9 @@ Request history replay at a given offset.
 | `offset` | number | Start index (0 = first entry) |
 | `limit` | number | Max entries to return (default 50) |
 
-Response: `history_batch` + N × `message` + `history_batch_end` + `ready`.
+Response: `history_batch` + N × active-path entries + `history_batch_end` +
+`ready`. After `rewind`, replay omits abandoned branch entries; use `tree` to
+inspect the full session branch structure.
 
 Multiple `replay` requests can be sent (e.g. for infinite scroll). Each batch
 is independent.
@@ -572,11 +574,12 @@ Response: a transient `tree` event with `activeLeafId` and `nodes`.
       "active": true,
       "activePath": true,
       "role": "assistant",
+      "rewindable": false,
       "preview": "Hi there!",
       "summary": "optional summary text for summary-like nodes",
       "metadata": {
         "model": "claude-sonnet-4-5",
-        "usage": {"input_tokens": 150, "output_tokens": 80},
+        "usage": {"input": 150, "output": 80, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 230},
         "stopReason": "end_turn"
       }
     }
@@ -586,18 +589,33 @@ Response: a transient `tree` event with `activeLeafId` and `nodes`.
 
 `leaf` entries are not included in `nodes`; they only determine
 `activeLeafId`. Tree nodes intentionally do not expose raw persisted `message`
-objects. UIs should render `preview`, `role`, `summary`, and `metadata`.
+objects.
+
+The user-facing rewind tree is scoped to the current session only. Its
+interactive nodes are entries with `rewindable: true`: user-authored text
+`message` entries. Assistant messages, tool results (`role: "user"` with
+`tool_result` content), metadata changes, and summaries may be returned in the
+raw snapshot for ancestry and diagnostics, but they should not be presented as
+rewindable tree nodes.
+Forked sessions are independent sessions and are not branches in this tree.
 
 #### `rewind`
 
-Move the active leaf to an existing entry without deleting history.
+Move the active leaf to the state before a rewindable user message without
+deleting history.
 
 ```json
 {"type": "rewind", "targetId": "b34f6a81"}
 ```
 
+The target must be a tree node with `rewindable: true`. The kernel resolves that
+node to its `parentId` and sets the active leaf there. A later `ingress` creates
+a sibling branch next to the original user message, preserving all prior
+assistant/tool history in context.
+
 With `"summarize": true`, the kernel first summarizes the branch being left and
-appends a `branch_summary` under the target leaf when summarization succeeds.
+appends a `branch_summary` under the resolved target leaf when summarization
+succeeds.
 
 #### `edit`
 
@@ -623,7 +641,8 @@ Create an independent session from a point in the current conversation.
 `activeLeafId`. The new session contains only the path from root to `targetId`,
 with fresh entry ids and rewritten `parentId` edges. It reuses the same
 effective profile symlink as the source session. The source session is not
-mutated.
+mutated. This is separate from the current session rewind tree: `fork` does not
+create a branch inside the source session.
 
 Response:
 

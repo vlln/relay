@@ -126,7 +126,7 @@ func TestBuildRequestAppliesRuntimeState(t *testing.T) {
 	if err := eventLog.AppendMessage(map[string]any{"role": "user", "content": "hello"}); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
 	}
-	if err := eventLog.AppendModelChange("runtime-model"); err != nil {
+	if err := eventLog.AppendModelChange("runtime-model", 0); err != nil {
 		t.Fatalf("AppendModelChange: %v", err)
 	}
 	enabled := true
@@ -187,6 +187,9 @@ func TestCollectResponseCapturesProviderDiagnostics(t *testing.T) {
 	}
 	if resp.ResponseID != "resp_123" {
 		t.Fatalf("ResponseID = %q", resp.ResponseID)
+	}
+	if resp.Usage == nil || resp.Usage.Input != 3 || resp.Usage.Output != 4 || resp.Usage.CacheRead != 2 || resp.Usage.TotalTokens != 9 {
+		t.Fatalf("Usage = %#v", resp.Usage)
 	}
 	if resp.CacheUsage["cached_tokens"].(float64) != 2 {
 		t.Fatalf("CacheUsage = %#v", resp.CacheUsage)

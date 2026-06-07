@@ -44,7 +44,11 @@ func TestValidateConfigRejectsUnsupportedDriver(t *testing.T) {
 			"test-model": {Routes: []Route{{Channel: "bad"}}},
 		},
 		Channels: map[string]Channel{
-			"bad": {Driver: "unknown", APIKeyEnv: "API_KEY"},
+			"bad": {
+				Provider:    "openai",
+				Driver:      "unknown",
+				Credentials: Credentials{Type: "env", Name: "API_KEY"},
+			},
 		},
 	}
 	err := cfg.Validate()
@@ -117,11 +121,63 @@ func TestValidateConfigRequiresCredentialsForNetworkDrivers(t *testing.T) {
 			"test-model": {Routes: []Route{{Channel: "anthropic"}}},
 		},
 		Channels: map[string]Channel{
-			"anthropic": {Driver: "anthropic"},
+			"anthropic": {Provider: "anthropic", Driver: "anthropic"},
 		},
 	}
 	err := cfg.Validate()
-	if err == nil || !strings.Contains(err.Error(), "apiKey or apiKeyEnv") {
+	if err == nil || !strings.Contains(err.Error(), "must set credentials") {
+		t.Fatalf("Validate error = %v", err)
+	}
+}
+
+func TestValidateConfigRequiresProviderForNetworkDrivers(t *testing.T) {
+	cfg := &Config{
+		Models: map[string]Model{
+			"test-model": {Routes: []Route{{Channel: "anthropic"}}},
+		},
+		Channels: map[string]Channel{
+			"anthropic": {Driver: "anthropic", Credentials: Credentials{Type: "env", Name: "ANTHROPIC_API_KEY"}},
+		},
+	}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "must set provider") {
+		t.Fatalf("Validate error = %v", err)
+	}
+}
+
+func TestValidateConfigAcceptsProviderDefaultCredentials(t *testing.T) {
+	cfg := &Config{
+		Models: map[string]Model{
+			"test-model": {Routes: []Route{{Channel: "dashscope"}}},
+		},
+		Channels: map[string]Channel{
+			"dashscope": {
+				Provider:    "dashscope",
+				Driver:      "anthropic",
+				Credentials: Credentials{Type: "provider-default"},
+			},
+		},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+}
+
+func TestValidateConfigRejectsProviderDefaultWithoutKnownEnv(t *testing.T) {
+	cfg := &Config{
+		Models: map[string]Model{
+			"test-model": {Routes: []Route{{Channel: "custom"}}},
+		},
+		Channels: map[string]Channel{
+			"custom": {
+				Provider:    "custom-provider",
+				Driver:      "anthropic",
+				Credentials: Credentials{Type: "provider-default"},
+			},
+		},
+	}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "has no default credential env") {
 		t.Fatalf("Validate error = %v", err)
 	}
 }

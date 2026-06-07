@@ -38,11 +38,17 @@ type Route struct {
 }
 
 type Channel struct {
-	Driver    string          `json:"driver"`
-	BaseURL   string          `json:"baseURL,omitempty"`
-	APIKeyEnv string          `json:"apiKeyEnv,omitempty"`
-	APIKey    string          `json:"apiKey,omitempty"`
-	Defaults  ChannelDefaults `json:"defaults,omitempty"`
+	Provider    string          `json:"provider,omitempty"`
+	Driver      string          `json:"driver"`
+	BaseURL     string          `json:"baseURL,omitempty"`
+	Credentials Credentials     `json:"credentials,omitempty"`
+	Defaults    ChannelDefaults `json:"defaults,omitempty"`
+}
+
+type Credentials struct {
+	Type  string `json:"type,omitempty"`
+	Name  string `json:"name,omitempty"`
+	Value string `json:"value,omitempty"`
 }
 
 type ChannelDefaults struct {
@@ -54,6 +60,7 @@ type ChannelDefaults struct {
 type Resolved struct {
 	ModelAlias    string
 	ProviderModel string
+	ChannelName   string
 	Channel       Channel
 	Defaults      protocol.Options
 }
@@ -106,8 +113,11 @@ func (c *Config) Validate() error {
 		if !slices.Contains(SupportedDrivers(), channel.Driver) {
 			return fmt.Errorf("channel %q uses unsupported driver %q", channelName, channel.Driver)
 		}
-		if channel.Driver != "fake" && channel.APIKey == "" && channel.APIKeyEnv == "" {
-			return fmt.Errorf("channel %q must set apiKey or apiKeyEnv", channelName)
+		if channel.Driver != "fake" && strings.TrimSpace(channel.Provider) == "" {
+			return fmt.Errorf("channel %q must set provider", channelName)
+		}
+		if err := validateCredentials(channelName, channel); err != nil {
+			return err
 		}
 		if channel.Defaults.TimeoutSec < 0 {
 			return fmt.Errorf("channel %q timeoutSec must be non-negative", channelName)
@@ -160,6 +170,75 @@ func SupportedDrivers() []string {
 	return []string{"fake", "anthropic", "openai-chat", "openai-responses"}
 }
 
+func validateCredentials(channelName string, channel Channel) error {
+	credentialType := strings.TrimSpace(channel.Credentials.Type)
+	if credentialType == "" {
+		if channel.Driver == "fake" {
+			return nil
+		}
+		return fmt.Errorf("channel %q must set credentials", channelName)
+	}
+	switch credentialType {
+	case "env":
+		if strings.TrimSpace(channel.Credentials.Name) == "" {
+			return fmt.Errorf("channel %q credentials.env requires name", channelName)
+		}
+	case "inline":
+		if channel.Credentials.Value == "" {
+			return fmt.Errorf("channel %q credentials.inline requires value", channelName)
+		}
+	case "provider-default":
+		if strings.TrimSpace(channel.Provider) == "" {
+			return fmt.Errorf("channel %q credentials.provider-default requires provider", channelName)
+		}
+		if _, ok := DefaultCredentialEnv(channel.Provider); !ok {
+			return fmt.Errorf("channel %q provider %q has no default credential env; use credentials type env", channelName, channel.Provider)
+		}
+	case "none":
+		if channel.Driver != "fake" {
+			return fmt.Errorf("channel %q cannot use credentials type none with driver %q", channelName, channel.Driver)
+		}
+	default:
+		return fmt.Errorf("channel %q uses unsupported credentials type %q", channelName, credentialType)
+	}
+	return nil
+}
+
+func DefaultCredentialEnv(provider string) (string, bool) {
+	switch provider {
+	case "anthropic":
+		return "ANTHROPIC_API_KEY", true
+	case "openai":
+		return "OPENAI_API_KEY", true
+	case "azure-openai":
+		return "AZURE_OPENAI_API_KEY", true
+	case "dashscope":
+		return "DASHSCOPE_API_KEY", true
+	case "deepseek":
+		return "DEEPSEEK_API_KEY", true
+	case "google":
+		return "GEMINI_API_KEY", true
+	case "groq":
+		return "GROQ_API_KEY", true
+	case "openrouter":
+		return "OPENROUTER_API_KEY", true
+	case "xai":
+		return "XAI_API_KEY", true
+	case "zai":
+		return "ZAI_API_KEY", true
+	case "moonshot":
+		return "MOONSHOT_API_KEY", true
+	case "mistral":
+		return "MISTRAL_API_KEY", true
+	case "fireworks":
+		return "FIREWORKS_API_KEY", true
+	case "together":
+		return "TOGETHER_API_KEY", true
+	default:
+		return "", false
+	}
+}
+
 func (c *Config) Resolve(modelAlias string) (Resolved, error) {
 	model, ok := c.Models[modelAlias]
 	if !ok {
@@ -186,6 +265,7 @@ func (c *Config) Resolve(modelAlias string) (Resolved, error) {
 	return Resolved{
 		ModelAlias:    modelAlias,
 		ProviderModel: providerModel,
+		ChannelName:   route.Channel,
 		Channel:       channel,
 		Defaults:      model.Defaults,
 	}, nil

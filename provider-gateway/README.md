@@ -68,9 +68,13 @@ Shape:
   },
   "channels": {
     "dashscope-anthropic": {
+      "provider": "dashscope",
       "driver": "anthropic",
       "baseURL": "https://dashscope.aliyuncs.com/apps/anthropic",
-      "apiKeyEnv": "RELAY_PROVIDER_API_KEY",
+      "credentials": {
+        "type": "env",
+        "name": "DASHSCOPE_API_KEY"
+      },
       "defaults": {
         "timeoutSec": 600,
         "maxAttempts": 3,
@@ -86,6 +90,28 @@ Shape:
 for context budgeting, compaction decisions, and UI/runtime feature gating.
 `channels` is the gateway-private provider namespace: endpoint, driver,
 credentials, retry, and provider-native model names live there.
+
+Within a channel, `provider` is the real service/account namespace used for
+defaults and credential lookup, while `driver` is only the wire protocol
+adapter. For example, a DashScope Anthropic-compatible endpoint uses
+`"provider": "dashscope"` and `"driver": "anthropic"`.
+
+Credential sources:
+
+- `{"type":"env","name":"DASHSCOPE_API_KEY"}` reads an explicit environment
+  variable.
+- `{"type":"provider-default"}` reads the provider's conventional environment
+  variable, for example `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or
+  `DASHSCOPE_API_KEY`.
+- `{"type":"inline","value":"..."}` embeds a credential directly in the
+  gateway config and should only be used for local experiments.
+
+The kernel never sees channel credentials. Missing credentials are reported with
+the model alias and channel name, for example:
+
+```text
+model "reasoning-large" channel "dashscope-anthropic" requires credential env DASHSCOPE_API_KEY
+```
 
 The stdio protocol supports:
 
@@ -156,9 +182,12 @@ OpenAI Chat-compatible channel example:
   },
   "channels": {
     "openai-main": {
+      "provider": "openai",
       "driver": "openai-chat",
       "baseURL": "https://api.openai.com/v1",
-      "apiKeyEnv": "OPENAI_API_KEY"
+      "credentials": {
+        "type": "provider-default"
+      }
     }
   }
 }
@@ -191,9 +220,12 @@ OpenAI Responses-compatible channel example:
   },
   "channels": {
     "openai-responses-main": {
+      "provider": "openai",
       "driver": "openai-responses",
       "baseURL": "https://api.openai.com/v1",
-      "apiKeyEnv": "OPENAI_API_KEY"
+      "credentials": {
+        "type": "provider-default"
+      }
     }
   }
 }

@@ -80,7 +80,7 @@ func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.Pr
 			{Type: "text", Text: text},
 		},
 		Model:      "fake-model",
-		Usage:      map[string]any{"input_tokens": float64(1), "output_tokens": float64(1)},
+		Usage:      &contracts.Usage{Input: 1, Output: 1, TotalTokens: 2},
 		StopReason: "end_turn",
 	}, nil
 }
@@ -311,7 +311,7 @@ func TestProviderDiagnosticsPersistOnAssistantMessageAndTree(t *testing.T) {
 	provider.response = &contracts.ProviderResponse{
 		Content:     []contracts.ContentBlock{{Type: "text", Text: "with diagnostics"}},
 		Model:       "provider-model",
-		Usage:       map[string]any{"input_tokens": float64(5), "output_tokens": float64(2)},
+		Usage:       &contracts.Usage{Input: 5, Output: 2, CacheRead: 4, TotalTokens: 11},
 		StopReason:  "end_turn",
 		ResponseID:  "resp_123",
 		CacheUsage:  map[string]any{"cached_tokens": float64(4)},
@@ -647,6 +647,40 @@ func TestEmitHistoryIncludesCompactionEntries(t *testing.T) {
 	}
 }
 
+func TestEmitHistoryUsesActivePathAfterRewind(t *testing.T) {
+	engine := newTestEngine(t)
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "call pwd"}); err != nil {
+		t.Fatalf("append pwd: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "pwd done"}); err != nil {
+		t.Fatalf("append pwd done: %v", err)
+	}
+	branchPoint := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "call ls"}); err != nil {
+		t.Fatalf("append ls: %v", err)
+	}
+	callLsID := engine.EventLog.LeafID()
+	if _, err := engine.EventLog.SetLeaf(branchPoint); err != nil {
+		t.Fatalf("SetLeaf: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "hi again"}); err != nil {
+		t.Fatalf("append hi again: %v", err)
+	}
+	egress := &captureEgress{}
+
+	engine.EmitHistory(egress)
+
+	for _, event := range egress.events {
+		msg, _ := event["message"].(map[string]any)
+		if msg == nil {
+			continue
+		}
+		if msg["content"] == "call ls" || event["id"] == callLsID {
+			t.Fatalf("inactive branch leaked into history: %#v", egress.events)
+		}
+	}
+}
+
 func TestRunStdinWorkerLoopJSONStopsWhenProviderReturnsExit(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
@@ -683,6 +717,7 @@ func TestRunStdinWorkerLoopJSONRewindAndTree(t *testing.T) {
 		t.Fatalf("append root: %v", err)
 	}
 	rootID := engine.EventLog.LeafID()
+	rootParentID, _ := engine.EventLog.EntryByID(rootID)["parentId"].(string)
 	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "branch one"}); err != nil {
 		t.Fatalf("append branch one: %v", err)
 	}
@@ -694,26 +729,93 @@ func TestRunStdinWorkerLoopJSONRewindAndTree(t *testing.T) {
 
 	engine.RunStdinWorkerLoopJSON(egress, "")
 
-	if got := engine.EventLog.ActiveLeafID(); got != rootID {
-		t.Fatalf("active leaf = %q, want %q", got, rootID)
+	if got := engine.EventLog.ActiveLeafID(); got != rootParentID {
+		t.Fatalf("active leaf = %q, want %q", got, rootParentID)
 	}
 	var sawLeaf, sawTree bool
 	for _, event := range egress.events {
 		switch event["type"] {
 		case contracts.KernelEventTypeLeaf:
 			sawLeaf = true
-			if event["targetId"] != rootID {
+			target, _ := event["targetId"].(string)
+			if target != rootParentID {
 				t.Fatalf("leaf event = %#v", event)
 			}
 		case contracts.EgressTypeTree:
 			sawTree = true
-			if event["activeLeafId"] != rootID {
+			activeLeaf, _ := event["activeLeafId"].(string)
+			if activeLeaf != rootParentID {
 				t.Fatalf("tree event = %#v", event)
 			}
 		}
 	}
 	if !sawLeaf || !sawTree {
 		t.Fatalf("events missing leaf/tree: %#v", egress.events)
+	}
+}
+
+func TestRewindToUserMessageRestoresStateBeforeThatUserMessage(t *testing.T) {
+	engine := newTestEngine(t)
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "call pwd"}); err != nil {
+		t.Fatalf("append pwd: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": []any{
+		map[string]any{"type": "text", "text": "running pwd"},
+		map[string]any{"type": "tool_use", "id": "call_1", "name": "pty"},
+	}}); err != nil {
+		t.Fatalf("append assistant: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": []any{
+		map[string]any{"type": "tool_result", "tool_use_id": "call_1", "content": "/tmp/project"},
+	}}); err != nil {
+		t.Fatalf("append tool result: %v", err)
+	}
+	pwdContextLeaf := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "pwd done"}); err != nil {
+		t.Fatalf("append final assistant: %v", err)
+	}
+	afterPwdLeaf := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "call ls"}); err != nil {
+		t.Fatalf("append ls: %v", err)
+	}
+	callLsID := engine.EventLog.LeafID()
+	callLsParent, _ := engine.EventLog.EntryByID(callLsID)["parentId"].(string)
+	if callLsParent != afterPwdLeaf {
+		t.Fatalf("call ls parent = %q, want %q", callLsParent, afterPwdLeaf)
+	}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(fmt.Sprintf("{\"type\":\"rewind\",\"targetId\":\"%s\"}\n", callLsID)),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	if got := engine.EventLog.ActiveLeafID(); got != afterPwdLeaf {
+		t.Fatalf("active leaf = %q, want state before call ls %q (tool history leaf was %q)", got, afterPwdLeaf, pwdContextLeaf)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "hi again"}); err != nil {
+		t.Fatalf("append hi again: %v", err)
+	}
+	hiAgain := engine.EventLog.EntryByID(engine.EventLog.LeafID())
+	if parent, _ := hiAgain["parentId"].(string); parent != afterPwdLeaf {
+		t.Fatalf("hi again parent = %q, want %q", parent, afterPwdLeaf)
+	}
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	var sawPwdToolResult, sawHiAgain bool
+	for _, msg := range messages {
+		if fmt.Sprint(msg.Content) == "hi again" {
+			sawHiAgain = true
+		}
+		if strings.Contains(fmt.Sprint(msg.Content), "/tmp/project") {
+			sawPwdToolResult = true
+		}
+	}
+	if !sawPwdToolResult || !sawHiAgain {
+		t.Fatalf("context missing expected history: %#v", messages)
 	}
 }
 
@@ -806,10 +908,10 @@ func TestRunStdinWorkerLoopJSONRewindWithBranchSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MessagesForContext: %v", err)
 	}
-	if len(messages) != 2 {
-		t.Fatalf("messages = %#v, want root + branch summary", messages)
+	if len(messages) != 1 {
+		t.Fatalf("messages = %#v, want branch summary", messages)
 	}
-	if !strings.Contains(fmt.Sprint(messages[1].Content), "branch summary") {
+	if !strings.Contains(fmt.Sprint(messages[0].Content), "branch summary") {
 		t.Fatalf("branch summary missing from context: %#v", messages)
 	}
 }
@@ -1052,6 +1154,9 @@ func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testi
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
 	provider.config = contracts.ModelConfig{Model: "base-model"}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"runtime-model": {Model: "runtime-model", ContextWindow: 64000},
+	}
 	engine.StdinReader = &StdinIngressReader{
 		rawBuffer: []byte(strings.Join([]string{
 			`{"type":"model_change","model":"runtime-model"}`,
@@ -1076,7 +1181,7 @@ func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testi
 	for _, event := range egress.events {
 		switch event["type"] {
 		case contracts.KernelEventTypeModelChange:
-			sawModel = event["model"] == "runtime-model"
+			sawModel = event["model"] == "runtime-model" && event["contextWindow"] == 64000
 		case contracts.KernelEventTypeOptionsChange:
 			sawOptions = true
 		}

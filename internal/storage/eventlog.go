@@ -107,6 +107,26 @@ func (l *KernelEventLog) EntryByID(id string) map[string]any {
 	return l.byID[id]
 }
 
+func (l *KernelEventLog) RewindLeafForUserMessage(targetID string) (string, error) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return "", fmt.Errorf("rewind target is empty")
+	}
+	entry := l.byID[targetID]
+	if entry == nil {
+		return "", fmt.Errorf("entry %s not found", targetID)
+	}
+	if t, _ := entry["type"].(string); t != contracts.KernelEventTypeMessage {
+		return "", fmt.Errorf("entry %s is not a message", targetID)
+	}
+	msg, _ := entry["message"].(map[string]any)
+	if !isUserAuthoredTextMessage(msg) {
+		return "", fmt.Errorf("entry %s is not a rewindable user message", targetID)
+	}
+	parentID, _ := entry["parentId"].(string)
+	return parentID, nil
+}
+
 func (l *KernelEventLog) ActivePath() []map[string]any {
 	return l.PathToRoot(l.activeLeafID)
 }
@@ -185,6 +205,7 @@ func (l *KernelEventLog) TreeNodes() []map[string]any {
 			if role, _ := msg["role"].(string); role != "" {
 				node["role"] = role
 			}
+			node["rewindable"] = isUserAuthoredTextMessage(msg)
 		}
 		if summary, ok := entry["summary"].(string); ok {
 			node["summary"] = summary
@@ -192,6 +213,35 @@ func (l *KernelEventLog) TreeNodes() []map[string]any {
 		nodes = append(nodes, node)
 	}
 	return nodes
+}
+
+func isUserAuthoredTextMessage(msg map[string]any) bool {
+	role, _ := msg["role"].(string)
+	if role != "user" {
+		return false
+	}
+	content := msg["content"]
+	if text, ok := content.(string); ok {
+		return strings.TrimSpace(text) != ""
+	}
+	blocks, ok := content.([]any)
+	if !ok {
+		return false
+	}
+	for _, block := range blocks {
+		bm, ok := block.(map[string]any)
+		if !ok {
+			continue
+		}
+		blockType, _ := bm["type"].(string)
+		if blockType == "text" {
+			text, _ := bm["text"].(string)
+			if strings.TrimSpace(text) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func previewEntry(entry map[string]any) string {
@@ -513,7 +563,7 @@ func (l *KernelEventLog) AppendBranchSummary(summary, fromID string, details map
 	return l.AppendEntry(entry)
 }
 
-func (l *KernelEventLog) AppendModelChange(model string) error {
+func (l *KernelEventLog) AppendModelChange(model string, contextWindow int) error {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return fmt.Errorf("model must be non-empty")
@@ -524,6 +574,9 @@ func (l *KernelEventLog) AppendModelChange(model string) error {
 		"parentId":  nil,
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
 		"model":     model,
+	}
+	if contextWindow > 0 {
+		entry["contextWindow"] = contextWindow
 	}
 	if l.activeLeafID != "" {
 		entry["parentId"] = l.activeLeafID

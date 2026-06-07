@@ -21,7 +21,7 @@ func (OpenAIResponses) Generate(ctx context.Context, resolved config.Resolved, r
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
 	}
-	apiKey, err := channelAPIKey(resolved.Channel)
+	apiKey, err := channelAPIKey(resolved)
 	if err != nil {
 		return nil, err
 	}

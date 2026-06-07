@@ -107,14 +107,14 @@ func (e *KernelEngine) traceKernelEvent(message string) {
 	f.WriteString(strings.TrimRight(message, "\n") + "\n")
 }
 
-// EmitHistory replays all entries from the event log as egress events.
+// EmitHistory replays active-path entries from the event log as egress events.
 func (e *KernelEngine) EmitHistory(egress contracts.EgressSink) {
-	e.EmitHistoryRange(egress, 0, len(e.EventLog.Entries()))
+	e.EmitHistoryRange(egress, 0, len(e.EventLog.ActivePath()))
 }
 
-// EmitHistoryRange replays entries from offset up to offset+limit.
+// EmitHistoryRange replays active-path entries from offset up to offset+limit.
 func (e *KernelEngine) EmitHistoryRange(egress contracts.EgressSink, offset, limit int) (total int, shown int) {
-	entries := e.EventLog.Entries()
+	entries := e.EventLog.ActivePath()
 	total = len(entries)
 	start := offset
 	if start < 0 {
@@ -596,13 +596,17 @@ func (e *KernelEngine) handleRewind(evt *contracts.IngressEvent, egress contract
 	if targetID == "" {
 		targetID = strings.TrimSpace(evt.EntryID)
 	}
+	leafTargetID, err := e.EventLog.RewindLeafForUserMessage(targetID)
+	if err != nil {
+		return err
+	}
 	oldLeafID := e.EventLog.ActiveLeafID()
-	if evt.Summarize && oldLeafID != "" && oldLeafID != targetID {
+	if evt.Summarize && oldLeafID != "" && oldLeafID != leafTargetID {
 		compactor := NewCompactionManager(e.EventLog, e.Provider, e.Provider.ModelConfig(), e.Workspace.ProfileDir, e.traceKernelEvent)
-		if summary, details, err := compactor.SummarizeBranch(oldLeafID, targetID); err != nil {
+		if summary, details, err := compactor.SummarizeBranch(oldLeafID, leafTargetID); err != nil {
 			e.traceKernelEvent("branch summary skipped: " + err.Error())
 		} else if strings.TrimSpace(summary) != "" {
-			if _, err := e.EventLog.SetLeaf(targetID); err != nil {
+			if _, err := e.EventLog.SetLeaf(leafTargetID); err != nil {
 				return err
 			}
 			leafEntry := e.EventLog.Entries()[len(e.EventLog.Entries())-1]
@@ -615,7 +619,7 @@ func (e *KernelEngine) handleRewind(evt *contracts.IngressEvent, egress contract
 			return nil
 		}
 	}
-	entry, err := e.EventLog.SetLeaf(targetID)
+	entry, err := e.EventLog.SetLeaf(leafTargetID)
 	if err != nil {
 		return err
 	}
@@ -684,12 +688,25 @@ func (e *KernelEngine) handleFork(evt *contracts.IngressEvent, egress contracts.
 }
 
 func (e *KernelEngine) handleModelChange(evt *contracts.IngressEvent, egress contracts.EgressSink) error {
-	if err := e.EventLog.AppendModelChange(evt.Model); err != nil {
+	if err := e.EventLog.AppendModelChange(evt.Model, e.modelContextWindow(evt.Model)); err != nil {
 		return err
 	}
 	entries := e.EventLog.Entries()
 	egress.OnEvent(entries[len(entries)-1])
 	return nil
+}
+
+func (e *KernelEngine) modelContextWindow(model string) int {
+	if e.Provider != nil {
+		if metadata, err := e.Provider.ModelMetadata(model); err == nil && metadata.ContextWindow > 0 {
+			return metadata.ContextWindow
+		}
+		cfg := e.Provider.ModelConfig()
+		if cfg.Compaction.ContextWindow > 0 {
+			return cfg.Compaction.ContextWindow
+		}
+	}
+	return 0
 }
 
 func (e *KernelEngine) handleModelOptionsChange(evt *contracts.IngressEvent, egress contracts.EgressSink) error {

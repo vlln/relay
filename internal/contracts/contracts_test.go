@@ -206,7 +206,7 @@ func TestProviderResponseJSON(t *testing.T) {
 		},
 		Model:       "claude-sonnet-4-6",
 		StopReason:  "tool_use",
-		Usage:       map[string]any{"input_tokens": float64(50), "output_tokens": float64(30)},
+		Usage:       &contracts.Usage{Input: 50, Output: 30, CacheRead: 12, TotalTokens: 92},
 		ResponseID:  "resp_123",
 		CacheUsage:  map[string]any{"cached_tokens": float64(12)},
 		Diagnostics: map[string]any{"system_fingerprint": "fp_abc"},
@@ -230,6 +230,9 @@ func TestProviderResponseJSON(t *testing.T) {
 	}
 	if decoded.ResponseID != "resp_123" {
 		t.Errorf("expected responseId='resp_123', got %q", decoded.ResponseID)
+	}
+	if decoded.Usage == nil || decoded.Usage.Input != 50 || decoded.Usage.Output != 30 || decoded.Usage.CacheRead != 12 || decoded.Usage.TotalTokens != 92 {
+		t.Errorf("usage = %#v", decoded.Usage)
 	}
 	if decoded.CacheUsage["cached_tokens"].(float64) != 12 {
 		t.Errorf("cacheUsage = %#v", decoded.CacheUsage)
