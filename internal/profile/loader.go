@@ -3,17 +3,14 @@
 package profile
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 // AgentProfileError indicates an issue with the agent profile configuration.
@@ -423,42 +420,31 @@ func writeAgentMetadata(path string, metadata map[string]string, profileName str
 }
 
 func compileSystemPrompt(outputPath string, fragments map[string]string, skills map[string]SkillDefinition) error {
-	if len(fragments) == 0 {
-		return os.WriteFile(outputPath, []byte(renderAvailableSkillsXML(skills)), 0644)
-	}
-
 	names := make([]string, 0, len(fragments))
 	for name := range fragments {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 
-	tmpDir, err := os.MkdirTemp("", "relay-system-compile-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmpDir)
-
+	parts := make([]string, 0, len(names)+1)
 	for _, name := range names {
-		if err := copyFile(fragments[name], filepath.Join(tmpDir, name)); err != nil {
+		raw, err := os.ReadFile(fragments[name])
+		if err != nil {
 			return err
 		}
+		text := strings.TrimRight(string(raw), " \t\r\n")
+		if text != "" {
+			parts = append(parts, text)
+		}
 	}
-
-	builderPath := os.Getenv("RELAY_SYSTEM_BUILDER")
-	if builderPath == "" {
-		return &AgentProfileError{"RELAY_SYSTEM_BUILDER is not set; required to compile SYSTEM.d fragments"}
+	if xml := strings.TrimRight(renderAvailableSkillsXML(skills), "\n"); xml != "" {
+		parts = append(parts, xml)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "python3", builderPath, tmpDir, "--out", outputPath)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return &AgentProfileError{fmt.Sprintf("system builder failed: %v: %s", err, string(output))}
+	content := strings.Join(parts, "\n\n")
+	if content != "" {
+		content += "\n"
 	}
-	return appendAvailableSkillsXML(outputPath, skills)
+	return os.WriteFile(outputPath, []byte(content), 0644)
 }
 
 func discoverSkills(skillsDir string) (map[string]SkillDefinition, error) {

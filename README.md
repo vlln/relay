@@ -52,6 +52,7 @@ relay-go/
 ### Agent Profile
 
 Agent profile 定义模型别名、系统提示、skills 与 components。真实 API 渠道、key、endpoint 和协议映射由全局 Provider Gateway 管理。
+Kernel 会在启动 session 时把 profile materialize 为 effective profile：按文件名排序读取 `SYSTEM.d` 片段、编译为单个 `system.md`，并复制 `model.json`、`prompts/` 与 component 声明。
 
 ```
 agent/

@@ -24,8 +24,6 @@ description: Does <something> & useful
 # Body
 `)
 	writeFile(t, filepath.Join(agentDir, "skills", "my-skill", "assets", "large.bin"), "not copied")
-	builder := writeSystemBuilder(t, root)
-	t.Setenv("RELAY_SYSTEM_BUILDER", builder)
 
 	effective, err := MaterializeEffectiveProfile("coder", agentsRoot, effectiveRoot)
 	if err != nil {
@@ -76,8 +74,6 @@ description: parent skill
 description: child skill
 ---
 `)
-	builder := writeSystemBuilder(t, root)
-	t.Setenv("RELAY_SYSTEM_BUILDER", builder)
 
 	effective, err := MaterializeEffectiveProfile("child", agentsRoot, effectiveRoot)
 	if err != nil {
@@ -95,25 +91,28 @@ description: child skill
 	}
 }
 
-func writeSystemBuilder(t *testing.T, root string) string {
-	t.Helper()
-	path := filepath.Join(root, "system_builder.py")
-	writeFile(t, path, `#!/usr/bin/env python3
-import pathlib
-import sys
+func TestMaterializeEffectiveProfileBuildsSystemPromptInKernel(t *testing.T) {
+	root := t.TempDir()
+	agentsRoot := filepath.Join(root, "agents")
+	effectiveRoot := filepath.Join(root, "effective")
+	agentDir := filepath.Join(agentsRoot, "coder")
 
-system_dir = pathlib.Path(sys.argv[1])
-out = pathlib.Path(sys.argv[3])
-parts = []
-for path in sorted(system_dir.iterdir()):
-    if path.is_file():
-        parts.append(path.read_text())
-out.write_text("\n".join(part.rstrip("\n") for part in parts) + "\n")
-`)
-	if err := os.Chmod(path, 0755); err != nil {
-		t.Fatalf("chmod builder: %v", err)
+	writeFile(t, filepath.Join(agentDir, "agent.json"), `{"name":"coder"}`)
+	writeFile(t, filepath.Join(agentDir, "model.json"), `{"model":"test-model"}`)
+	writeFile(t, filepath.Join(agentDir, "SYSTEM.d", "20-later.md"), "Later.\n\n")
+	writeFile(t, filepath.Join(agentDir, "SYSTEM.d", "10-base.md"), "Base.\n")
+	writeFile(t, filepath.Join(agentDir, "SYSTEM.d", "30-empty.md"), "\n\n")
+	writeFile(t, filepath.Join(agentDir, "SYSTEM.d", ".ignored.md"), "Ignored.\n")
+
+	effective, err := MaterializeEffectiveProfile("coder", agentsRoot, effectiveRoot)
+	if err != nil {
+		t.Fatalf("MaterializeEffectiveProfile: %v", err)
 	}
-	return path
+
+	system := readFile(t, filepath.Join(effective, "system.md"))
+	if system != "Base.\n\nLater.\n" {
+		t.Fatalf("system.md = %q", system)
+	}
 }
 
 func writeFile(t *testing.T, path, content string) {

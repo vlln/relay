@@ -26,12 +26,12 @@ session/
 └── profile/ → symlink        ← agent profile
 ```
 
-The profile symlink points to an effective profile with `model.json`, `SYSTEM.d`
-compiled into `system.md`, and component declarations under
-`components/<name>/{tools,hooks,mcps}.json`. Optional `prompts/` files are copied
-into the effective profile and may be referenced by `model.json` compaction
-`promptFiles`. Real provider channels, API keys, endpoints, and protocol drivers
-are handled by the global Provider Gateway.
+The profile symlink points to an effective profile materialized by the kernel:
+`model.json`, `SYSTEM.d` fragments compiled into `system.md`, and component
+declarations under `components/<name>/{tools,hooks,mcps}.json`. Optional
+`prompts/` files are copied into the effective profile and may be referenced by
+`model.json` compaction `promptFiles`. Real provider channels, API keys,
+endpoints, and protocol drivers are handled by the global Provider Gateway.
 
 Profile `skills/<name>/SKILL.md` files are not copied into the effective profile.
 The materialized profile writes `registry/skills.json` with `name`,

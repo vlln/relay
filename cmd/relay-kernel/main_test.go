@@ -22,7 +22,6 @@ func TestSessionIDCreatesMissingSessionWhenAgentProvided(t *testing.T) {
 	}
 
 	t.Setenv("RELAY_HOME", filepath.Join(tmp, "home"))
-	t.Setenv("RELAY_SYSTEM_BUILDER", filepath.Join("..", "..", "tools", "system_builder.py"))
 	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
 
 	oldArgs := os.Args
