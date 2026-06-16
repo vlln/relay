@@ -29,14 +29,14 @@ var rootScalarKeys = []string{"name", "description", "version"}
 
 // DirectoryOverlay is one layer in the profile inheritance chain.
 type DirectoryOverlay struct {
-	SourceRoot    string
-	Metadata      map[string]string
-	SystemDir     string
-	ModelFile     string
-	ComponentsDir string
-	PromptsDir    string
-	Skills        map[string]SkillDefinition
-	TempRoot      string
+	SourceRoot string
+	Metadata   map[string]string
+	SystemDir  string
+	ModelFile  string
+	Components map[string]string
+	PromptsDir string
+	Skills     map[string]SkillDefinition
+	TempRoot   string
 }
 
 // SkillDefinition is a discovered skill visible to the materialized profile.
@@ -52,7 +52,7 @@ type EffectiveProfile struct {
 	SystemFragments map[string]string // name -> source path (intermediate, compiled to SystemFile)
 	SystemFile      string            // path to compiled system.md in effective profile
 	ModelFile       string
-	ComponentsDir   string
+	Components      map[string]string
 	PromptsDir      string
 	Skills          map[string]SkillDefinition
 	TempRoots       []string
@@ -131,6 +131,7 @@ func buildEffectiveProfile(source, agentsRoot string) (*EffectiveProfile, error)
 	effective := &EffectiveProfile{
 		Metadata:        make(map[string]string),
 		SystemFragments: make(map[string]string),
+		Components:      make(map[string]string),
 		Skills:          make(map[string]SkillDefinition),
 	}
 	for _, overlay := range overlays {
@@ -223,7 +224,11 @@ func loadDirectoryOverlay(source string) (*DirectoryOverlay, error) {
 
 	componentsDir := filepath.Join(source, "components")
 	if info, err := os.Stat(componentsDir); err == nil && info.IsDir() {
-		overlay.ComponentsDir = componentsDir
+		components, err := discoverComponents(componentsDir)
+		if err != nil {
+			return nil, err
+		}
+		overlay.Components = components
 	}
 
 	promptsDir := filepath.Join(source, "prompts")
@@ -365,8 +370,8 @@ func mergeOverlay(effective *EffectiveProfile, overlay *DirectoryOverlay) {
 	if overlay.ModelFile != "" {
 		effective.ModelFile = overlay.ModelFile
 	}
-	if overlay.ComponentsDir != "" {
-		effective.ComponentsDir = overlay.ComponentsDir
+	for name, componentDir := range overlay.Components {
+		effective.Components[name] = componentDir
 	}
 	if overlay.PromptsDir != "" {
 		effective.PromptsDir = overlay.PromptsDir
@@ -396,7 +401,7 @@ func writeEffectiveProfile(target string, effective *EffectiveProfile, profileNa
 	if err := copyFile(effective.ModelFile, filepath.Join(target, "model.json")); err != nil {
 		return err
 	}
-	if err := copyOptionalDir(effective.ComponentsDir, filepath.Join(target, "components")); err != nil {
+	if err := writeComponents(filepath.Join(target, "components"), effective.Components); err != nil {
 		return err
 	}
 	if err := copyOptionalDir(effective.PromptsDir, filepath.Join(target, "prompts")); err != nil {
@@ -445,6 +450,38 @@ func compileSystemPrompt(outputPath string, fragments map[string]string, skills 
 		content += "\n"
 	}
 	return os.WriteFile(outputPath, []byte(content), 0644)
+}
+
+func discoverComponents(componentsDir string) (map[string]string, error) {
+	entries, err := os.ReadDir(componentsDir)
+	if err != nil {
+		return nil, err
+	}
+	components := make(map[string]string)
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		components[entry.Name()] = filepath.Join(componentsDir, entry.Name())
+	}
+	return components, nil
+}
+
+func writeComponents(target string, components map[string]string) error {
+	if err := os.MkdirAll(target, 0755); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(components))
+	for name := range components {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := copyDir(components[name], filepath.Join(target, name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func discoverSkills(skillsDir string) (map[string]SkillDefinition, error) {

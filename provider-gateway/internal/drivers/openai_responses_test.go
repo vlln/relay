@@ -1,6 +1,7 @@
 package drivers
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -126,6 +127,32 @@ func TestReadOpenAIResponsesSSETextReasoningAndUsage(t *testing.T) {
 	if diagnostics["service_tier"] != "default" {
 		t.Fatalf("diagnostics = %#v", diagnostics)
 	}
+}
+
+func TestReadOpenAIResponsesSSEStreamEmitsEventsBeforeReturn(t *testing.T) {
+	input := strings.NewReader(strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_123","model":"gpt-responses"}}`,
+		``,
+		`data: {"type":"response.output_text.delta","delta":"Hello"}`,
+		``,
+		`data: {"type":"response.output_text.delta","delta":" world"}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"resp_123","model":"gpt-responses","status":"completed"}}`,
+		``,
+	}, "\n"))
+	var emitted []protocol.Event
+
+	events, err := readOpenAIResponsesSSEStream(input, "fallback", func(event protocol.Event) error {
+		emitted = append(emitted, event)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("readOpenAIResponsesSSEStream: %v", err)
+	}
+	if !reflect.DeepEqual(emitted, events) {
+		t.Fatalf("emitted events differ from returned events\nemitted=%#v\nreturned=%#v", emitted, events)
+	}
+	assertEvent(t, emitted, 2, "content_block_delta", 0)
 }
 
 func TestReadOpenAIResponsesSSEToolCall(t *testing.T) {

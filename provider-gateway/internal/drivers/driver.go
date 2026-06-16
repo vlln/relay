@@ -11,6 +11,25 @@ type Driver interface {
 	Generate(ctx context.Context, resolved config.Resolved, req protocol.Request) ([]protocol.Event, error)
 }
 
+type EventSink func(protocol.Event) error
+
+type StreamingDriver interface {
+	Driver
+	GenerateStream(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error)
+}
+
+func emitNewEvents(events []protocol.Event, from int, emit EventSink) (int, error) {
+	if emit == nil {
+		return len(events), nil
+	}
+	for i := from; i < len(events); i++ {
+		if err := emit(events[i]); err != nil {
+			return from, err
+		}
+	}
+	return len(events), nil
+}
+
 func New(name string) (Driver, error) {
 	switch name {
 	case "fake":

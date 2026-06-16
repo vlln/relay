@@ -17,6 +17,14 @@ import (
 type Anthropic struct{}
 
 func (Anthropic) Generate(ctx context.Context, resolved config.Resolved, req protocol.Request) ([]protocol.Event, error) {
+	return Anthropic{}.generate(ctx, resolved, req, nil)
+}
+
+func (Anthropic) GenerateStream(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error) {
+	return Anthropic{}.generate(ctx, resolved, req, emit)
+}
+
+func (Anthropic) generate(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error) {
 	baseURL := strings.TrimRight(resolved.Channel.BaseURL, "/")
 	if baseURL == "" {
 		baseURL = "https://api.anthropic.com"
@@ -56,7 +64,7 @@ func (Anthropic) Generate(ctx context.Context, resolved config.Resolved, req pro
 		return nil, fmt.Errorf("anthropic API error %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	return readAnthropicSSE(resp.Body)
+	return readAnthropicSSEStream(resp.Body, emit)
 }
 
 func buildAnthropicPayload(resolved config.Resolved, req protocol.Request) map[string]any {
@@ -138,9 +146,14 @@ func normalizeAnthropicTools(tools []protocol.ToolDefinition) []map[string]any {
 }
 
 func readAnthropicSSE(r io.Reader) ([]protocol.Event, error) {
+	return readAnthropicSSEStream(r, nil)
+}
+
+func readAnthropicSSEStream(r io.Reader, emit EventSink) ([]protocol.Event, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var events []protocol.Event
+	emitted := 0
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") {
@@ -158,6 +171,11 @@ func readAnthropicSSE(r io.Reader) ([]protocol.Event, error) {
 			return nil, fmt.Errorf("decode SSE event: %w", err)
 		}
 		events = append(events, normalizeAnthropicEvent(raw)...)
+		var err error
+		emitted, err = emitNewEvents(events, emitted, emit)
+		if err != nil {
+			return events, err
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err

@@ -1,8 +1,12 @@
 package drivers
 
 import (
+	"io"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"relay-provider-gateway/internal/protocol"
 )
@@ -68,6 +72,114 @@ func TestReadOpenAIChatSSETextAndReasoning(t *testing.T) {
 	if diagnostics["service_tier"] != "default" || diagnostics["system_fingerprint"] != "fp_abc" {
 		t.Fatalf("diagnostics = %#v", diagnostics)
 	}
+}
+
+func TestReadOpenAIChatSSEStreamEmitsEventsBeforeReturn(t *testing.T) {
+	input := newGatedReader(strings.Join([]string{
+		`data: {"id":"chatcmpl_123","model":"provider-model","choices":[{"delta":{"content":"Hello"}}]}`,
+		``,
+	}, "\n"), strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+	defer input.release()
+	var emitted []protocol.Event
+	deltaEmitted := make(chan struct{})
+	var deltaOnce sync.Once
+	done := make(chan struct{})
+	var events []protocol.Event
+	var err error
+
+	go func() {
+		defer close(done)
+		events, err = readOpenAIChatSSEStream(input, "fallback-model", func(event protocol.Event) error {
+			if event["type"] == "content_block_delta" {
+				deltaOnce.Do(func() { close(deltaEmitted) })
+			}
+			emitted = append(emitted, event)
+			return nil
+		})
+	}()
+
+	select {
+	case <-deltaEmitted:
+	case <-time.After(time.Second):
+		t.Fatal("readOpenAIChatSSEStream did not emit a delta before the gated reader was released")
+	}
+	select {
+	case <-done:
+		t.Fatal("readOpenAIChatSSEStream returned before gated reader was released")
+	default:
+	}
+	input.release()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("readOpenAIChatSSEStream did not return after the gated reader was released")
+	}
+	if err != nil {
+		t.Fatalf("readOpenAIChatSSEStream: %v", err)
+	}
+	if !reflect.DeepEqual(emitted, events) {
+		t.Fatalf("emitted events differ from returned events\nemitted=%#v\nreturned=%#v", emitted, events)
+	}
+	assertEvent(t, emitted, 2, "content_block_delta", 0)
+}
+
+type gatedReader struct {
+	first    *strings.Reader
+	rest     *strings.Reader
+	released chan struct{}
+	once     sync.Once
+}
+
+func newGatedReader(first, rest string) *gatedReader {
+	return &gatedReader{
+		first:    strings.NewReader(first),
+		rest:     strings.NewReader(rest),
+		released: make(chan struct{}),
+	}
+}
+
+func (r *gatedReader) Read(p []byte) (int, error) {
+	if r.first.Len() > 0 {
+		return r.first.Read(p)
+	}
+	<-r.released
+	if r.rest.Len() > 0 {
+		return r.rest.Read(p)
+	}
+	return 0, io.EOF
+}
+
+func (r *gatedReader) release() {
+	r.once.Do(func() { close(r.released) })
+}
+
+func TestReadOpenAIChatSSEStreamEmitsAllReturnedEvents(t *testing.T) {
+	input := strings.NewReader(strings.Join([]string{
+		`data: {"id":"chatcmpl_123","model":"provider-model","choices":[{"delta":{"content":"Hello"}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+	var emitted []protocol.Event
+
+	events, err := readOpenAIChatSSEStream(input, "fallback-model", func(event protocol.Event) error {
+		emitted = append(emitted, event)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("readOpenAIChatSSEStream: %v", err)
+	}
+	if !reflect.DeepEqual(emitted, events) {
+		t.Fatalf("emitted events differ from returned events\nemitted=%#v\nreturned=%#v", emitted, events)
+	}
+	assertEvent(t, emitted, 2, "content_block_delta", 0)
 }
 
 func TestReadOpenAIChatSSEToolCalls(t *testing.T) {

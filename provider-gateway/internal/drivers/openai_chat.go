@@ -17,6 +17,14 @@ import (
 type OpenAIChat struct{}
 
 func (OpenAIChat) Generate(ctx context.Context, resolved config.Resolved, req protocol.Request) ([]protocol.Event, error) {
+	return OpenAIChat{}.generate(ctx, resolved, req, nil)
+}
+
+func (OpenAIChat) GenerateStream(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error) {
+	return OpenAIChat{}.generate(ctx, resolved, req, emit)
+}
+
+func (OpenAIChat) generate(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error) {
 	baseURL := strings.TrimRight(resolved.Channel.BaseURL, "/")
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
@@ -50,7 +58,7 @@ func (OpenAIChat) Generate(ctx context.Context, resolved config.Resolved, req pr
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("openai chat API error %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return readOpenAIChatSSE(resp.Body, resolved.ProviderModel)
+	return readOpenAIChatSSEStream(resp.Body, resolved.ProviderModel, emit)
 }
 
 func buildOpenAIChatPayload(resolved config.Resolved, req protocol.Request) map[string]any {
@@ -224,6 +232,10 @@ type openAIToolCallAccum struct {
 }
 
 func readOpenAIChatSSE(r io.Reader, fallbackModel string) ([]protocol.Event, error) {
+	return readOpenAIChatSSEStream(r, fallbackModel, nil)
+}
+
+func readOpenAIChatSSEStream(r io.Reader, fallbackModel string, emit EventSink) ([]protocol.Event, error) {
 	acc := &openAIChatAccumulator{
 		model:         fallbackModel,
 		textIndex:     -1,
@@ -238,6 +250,12 @@ func readOpenAIChatSSE(r io.Reader, fallbackModel string) ([]protocol.Event, err
 			"content": []any{},
 		},
 	})
+	emitted := 0
+	var err error
+	emitted, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
+	if err != nil {
+		return acc.normalizedEvents, err
+	}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
@@ -257,11 +275,19 @@ func readOpenAIChatSSE(r io.Reader, fallbackModel string) ([]protocol.Event, err
 			return nil, fmt.Errorf("decode SSE event: %w", err)
 		}
 		acc.consume(raw)
+		emitted, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
+		if err != nil {
+			return acc.normalizedEvents, err
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
 	acc.finish()
+	emitted, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
+	if err != nil {
+		return acc.normalizedEvents, err
+	}
 	return acc.normalizedEvents, nil
 }
 

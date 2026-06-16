@@ -17,6 +17,14 @@ import (
 type OpenAIResponses struct{}
 
 func (OpenAIResponses) Generate(ctx context.Context, resolved config.Resolved, req protocol.Request) ([]protocol.Event, error) {
+	return OpenAIResponses{}.generate(ctx, resolved, req, nil)
+}
+
+func (OpenAIResponses) GenerateStream(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error) {
+	return OpenAIResponses{}.generate(ctx, resolved, req, emit)
+}
+
+func (OpenAIResponses) generate(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error) {
 	baseURL := strings.TrimRight(resolved.Channel.BaseURL, "/")
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
@@ -50,7 +58,7 @@ func (OpenAIResponses) Generate(ctx context.Context, resolved config.Resolved, r
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("openai responses API error %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return readOpenAIResponsesSSE(resp.Body, resolved.ProviderModel)
+	return readOpenAIResponsesSSEStream(resp.Body, resolved.ProviderModel, emit)
 }
 
 func buildOpenAIResponsesPayload(resolved config.Resolved, req protocol.Request) map[string]any {
@@ -224,6 +232,10 @@ type openAIResponsesToolCallAccum struct {
 }
 
 func readOpenAIResponsesSSE(r io.Reader, fallbackModel string) ([]protocol.Event, error) {
+	return readOpenAIResponsesSSEStream(r, fallbackModel, nil)
+}
+
+func readOpenAIResponsesSSEStream(r io.Reader, fallbackModel string, emit EventSink) ([]protocol.Event, error) {
 	acc := &openAIResponsesAccumulator{
 		model:             fallbackModel,
 		textIndex:         -1,
@@ -239,6 +251,12 @@ func readOpenAIResponsesSSE(r io.Reader, fallbackModel string) ([]protocol.Event
 			"content": []any{},
 		},
 	})
+	emitted := 0
+	var err error
+	emitted, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
+	if err != nil {
+		return acc.normalizedEvents, err
+	}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
@@ -258,11 +276,19 @@ func readOpenAIResponsesSSE(r io.Reader, fallbackModel string) ([]protocol.Event
 			return nil, fmt.Errorf("decode SSE event: %w", err)
 		}
 		acc.consume(raw)
+		emitted, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
+		if err != nil {
+			return acc.normalizedEvents, err
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
 	acc.finish()
+	emitted, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
+	if err != nil {
+		return acc.normalizedEvents, err
+	}
 	return acc.normalizedEvents, nil
 }
 

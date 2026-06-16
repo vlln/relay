@@ -77,12 +77,19 @@ func handleGenerate(ctx context.Context, encoder *json.Encoder, cfg *config.Conf
 	if err != nil {
 		return err
 	}
+	emit := func(event protocol.Event) error {
+		return encoder.Encode(event)
+	}
+	if streamDriver, ok := driver.(drivers.StreamingDriver); ok {
+		_, err := generateStreamWithRetry(ctx, streamDriver, resolved, req, emit)
+		return err
+	}
 	events, err := generateWithRetry(ctx, driver, resolved, req)
 	if err != nil {
 		return err
 	}
 	for _, event := range events {
-		if err := encoder.Encode(event); err != nil {
+		if err := emit(event); err != nil {
 			return err
 		}
 	}
@@ -102,6 +109,44 @@ func generateWithRetry(ctx context.Context, driver drivers.Driver, resolved conf
 		events, err := driver.Generate(ctx, resolved, req)
 		if err == nil {
 			return events, nil
+		}
+		lastErr = err
+		if attempt >= attempts {
+			break
+		}
+		if resolved.Channel.Defaults.BaseDelayMs > 0 {
+			timer := time.NewTimer(time.Duration(resolved.Channel.Defaults.BaseDelayMs) * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return nil, lastErr
+}
+
+func generateStreamWithRetry(ctx context.Context, driver drivers.StreamingDriver, resolved config.Resolved, req protocol.Request, emit drivers.EventSink) ([]protocol.Event, error) {
+	attempts := resolved.Channel.Defaults.MaxAttempts
+	if attempts <= 0 {
+		attempts = 1
+	}
+	if req.Options.MaxRetries > 0 {
+		attempts = req.Options.MaxRetries
+	}
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		emitted := false
+		events, err := driver.GenerateStream(ctx, resolved, req, func(event protocol.Event) error {
+			emitted = true
+			return emit(event)
+		})
+		if err == nil {
+			return events, nil
+		}
+		if emitted {
+			return events, err
 		}
 		lastErr = err
 		if attempt >= attempts {

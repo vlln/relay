@@ -91,6 +91,34 @@ description: child skill
 	}
 }
 
+func TestMaterializeEffectiveProfileMergesComponentsByName(t *testing.T) {
+	root := t.TempDir()
+	agentsRoot := filepath.Join(root, "agents")
+	effectiveRoot := filepath.Join(root, "effective")
+	parentDir := filepath.Join(agentsRoot, "base")
+	childDir := filepath.Join(agentsRoot, "child")
+
+	writeFile(t, filepath.Join(parentDir, "agent.json"), `{"name":"base"}`)
+	writeFile(t, filepath.Join(parentDir, "model.json"), `{"model":"parent-model"}`)
+	writeFile(t, filepath.Join(parentDir, "components", "pty", "tools.json"), `{"from":"parent-pty"}`)
+	writeFile(t, filepath.Join(parentDir, "components", "safety", "hooks.json"), `{"from":"parent-safety"}`)
+	writeFile(t, filepath.Join(childDir, "agent.json"), `{"name":"child","extends":"base"}`)
+	writeFile(t, filepath.Join(childDir, "components", "figma", "mcps.json"), `{"from":"child-figma"}`)
+	writeFile(t, filepath.Join(childDir, "components", "safety", "hooks.json"), `{"from":"child-safety"}`)
+
+	effective, err := MaterializeEffectiveProfile("child", agentsRoot, effectiveRoot)
+	if err != nil {
+		t.Fatalf("MaterializeEffectiveProfile: %v", err)
+	}
+
+	assertContains(t, readFile(t, filepath.Join(effective, "components", "pty", "tools.json")), "parent-pty")
+	assertContains(t, readFile(t, filepath.Join(effective, "components", "figma", "mcps.json")), "child-figma")
+	assertContains(t, readFile(t, filepath.Join(effective, "components", "safety", "hooks.json")), "child-safety")
+	if strings.Contains(readFile(t, filepath.Join(effective, "components", "safety", "hooks.json")), "parent-safety") {
+		t.Fatalf("child component should override parent component with the same name")
+	}
+}
+
 func TestMaterializeEffectiveProfileBuildsSystemPromptInKernel(t *testing.T) {
 	root := t.TempDir()
 	agentsRoot := filepath.Join(root, "agents")
