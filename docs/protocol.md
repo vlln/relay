@@ -32,6 +32,8 @@ declarations under `components/<name>/{tools,hooks,mcps}.json`. Optional
 `prompts/` files are copied into the effective profile and may be referenced by
 `model.json` compaction `promptFiles`. Real provider channels, API keys,
 endpoints, and protocol drivers are handled by the global Provider Gateway.
+Profile inheritance merges components by `components/<name>`; a child profile
+replaces the whole component when it defines the same component name.
 
 Profile `skills/<name>/SKILL.md` files are not copied into the effective profile.
 The materialized profile writes `registry/skills.json` with `name`,
