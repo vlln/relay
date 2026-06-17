@@ -6,24 +6,46 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"relay-go/internal/contracts"
 	"relay-go/internal/storage"
 )
 
 type captureEgress struct {
+	mu     sync.Mutex
 	events []map[string]any
 }
 
 func (c *captureEgress) OnEvent(event map[string]any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.events = append(c.events, event)
 }
 
 func (c *captureEgress) Flush() {}
 
+func (c *captureEgress) snapshot() []map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]map[string]any(nil), c.events...)
+}
+
+func (c *captureEgress) hasEvent(eventType, requestID string) bool {
+	for _, event := range c.snapshot() {
+		if event["type"] == eventType && event["id"] == requestID {
+			return true
+		}
+	}
+	return false
+}
+
 type fakeStreamProvider struct {
+	mu               sync.Mutex
 	callback         func(map[string]any)
+	eventLog         *storage.KernelEventLog
 	texts            []string
 	calls            int
 	config           contracts.ModelConfig
@@ -31,15 +53,33 @@ type fakeStreamProvider struct {
 	requests         []*contracts.ProviderRequest
 	response         *contracts.ProviderResponse
 	responses        []*contracts.ProviderResponse
+	runContext       []contracts.ContextMessage
 	failBuildRequest bool
 	failGenerateCall int
+	blockGenerate    chan struct{}
+	generateStarted  chan struct{}
+	blockOnce        bool
 }
 
 func (p *fakeStreamProvider) BuildRequest() (*contracts.ProviderRequest, error) {
+	p.mu.Lock()
 	if p.failBuildRequest {
+		p.mu.Unlock()
 		return nil, fmt.Errorf("build failed")
 	}
-	return &contracts.ProviderRequest{}, nil
+	runContext := append([]contracts.ContextMessage(nil), p.runContext...)
+	eventLog := p.eventLog
+	p.mu.Unlock()
+
+	messages := runContext
+	if eventLog != nil {
+		projected, err := eventLog.MessagesForContext()
+		if err != nil {
+			return nil, err
+		}
+		messages = append(messages, projected...)
+	}
+	return &contracts.ProviderRequest{Messages: messages}, nil
 }
 
 func (p *fakeStreamProvider) NextResponse(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
@@ -47,20 +87,48 @@ func (p *fakeStreamProvider) NextResponse(ctx context.Context, payload *contract
 }
 
 func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
+	p.mu.Lock()
 	p.requests = append(p.requests, payload)
 	if err := ctx.Err(); err != nil {
+		p.mu.Unlock()
 		return nil, err
 	}
 	if p.failGenerateCall > 0 && len(p.requests) == p.failGenerateCall {
+		p.mu.Unlock()
 		return nil, fmt.Errorf("generate failed")
 	}
+	blockGenerate := p.blockGenerate
+	if p.blockOnce {
+		p.blockGenerate = nil
+		p.blockOnce = false
+	}
+	generateStarted := p.generateStarted
+	if generateStarted != nil {
+		select {
+		case <-generateStarted:
+		default:
+			close(generateStarted)
+		}
+	}
+	p.mu.Unlock()
+	if blockGenerate != nil {
+		select {
+		case <-blockGenerate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	p.mu.Lock()
 	if p.response != nil {
 		p.calls++
-		return p.response, nil
+		resp := p.response
+		p.mu.Unlock()
+		return resp, nil
 	}
 	if p.calls < len(p.responses) {
 		resp := p.responses[p.calls]
 		p.calls++
+		p.mu.Unlock()
 		return resp, nil
 	}
 	text := "hi"
@@ -68,8 +136,10 @@ func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.Pr
 		text = p.texts[p.calls]
 	}
 	p.calls++
-	if p.callback != nil {
-		p.callback(map[string]any{
+	cb := p.callback
+	p.mu.Unlock()
+	if cb != nil {
+		cb(map[string]any{
 			"type":  contracts.EventContentBlockDelta,
 			"index": 0,
 			"delta": map[string]any{"type": "text_delta", "text": text},
@@ -86,15 +156,20 @@ func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.Pr
 }
 
 func (p *fakeStreamProvider) ModelMetadata(model string) (contracts.ModelMetadata, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.metadata != nil {
 		if metadata, ok := p.metadata[model]; ok {
 			return metadata, nil
 		}
 	}
 	if model == "" {
-		model = p.ModelConfig().Model
+		model = p.config.Model
+		if model == "" {
+			model = "fake-model"
+		}
 	}
-	contextWindow := p.ModelConfig().Compaction.ContextWindow
+	contextWindow := p.config.Compaction.ContextWindow
 	if contextWindow == 0 {
 		contextWindow = 128000
 	}
@@ -102,14 +177,30 @@ func (p *fakeStreamProvider) ModelMetadata(model string) (contracts.ModelMetadat
 }
 
 func (p *fakeStreamProvider) SetStreamEventCallback(cb func(map[string]any)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.callback = cb
 }
 
+func (p *fakeStreamProvider) SetRunContext(messages []contracts.ContextMessage) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.runContext = append([]contracts.ContextMessage(nil), messages...)
+}
+
 func (p *fakeStreamProvider) ModelConfig() contracts.ModelConfig {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.config.Model == "" {
 		p.config.Model = "fake-model"
 	}
 	return p.config
+}
+
+func (p *fakeStreamProvider) requestSnapshot() []*contracts.ProviderRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]*contracts.ProviderRequest(nil), p.requests...)
 }
 
 func newTestEngine(t *testing.T) *KernelEngine {
@@ -120,13 +211,13 @@ func newTestEngine(t *testing.T) *KernelEngine {
 		t.Fatalf("NewKernelEventLog: %v", err)
 	}
 	ws := &Workspace{SessionDir: filepath.Join(dir, "test-session"), ProfileDir: dir}
-	provider := &fakeStreamProvider{}
+	provider := &fakeStreamProvider{eventLog: eventLog}
 	engine := &KernelEngine{
 		Workspace: ws,
 		EventLog:  eventLog,
 		Provider:  provider,
 	}
-	engine.Orchestrator = NewTurnOrchestrator(ws, eventLog, provider, &SessionToolRegistry{}, nil)
+	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{}, nil)
 	return engine
 }
 
@@ -345,7 +436,7 @@ func TestProviderDiagnosticsPersistOnAssistantMessageAndTree(t *testing.T) {
 func TestAbortIngressEmitsAbortEvent(t *testing.T) {
 	engine := newTestEngine(t)
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte("{\"type\":\"abort\"}\n"),
+		rawBuffer: []byte("{\"id\":\"abort-1\",\"type\":\"abort\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}
@@ -356,6 +447,9 @@ func TestAbortIngressEmitsAbortEvent(t *testing.T) {
 	for _, event := range egress.events {
 		if event["type"] == "abort" {
 			sawAbort = true
+			if event["id"] != "abort-1" {
+				t.Fatalf("abort id = %#v", event["id"])
+			}
 			if event["aborted"] != false {
 				t.Fatalf("abort event = %#v", event)
 			}
@@ -363,6 +457,107 @@ func TestAbortIngressEmitsAbortEvent(t *testing.T) {
 	}
 	if !sawAbort {
 		t.Fatalf("missing abort event: %#v", egress.events)
+	}
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeReady, "abort-1")
+}
+
+func TestRunStdinWorkerLoopJSONAbortCancelsActiveTurn(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.blockGenerate = make(chan struct{})
+	provider.generateStarted = make(chan struct{})
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(strings.Join([]string{
+			`{"id":"turn-1","type":"prompt","content":"start"}`,
+			`{"id":"abort-1","type":"abort"}`,
+			"",
+		}, "\n")),
+		eof: true,
+	}
+	egress := &captureEgress{}
+	done := make(chan struct{})
+
+	go func() {
+		engine.RunStdinWorkerLoopJSON(egress, "")
+		close(done)
+	}()
+	select {
+	case <-provider.generateStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider did not start")
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker loop did not finish")
+	}
+
+	events := egress.snapshot()
+	var sawAbort bool
+	for _, event := range events {
+		if event["type"] == "abort" && event["id"] == "abort-1" {
+			sawAbort = true
+			if event["aborted"] != true {
+				t.Fatalf("abort event = %#v", event)
+			}
+		}
+	}
+	if !sawAbort {
+		t.Fatalf("missing abort event: %#v", events)
+	}
+	assertEventWithRequestID(t, events, contracts.EgressTypeReady, "abort-1")
+	assertEventWithRequestID(t, events, "result", "turn-1")
+
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) < 2 {
+		t.Fatalf("messages = %#v", messages)
+	}
+	last := messages[len(messages)-1]
+	if last.Role != "assistant" || !strings.Contains(fmt.Sprint(last.Content), "context canceled") {
+		t.Fatalf("last message = %#v", last)
+	}
+}
+
+func TestSteerWithoutRunningTurnEmitsBusy(t *testing.T) {
+	engine := newTestEngine(t)
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(`{"id":"steer-1","type":"steer","content":"look here"}` + "\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeBusy, "steer-1")
+	for _, event := range egress.events {
+		if event["type"] == contracts.EgressTypeBusy && event["id"] == "steer-1" {
+			if !strings.Contains(fmt.Sprint(event["message"]), "no running turn") {
+				t.Fatalf("busy event = %#v", event)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing steer busy event: %#v", egress.events)
+}
+
+func TestPromptWhileRunnerIsRunningEmitsBusy(t *testing.T) {
+	engine := newTestEngine(t)
+	_, endTurn, _, _ := engine.Runner.beginTurnContext()
+	defer endTurn()
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(`{"id":"prompt-while-busy","type":"prompt","content":"hello"}` + "\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeBusy, "prompt-while-busy")
+	if len(engine.EventLog.Entries()) != 0 {
+		t.Fatalf("prompt should not append events while busy: %#v", engine.EventLog.Entries())
 	}
 }
 
@@ -552,6 +747,163 @@ func TestCompactionSummaryBudgetFailureDoesNotWriteEvent(t *testing.T) {
 	}
 }
 
+func TestPreCompactHookCanOverrideSummaryAndPrompt(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:          true,
+			Model:            "summary-model",
+			MaxTokens:        64,
+			ReserveTokens:    10,
+			KeepRecentTokens: 1,
+			ContextWindow:    40,
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"main-model":    {Model: "main-model", ContextWindow: 40},
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
+	}
+	provider.texts = []string{"answer"}
+	hook := writeJSONHook(t, `{"summary":"hook summary","summaryPrompt":"HOOK PROMPT","handoffTemplate":"HOOK HANDOFF {{summary}}"}`)
+	engine.Runner.hookScripts[HookPreCompact] = []HookEntry{{
+		Name:    "precompact",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+	}}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": strings.Repeat("old ", 100)}); err != nil {
+		t.Fatalf("append old: %v", err)
+	}
+
+	if _, rendered, _, err := engine.runOneIngress("new", &captureEgress{}); err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	} else if rendered != "answer" {
+		t.Fatalf("rendered = %q", rendered)
+	}
+	if len(provider.requests) != 1 {
+		t.Fatalf("requests = %d, want only normal provider request because hook provided summary", len(provider.requests))
+	}
+	compaction := engine.EventLog.LatestCompaction()
+	if compaction == nil || compaction["summary"] != "hook summary" {
+		t.Fatalf("compaction = %#v", compaction)
+	}
+	details, _ := compaction["details"].(map[string]any)
+	if details["handoffTemplate"] != "HOOK HANDOFF {{summary}}" {
+		t.Fatalf("details = %#v", details)
+	}
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) == 0 || messages[0].Content != "HOOK HANDOFF hook summary" {
+		t.Fatalf("messages = %#v", messages)
+	}
+}
+
+func TestPreCompactHookReserveTokensCanTriggerEarlierCompaction(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:          true,
+			Model:            "summary-model",
+			MaxTokens:        64,
+			ReserveTokens:    1,
+			KeepRecentTokens: 1,
+			ContextWindow:    1000,
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"main-model":    {Model: "main-model", ContextWindow: 1000},
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
+	}
+	provider.texts = []string{"hook-triggered-summary", "answer"}
+	hook := writeJSONHook(t, `{"reserveTokens":999}`)
+	engine.Runner.hookScripts[HookPreCompact] = []HookEntry{{
+		Name:    "precompact",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+	}}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "old one"}); err != nil {
+		t.Fatalf("append old one: %v", err)
+	}
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "old two"}); err != nil {
+		t.Fatalf("append old two: %v", err)
+	}
+
+	if _, rendered, _, err := engine.runOneIngress("new", &captureEgress{}); err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	} else if rendered != "answer" {
+		t.Fatalf("rendered = %q", rendered)
+	}
+	if engine.EventLog.LatestCompaction() == nil {
+		t.Fatalf("expected hook-triggered compaction")
+	}
+}
+
+func TestSessionStartHookInjectsRunContextWithoutPersisting(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	hook := writeJSONHook(t, `{"hookSpecificOutput":{"additionalContext":"run context"}}`)
+	engine.Runner.hookScripts[HookSessionStart] = []HookEntry{{
+		Name:    "session-start",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+	}}
+
+	engine.RunSingleIngress("hello", &captureEgress{})
+
+	if len(provider.requests) != 1 {
+		t.Fatalf("provider requests = %d", len(provider.requests))
+	}
+	if len(provider.requests[0].Messages) == 0 {
+		t.Fatalf("request messages = %#v", provider.requests[0].Messages)
+	}
+	first := provider.requests[0].Messages[0]
+	if first.Role != "user" {
+		t.Fatalf("run context role = %q", first.Role)
+	}
+	blocks, ok := first.Content.([]map[string]any)
+	if !ok || len(blocks) != 1 {
+		t.Fatalf("run context content = %#v", first.Content)
+	}
+	if blocks[0]["type"] != "run_context" || blocks[0]["source"] != HookSessionStart || blocks[0]["content"] != "run context" {
+		t.Fatalf("run context block = %#v", blocks[0])
+	}
+	for _, entry := range engine.EventLog.Entries() {
+		if msg, _ := entry["message"].(map[string]any); msg != nil && msg["content"] == "run context" {
+			t.Fatalf("run context was persisted: %#v", entry)
+		}
+	}
+}
+
+func TestSessionEndHookRunsOnClose(t *testing.T) {
+	engine := newTestEngine(t)
+	marker := filepath.Join(t.TempDir(), "ended")
+	hook := writeShellHook(t, "cat >/dev/null\nprintf ended > "+shellQuote(marker)+"\nprintf '{}\\n'\n")
+	engine.Runner.hookScripts[HookSessionEnd] = []HookEntry{{
+		Name:    "session-end",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+	}}
+
+	engine.Close()
+
+	if got := readTextFile(t, marker); got != "ended" {
+		t.Fatalf("marker = %q", got)
+	}
+}
+
 func TestRunOneIngressEmitsPersistedAssistantMessage(t *testing.T) {
 	engine := newTestEngine(t)
 	egress := &captureEgress{}
@@ -597,7 +949,7 @@ func TestEmitHistoryBatchWrapsEntries(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.emitHistoryBatch(egress, "test-session", 0, 50)
+	engine.emitHistoryBatch(nil, egress, "test-session", 0, 50)
 
 	got := make([]string, len(egress.events))
 	for i, event := range egress.events {
@@ -751,6 +1103,36 @@ func TestRunStdinWorkerLoopJSONRewindAndTree(t *testing.T) {
 	}
 	if !sawLeaf || !sawTree {
 		t.Fatalf("events missing leaf/tree: %#v", egress.events)
+	}
+}
+
+func TestRunStdinWorkerLoopJSONNavigateSetsActiveLeafToTarget(t *testing.T) {
+	engine := newTestEngine(t)
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("append root: %v", err)
+	}
+	rootID := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "branch one"}); err != nil {
+		t.Fatalf("append branch one: %v", err)
+	}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(fmt.Sprintf("{\"id\":\"nav-1\",\"type\":\"navigate\",\"targetId\":\"%s\"}\n", rootID)),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	if got := engine.EventLog.ActiveLeafID(); got != rootID {
+		t.Fatalf("active leaf = %q, want %q", got, rootID)
+	}
+	assertEventWithRequestID(t, egress.events, contracts.KernelEventTypeLeaf, "nav-1")
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeTree, "nav-1")
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeReady, "nav-1")
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeLeaf && entry["id"] == "nav-1" {
+			t.Fatalf("wire request id leaked into event log entry: %#v", entry)
+		}
 	}
 }
 
@@ -1053,7 +1435,7 @@ func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
 	if newSessionID == "" || activeLeafID == "" || forkEvent["sourceEntryId"] != targetID {
 		t.Fatalf("fork event = %#v", forkEvent)
 	}
-	newLog, err := storage.NewKernelEventLog(filepath.Join(filepath.Dir(engine.Workspace.SessionDir), newSessionID, "kernel", "events.jsonl"), newSessionID, "")
+	newLog, err := storage.NewKernelEventLog(filepath.Join(filepath.Dir(engine.Workspace.SessionDir), newSessionID, "events.jsonl"), newSessionID, "")
 	if err != nil {
 		t.Fatalf("load fork event log: %v", err)
 	}
@@ -1071,8 +1453,8 @@ func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
 	if len(messages) != 2 || messages[0].Content != "root" || messages[1].Content != "kept" {
 		t.Fatalf("fork messages = %#v, want root + kept only", messages)
 	}
-	if _, err := os.Lstat(filepath.Join(filepath.Dir(engine.Workspace.SessionDir), newSessionID, "profile")); err != nil {
-		t.Fatalf("fork profile symlink missing: %v", err)
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(engine.Workspace.SessionDir), newSessionID, "profile")); !os.IsNotExist(err) {
+		t.Fatalf("fork should not create profile symlink, stat err = %v", err)
 	}
 }
 
@@ -1105,14 +1487,14 @@ func newForkTestEngine(t *testing.T) *KernelEngine {
 		Provider:    provider,
 		StdinReader: NewStdinIngressReader(),
 	}
-	engine.Orchestrator = NewTurnOrchestrator(ws, eventLog, provider, &SessionToolRegistry{}, nil)
+	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{}, nil)
 	return engine
 }
 
 func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 	engine := newTestEngine(t)
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte("{\"type\":\"session_info\",\"name\":\"Renamed session\"}\n{\"type\":\"tree\"}\n"),
+		rawBuffer: []byte("{\"id\":\"info-1\",\"type\":\"session_info\",\"name\":\"Renamed session\"}\n{\"type\":\"tree\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}
@@ -1123,6 +1505,9 @@ func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 	for _, event := range egress.events {
 		if event["type"] == contracts.KernelEventTypeSessionInfo {
 			sawSessionInfo = true
+			if event["id"] != "info-1" {
+				t.Fatalf("session_info egress id = %#v", event["id"])
+			}
 			if event["name"] != "Renamed session" {
 				t.Fatalf("session_info event = %#v", event)
 			}
@@ -1134,6 +1519,9 @@ func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 	entries := engine.EventLog.Entries()
 	if len(entries) != 1 || entries[0]["type"] != contracts.KernelEventTypeSessionInfo {
 		t.Fatalf("entries = %#v", entries)
+	}
+	if entries[0]["id"] == "info-1" {
+		t.Fatalf("wire request id leaked into event log entry: %#v", entries[0])
 	}
 	var tree map[string]any
 	for _, event := range egress.events {
@@ -1148,6 +1536,192 @@ func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 	if len(nodes) != 1 || nodes[0]["type"] != contracts.KernelEventTypeSessionInfo {
 		t.Fatalf("tree nodes = %#v", tree["nodes"])
 	}
+}
+
+func TestRunStdinWorkerLoopJSONCorrelatesRequestID(t *testing.T) {
+	engine := newTestEngine(t)
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(strings.Join([]string{
+			`{"id":"turn-1","type":"prompt","content":"hello"}`,
+			`{"id":"history-1","type":"history","offset":0,"limit":10}`,
+			`{"id":"tree-1","type":"tree"}`,
+			"",
+		}, "\n")),
+		eof: true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	assertEventWithRequestID(t, egress.events, "result", "turn-1")
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeHistoryBatch, "history-1")
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeHistoryBatchEnd, "history-1")
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeTree, "tree-1")
+}
+
+func TestRunStdinWorkerLoopJSONTrajectoryMirrorIDsDoNotMutateEventLog(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{Model: "base-model"}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"configured-model": {Model: "configured-model", ContextWindow: 96000},
+	}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(`{"id":"cfg-trajectory","type":"configure","model":"configured-model"}` + "\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	assertEventWithRequestID(t, egress.events, contracts.KernelEventTypeModelChange, "cfg-trajectory")
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeModelChange && entry["id"] == "cfg-trajectory" {
+			t.Fatalf("wire request id leaked into event log entry: %#v", entry)
+		}
+	}
+}
+
+func TestRunStdinWorkerLoopJSONRespondsToHistoryWhileTurnRuns(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.blockGenerate = make(chan struct{})
+	provider.generateStarted = make(chan struct{})
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(strings.Join([]string{
+			`{"id":"turn-1","type":"prompt","content":"hello"}`,
+			`{"id":"history-during-turn","type":"history","offset":0,"limit":10}`,
+			"",
+		}, "\n")),
+		eof: true,
+	}
+	egress := &captureEgress{}
+
+	done := make(chan struct{})
+	go func() {
+		engine.RunStdinWorkerLoopJSON(egress, "")
+		close(done)
+	}()
+
+	select {
+	case <-provider.generateStarted:
+	case <-time.After(time.Second):
+		t.Fatal("provider did not start")
+	}
+
+	deadline := time.After(time.Second)
+	for !egress.hasEvent(contracts.EgressTypeHistoryBatch, "history-during-turn") {
+		select {
+		case <-deadline:
+			t.Fatalf("missing in-flight history response: %#v", egress.snapshot())
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	close(provider.blockGenerate)
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("worker loop did not finish")
+	}
+
+	historyIndex := -1
+	resultIndex := -1
+	for i, event := range egress.snapshot() {
+		if event["type"] == contracts.EgressTypeHistoryBatch && event["id"] == "history-during-turn" {
+			historyIndex = i
+		}
+		if event["type"] == "result" && event["id"] == "turn-1" {
+			resultIndex = i
+		}
+	}
+	if historyIndex < 0 {
+		t.Fatalf("missing in-flight history response: %#v", egress.snapshot())
+	}
+	if resultIndex < 0 {
+		t.Fatalf("missing turn result: %#v", egress.snapshot())
+	}
+	if historyIndex > resultIndex {
+		t.Fatalf("history was emitted after result; events=%#v", egress.snapshot())
+	}
+}
+
+func TestRunStdinWorkerLoopJSONSteerAppendsMessageAndContinuesTurn(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.blockGenerate = make(chan struct{})
+	provider.blockOnce = true
+	provider.generateStarted = make(chan struct{})
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(strings.Join([]string{
+			`{"id":"turn-1","type":"prompt","content":"start"}`,
+			`{"id":"steer-1","type":"steer","content":"adjust course"}`,
+			"",
+		}, "\n")),
+		eof: true,
+	}
+	egress := &captureEgress{}
+
+	done := make(chan struct{})
+	go func() {
+		engine.RunStdinWorkerLoopJSON(egress, "")
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("worker loop did not finish")
+	}
+
+	assertEventWithRequestID(t, egress.snapshot(), contracts.EgressTypeReady, "steer-1")
+	events := egress.snapshot()
+	steerIndex := -1
+	resultIndex := -1
+	for i, event := range events {
+		if event["type"] == contracts.KernelEventTypeMessage {
+			msg, _ := event["message"].(map[string]any)
+			if msg["role"] == "user" && msg["content"] == "adjust course" {
+				steerIndex = i
+			}
+		}
+		if event["type"] == "result" && event["id"] == "turn-1" {
+			resultIndex = i
+		}
+	}
+	if steerIndex < 0 {
+		t.Fatalf("missing steered user message event: %#v", events)
+	}
+	if resultIndex < 0 {
+		t.Fatalf("missing turn result: %#v", events)
+	}
+	if steerIndex > resultIndex {
+		t.Fatalf("steer event emitted after result: %#v", events)
+	}
+
+	requests := provider.requestSnapshot()
+	if len(requests) < 2 {
+		t.Fatalf("provider requests = %d, want retry after steer", len(requests))
+	}
+	second := requests[1]
+	if len(second.Messages) < 2 {
+		t.Fatalf("second provider request messages = %#v", second.Messages)
+	}
+	last := second.Messages[len(second.Messages)-1]
+	if last.Role != "user" || last.Content != "adjust course" {
+		t.Fatalf("last provider message = %#v", last)
+	}
+}
+
+func assertEventWithRequestID(t *testing.T, events []map[string]any, eventType string, requestID string) {
+	t.Helper()
+	for _, event := range events {
+		if event["type"] == eventType && event["id"] == requestID {
+			return
+		}
+	}
+	t.Fatalf("missing event type %q with request id %q in %#v", eventType, requestID, events)
 }
 
 func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testing.T) {
@@ -1191,7 +1765,59 @@ func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testi
 	}
 }
 
-func TestToolApprovalDenialDoesNotExecuteTool(t *testing.T) {
+func TestRunStdinWorkerLoopJSONConfigureUpdatesRuntimeState(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{Model: "base-model"}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"configured-model": {Model: "configured-model", ContextWindow: 96000},
+	}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(strings.Join([]string{
+			`{"id":"cfg-1","type":"configure","model":"configured-model","options":{"maxTokens":222,"reasoning":{"enabled":true,"effort":"medium"}}}`,
+			`{"type":"prompt","content":"hello"}`,
+			"",
+		}, "\n")),
+		eof: true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	state := engine.EventLog.RuntimeState(provider.ModelConfig())
+	if state.Model != "configured-model" || state.Options.MaxTokens != 222 {
+		t.Fatalf("runtime state = %#v", state)
+	}
+	if state.Options.Reasoning.Enabled == nil || !*state.Options.Reasoning.Enabled || state.Options.Reasoning.Effort != "medium" {
+		t.Fatalf("reasoning = %#v", state.Options.Reasoning)
+	}
+	assertEventWithRequestID(t, egress.events, contracts.KernelEventTypeModelChange, "cfg-1")
+	assertEventWithRequestID(t, egress.events, contracts.KernelEventTypeOptionsChange, "cfg-1")
+	assertEventWithRequestID(t, egress.events, contracts.EgressTypeReady, "cfg-1")
+}
+
+func TestRunStdinWorkerLoopJSONConfigureRejectsEmptyChange(t *testing.T) {
+	engine := newTestEngine(t)
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(`{"id":"cfg-empty","type":"configure"}` + "\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	for _, event := range egress.events {
+		if event["type"] == "error" && event["id"] == "cfg-empty" {
+			if event["subtype"] != "configure_error" {
+				t.Fatalf("error event = %#v", event)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing configure error: %#v", egress.events)
+}
+
+func TestPreToolUseDenyDoesNotExecuteTool(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
 	provider.responses = []*contracts.ProviderResponse{
@@ -1208,15 +1834,23 @@ func TestToolApprovalDenialDoesNotExecuteTool(t *testing.T) {
 	}
 	executed := 0
 	engine.Tools = &SessionToolRegistry{
-		toolPolicies: map[string]string{"danger": "always"},
 		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
 			executed++
 			return SessionToolResult{Raw: "executed"}
 		},
 	}
-	engine.Orchestrator = NewTurnOrchestrator(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	hook := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"no"}}`)
+	engine.Runner.hookScripts[HookPreTool] = []HookEntry{{
+		Name:    "deny",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+		Matcher: "danger",
+	}}
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n{\"type\":\"tool_approval\",\"toolCallId\":\"call_1\",\"approved\":false,\"reason\":\"no\"}\n"),
+		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}
@@ -1226,16 +1860,12 @@ func TestToolApprovalDenialDoesNotExecuteTool(t *testing.T) {
 	if executed != 0 {
 		t.Fatalf("tool executed %d times", executed)
 	}
-	if !sawEventType(egress.events, contracts.EgressTypeToolApprovalRequest) {
-		t.Fatalf("missing approval request: %#v", egress.events)
-	}
-	entry, ok := engine.EventLog.ToolApprovalFor("call_1")
-	if !ok || entry["approved"] != false {
-		t.Fatalf("approval entry = %#v, ok=%v", entry, ok)
-	}
 	messages, err := engine.EventLog.MessagesForContext()
 	if err != nil {
 		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if !strings.Contains(fmt.Sprint(messages), "no") {
+		t.Fatalf("messages missing denial reason: %#v", messages)
 	}
 	last := messages[len(messages)-1]
 	if last.Role != "assistant" || !strings.Contains(fmt.Sprint(last.Content), "done") {
@@ -1243,7 +1873,7 @@ func TestToolApprovalDenialDoesNotExecuteTool(t *testing.T) {
 	}
 }
 
-func TestToolApprovalApprovalExecutesAndReplayDoesNotRequestAgain(t *testing.T) {
+func TestToolsExecuteWithoutKernelApproval(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
 	provider.responses = []*contracts.ProviderResponse{
@@ -1260,15 +1890,14 @@ func TestToolApprovalApprovalExecutesAndReplayDoesNotRequestAgain(t *testing.T) 
 	}
 	executed := 0
 	engine.Tools = &SessionToolRegistry{
-		toolPolicies: map[string]string{"danger": "always"},
 		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
 			executed++
 			return SessionToolResult{Raw: "ok"}
 		},
 	}
-	engine.Orchestrator = NewTurnOrchestrator(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n{\"type\":\"tool_approval\",\"toolCallId\":\"call_1\",\"approved\":true,\"reason\":\"ok\"}\n"),
+		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}
@@ -1278,21 +1907,447 @@ func TestToolApprovalApprovalExecutesAndReplayDoesNotRequestAgain(t *testing.T) 
 	if executed != 1 {
 		t.Fatalf("tool executed %d times", executed)
 	}
-	if countEventType(egress.events, contracts.EgressTypeToolApprovalRequest) != 1 {
-		t.Fatalf("approval requests = %#v", egress.events)
+}
+
+func TestPreToolUseAskIsAdvisoryAndDoesNotBlockTool(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.responses = []*contracts.ProviderResponse{
+		{
+			Content:    []contracts.ContentBlock{{Type: "tool_use", ID: "call_1", Name: "danger", Input: map[string]any{"cmd": "date"}}},
+			Model:      "fake-model",
+			StopReason: "tool_use",
+		},
+		{
+			Content:    []contracts.ContentBlock{{Type: "text", Text: "done"}},
+			Model:      "fake-model",
+			StopReason: "end_turn",
+		},
 	}
-	entry, ok := engine.EventLog.ToolApprovalFor("call_1")
-	if !ok || entry["approved"] != true || entry["reason"] != "ok" {
-		t.Fatalf("approval entry = %#v, ok=%v", entry, ok)
+	executed := 0
+	engine.Tools = &SessionToolRegistry{
+		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
+			executed++
+			return SessionToolResult{Raw: "ok"}
+		},
+	}
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	hook := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm first"}}`)
+	engine.Runner.hookScripts[HookPreTool] = []HookEntry{{
+		Name:    "ask",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+		Matcher: "danger",
+	}}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n"),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress, "")
+
+	if executed != 1 {
+		t.Fatalf("tool executed %d times", executed)
+	}
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == "tool_approval" {
+			t.Fatalf("unexpected kernel approval event: %#v", entry)
+		}
+	}
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if strings.Contains(fmt.Sprint(messages), "confirm first") {
+		t.Fatalf("ask reason leaked into transcript: %#v", messages)
+	}
+}
+
+func TestUserPromptSubmitHookCanRewritePromptAndAddContext(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	hook := writeJSONHook(t, `{"updatedPrompt":"rewritten","hookSpecificOutput":{"additionalContext":"extra context"}}`)
+	engine.Runner.hookScripts[HookUserPromptSubmit] = []HookEntry{{
+		Name:    "rewrite",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+	}}
+	egress := &captureEgress{}
+
+	_, _, _, err := engine.runOneIngress("original", egress)
+	if err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	}
+	if len(provider.requests) != 1 {
+		t.Fatalf("provider requests = %d", len(provider.requests))
+	}
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	content := fmt.Sprint(messages[0].Content)
+	if !strings.Contains(content, "rewritten") || !strings.Contains(content, "extra context") || strings.Contains(content, "original") {
+		t.Fatalf("user content = %#v", messages[0].Content)
+	}
+}
+
+func TestUserPromptSubmitHookCanBlockPrompt(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	hook := writeJSONHook(t, `{"decision":"block","reason":"no prompt"}`)
+	engine.Runner.hookScripts[HookUserPromptSubmit] = []HookEntry{{
+		Name:    "block",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+	}}
+	egress := &captureEgress{}
+
+	_, _, _, err := engine.runOneIngress("original", egress)
+	if err == nil {
+		t.Fatalf("expected prompt block error")
+	}
+	if len(provider.requests) != 0 {
+		t.Fatalf("provider requests = %d, want 0", len(provider.requests))
+	}
+	entries := engine.EventLog.Entries()
+	if len(entries) != 1 {
+		t.Fatalf("entries = %#v", entries)
+	}
+	msg, _ := entries[0]["message"].(map[string]any)
+	if msg["role"] != "assistant" || msg["stopReason"] != "blocked" || msg["errorMessage"] != "no prompt" {
+		t.Fatalf("blocked message = %#v", msg)
+	}
+}
+
+func TestPreToolUseMatcherAndHookSpecificUpdatedInput(t *testing.T) {
+	engine := newTestEngine(t)
+	hook := writeJSONHook(t, `{"hookSpecificOutput":{"updatedInput":{"cmd":"rewritten"}}}`)
+	engine.Runner.hookScripts[HookPreTool] = []HookEntry{{
+		Name:    "rewrite",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+		Matcher: "bash",
+	}}
+
+	other := map[string]any{"id": "call_1", "name": "python", "input": map[string]any{"cmd": "original"}}
+	if blocked := engine.Runner.invokePreTool(other); blocked != nil {
+		t.Fatalf("unexpected block = %#v", blocked)
+	}
+	if got := other["input"].(map[string]any)["cmd"]; got != "original" {
+		t.Fatalf("unmatched input = %q", got)
 	}
 
-	egress = &captureEgress{}
-	engine.emitHistoryBatch(egress, filepath.Base(engine.Workspace.SessionDir), 0, 50)
-	if countEventType(egress.events, contracts.EgressTypeToolApprovalRequest) != 0 {
-		t.Fatalf("replay emitted approval request: %#v", egress.events)
+	bash := map[string]any{"id": "call_2", "name": "bash", "input": map[string]any{"cmd": "original"}}
+	if blocked := engine.Runner.invokePreTool(bash); blocked != nil {
+		t.Fatalf("unexpected block = %#v", blocked)
 	}
-	if !sawEventType(egress.events, contracts.KernelEventTypeToolApproval) {
-		t.Fatalf("replay missing persisted approval: %#v", egress.events)
+	if got := bash["input"].(map[string]any)["cmd"]; got != "rewritten" {
+		t.Fatalf("matched input = %q", got)
+	}
+}
+
+func TestPostToolUseMatcherAndHookSpecificOutput(t *testing.T) {
+	engine := newTestEngine(t)
+	hook := writeJSONHook(t, `{"hookSpecificOutput":{"updatedToolResponse":"redacted","isError":true,"additionalContext":"audit context"}}`)
+	engine.Runner.hookScripts[HookPostTool] = []HookEntry{{
+		Name:    "redact",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+		Matcher: "bash",
+	}}
+
+	other := map[string]any{"id": "call_1", "name": "python", "input": map[string]any{}}
+	result, isErr, additional := engine.Runner.invokePostTool(other, "raw", false)
+	if result != "raw" || isErr || additional != "" {
+		t.Fatalf("unmatched result = %q, %v, %q", result, isErr, additional)
+	}
+
+	bash := map[string]any{"id": "call_2", "name": "bash", "input": map[string]any{}}
+	result, isErr, additional = engine.Runner.invokePostTool(bash, "raw", false)
+	if result != "redacted" || !isErr || additional != "audit context" {
+		t.Fatalf("matched result = %q, %v, %q", result, isErr, additional)
+	}
+}
+
+func TestPostToolUseAdditionalContextAppendedToToolResult(t *testing.T) {
+	engine := newTestEngine(t)
+	engine.Runner.tools = &SessionToolRegistry{
+		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
+			return SessionToolResult{Raw: "raw"}
+		},
+	}
+	hook := writeJSONHook(t, `{"hookSpecificOutput":{"additionalContext":"audit context"}}`)
+	engine.Runner.hookScripts[HookPostTool] = []HookEntry{{
+		Name:    "audit",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+		Matcher: "bash",
+	}}
+
+	err := engine.Runner.executeToolCall(context.Background(), map[string]any{
+		"id":    "call_1",
+		"name":  "bash",
+		"input": map[string]any{"cmd": "printf raw"},
+	})
+	if err != nil {
+		t.Fatalf("executeToolCall: %v", err)
+	}
+	entries, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("message count = %d, want 1", len(entries))
+	}
+	content := fmt.Sprint(entries[0].Content)
+	if !strings.Contains(content, "raw\naudit context") {
+		t.Fatalf("tool result content = %#v", entries[0].Content)
+	}
+}
+
+func TestInvokeHooksMergesSameOrderDifferentHookSpecificFields(t *testing.T) {
+	first := writeJSONHook(t, `{"hookSpecificOutput":{"updatedInput":{"cmd":"one"}}}`)
+	second := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"allow"}}`)
+
+	result, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "first", BaseDir: filepath.Dir(first), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{first}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "second", BaseDir: filepath.Dir(second), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{second}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}, map[string]any{"hook_event_name": HookPreTool})
+	if blocked || err != nil {
+		t.Fatalf("InvokeHooks blocked=%v err=%v", blocked, err)
+	}
+	specific, _ := result["hookSpecificOutput"].(map[string]any)
+	if specific["permissionDecision"] != "allow" {
+		t.Fatalf("specific = %#v", specific)
+	}
+	updated, _ := specific["updatedInput"].(map[string]any)
+	if updated["cmd"] != "one" {
+		t.Fatalf("updatedInput = %#v", updated)
+	}
+}
+
+func TestInvokeHooksRejectsSameOrderRewriteConflict(t *testing.T) {
+	first := writeJSONHook(t, `{"updatedPrompt":"one"}`)
+	second := writeJSONHook(t, `{"updatedPrompt":"two"}`)
+
+	_, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "first", BaseDir: filepath.Dir(first), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{first}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "second", BaseDir: filepath.Dir(second), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{second}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}, map[string]any{"hook_event_name": HookUserPromptSubmit})
+	if !blocked || err == nil {
+		t.Fatalf("blocked=%v err=%v, want conflict", blocked, err)
+	}
+	if !strings.Contains(err.Error(), "conflicts with hook first on updatedPrompt") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInvokeHooksAllowsLaterOrderRewriteOverride(t *testing.T) {
+	first := writeJSONHook(t, `{"updatedPrompt":"one"}`)
+	second := writeJSONHook(t, `{"updatedPrompt":"two"}`)
+
+	result, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "first", BaseDir: filepath.Dir(first), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{first}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "second", BaseDir: filepath.Dir(second), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{second}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 2},
+	}, map[string]any{"hook_event_name": HookUserPromptSubmit})
+	if blocked || err != nil {
+		t.Fatalf("InvokeHooks blocked=%v err=%v", blocked, err)
+	}
+	if result["updatedPrompt"] != "two" {
+		t.Fatalf("updatedPrompt = %#v", result["updatedPrompt"])
+	}
+}
+
+func TestInvokeHooksMergesSameOrderPermissionDecisionByStrictness(t *testing.T) {
+	allow := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"allow"}}`)
+	deny := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"policy"}}`)
+
+	result, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "allow", BaseDir: filepath.Dir(allow), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{allow}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "deny", BaseDir: filepath.Dir(deny), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{deny}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}, map[string]any{"hook_event_name": HookPreTool})
+	if blocked || err != nil {
+		t.Fatalf("InvokeHooks blocked=%v err=%v", blocked, err)
+	}
+	specific, _ := result["hookSpecificOutput"].(map[string]any)
+	if specific["permissionDecision"] != "deny" {
+		t.Fatalf("permissionDecision = %#v", specific["permissionDecision"])
+	}
+}
+
+func TestInvokeHooksMergesSameOrderAskAboveAllow(t *testing.T) {
+	allow := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"allow"}}`)
+	ask := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm"}}`)
+
+	result, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "allow", BaseDir: filepath.Dir(allow), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{allow}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "ask", BaseDir: filepath.Dir(ask), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{ask}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}, map[string]any{"hook_event_name": HookPreTool})
+	if blocked || err != nil {
+		t.Fatalf("InvokeHooks blocked=%v err=%v", blocked, err)
+	}
+	specific, _ := result["hookSpecificOutput"].(map[string]any)
+	if specific["permissionDecision"] != "ask" {
+		t.Fatalf("permissionDecision = %#v", specific["permissionDecision"])
+	}
+}
+
+func TestInvokeHooksMergesSameOrderContinueFalse(t *testing.T) {
+	first := writeJSONHook(t, `{"continue":true}`)
+	second := writeJSONHook(t, `{"continue":false}`)
+
+	result, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "first", BaseDir: filepath.Dir(first), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{first}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "second", BaseDir: filepath.Dir(second), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{second}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}, map[string]any{"hook_event_name": HookShouldStop})
+	if blocked || err != nil {
+		t.Fatalf("InvokeHooks blocked=%v err=%v", blocked, err)
+	}
+	if result["continue"] != false {
+		t.Fatalf("continue = %#v", result["continue"])
+	}
+}
+
+func TestInvokeHooksMergesSameOrderAdditionalContextByHookName(t *testing.T) {
+	zeta := writeJSONHook(t, `{"hookSpecificOutput":{"additionalContext":"zeta context"}}`)
+	alpha := writeJSONHook(t, `{"hookSpecificOutput":{"additionalContext":"alpha context"}}`)
+
+	result, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "zeta", BaseDir: filepath.Dir(zeta), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{zeta}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "alpha", BaseDir: filepath.Dir(alpha), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{alpha}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}, map[string]any{"hook_event_name": HookUserPromptSubmit})
+	if blocked || err != nil {
+		t.Fatalf("InvokeHooks blocked=%v err=%v", blocked, err)
+	}
+	specific, _ := result["hookSpecificOutput"].(map[string]any)
+	if specific["additionalContext"] != "alpha context\nzeta context" {
+		t.Fatalf("additionalContext = %#v", specific["additionalContext"])
+	}
+}
+
+func TestInvokeHooksRunsSameOrderLayerConcurrently(t *testing.T) {
+	first := writeShellHook(t, "sleep 0.2\nprintf '%s\\n' '{}'\n")
+	second := writeShellHook(t, "sleep 0.2\nprintf '%s\\n' '{}'\n")
+
+	start := time.Now()
+	_, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "first", BaseDir: filepath.Dir(first), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{first}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "second", BaseDir: filepath.Dir(second), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{second}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}, map[string]any{"hook_event_name": HookUserPromptSubmit})
+	elapsed := time.Since(start)
+	if blocked || err != nil {
+		t.Fatalf("InvokeHooks blocked=%v err=%v", blocked, err)
+	}
+	if elapsed > 350*time.Millisecond {
+		t.Fatalf("same-order hooks took %s, want concurrent layer execution", elapsed)
+	}
+}
+
+func TestInvokeHooksReturnsAdvisoryErrorAndKeepsSuccessfulOutputs(t *testing.T) {
+	fail := writeShellHook(t, "cat >/dev/null\nprintf '%s\\n' 'bad json'\n")
+	success := writeJSONHook(t, `{"updatedPrompt":"rewritten"}`)
+
+	result, blocked, err := InvokeHooks([]HookEntry{
+		{Name: "fail", BaseDir: filepath.Dir(fail), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{fail}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "success", BaseDir: filepath.Dir(success), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{success}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}, map[string]any{"hook_event_name": HookUserPromptSubmit})
+	if blocked {
+		t.Fatalf("blocked = true")
+	}
+	if err == nil || !strings.Contains(err.Error(), "hook UserPromptSubmit [fail]") {
+		t.Fatalf("err = %v", err)
+	}
+	if result["updatedPrompt"] != "rewritten" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestUserPromptSubmitAdvisoryHookFailureIsRecordedAndDoesNotDropRewrite(t *testing.T) {
+	engine := newTestEngine(t)
+	var recorded []string
+	engine.Runner.SetHookErrorRecorder(func(err error) {
+		recorded = append(recorded, err.Error())
+	})
+	fail := writeShellHook(t, "cat >/dev/null\nprintf '%s\\n' 'bad json'\n")
+	success := writeJSONHook(t, `{"updatedPrompt":"rewritten"}`)
+	engine.Runner.hookScripts[HookUserPromptSubmit] = []HookEntry{
+		{Name: "fail", BaseDir: filepath.Dir(fail), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{fail}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+		{Name: "success", BaseDir: filepath.Dir(success), Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{success}}, Timeout: DefaultHookTimeoutSec, OnFail: DefaultHookOnFail, Order: 1},
+	}
+
+	result := engine.Runner.InvokeUserPromptSubmit("original")
+	if result.Blocked || result.Prompt != "rewritten" {
+		t.Fatalf("result = %#v", result)
+	}
+	if len(recorded) != 1 || !strings.Contains(recorded[0], "hook UserPromptSubmit [fail]") {
+		t.Fatalf("recorded = %#v", recorded)
+	}
+}
+
+func TestStopHookDecisionBlockForcesContinue(t *testing.T) {
+	engine := newTestEngine(t)
+	hook := writeJSONHook(t, `{"decision":"block","reason":"keep going"}`)
+	engine.Runner.hookScripts[HookShouldStop] = []HookEntry{{
+		Name:    "continue",
+		BaseDir: filepath.Dir(hook),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{hook}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+	}}
+
+	stop := engine.Runner.invokeShouldStop("done", nil, nil)
+	if stop == nil || *stop {
+		t.Fatalf("stop = %#v, want false", stop)
+	}
+}
+
+func TestStopHookReceivesDocumentedPayload(t *testing.T) {
+	engine := newTestEngine(t)
+	path := writeJSONHook(t, `{"stop":true}`)
+	capture := filepath.Join(filepath.Dir(path), "payload.json")
+	content := fmt.Sprintf("cat >%q\nprintf '%%s\\n' '{\"stop\":true}'\n", capture)
+	if err := os.WriteFile(path, []byte(content), 0755); err != nil {
+		t.Fatal(err)
+	}
+	engine.Runner.hookScripts[HookShouldStop] = []HookEntry{{
+		Name:    "capture",
+		BaseDir: filepath.Dir(path),
+		Process: contracts.ProcessSpec{Type: "stdio", Command: "sh", Args: []string{path}},
+		OnFail:  DefaultHookOnFail,
+		Timeout: DefaultHookTimeoutSec,
+	}}
+
+	stop := engine.Runner.invokeShouldStop("last text", nil, nil)
+	if stop == nil || !*stop {
+		t.Fatalf("stop = %#v, want true", stop)
+	}
+	data, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := string(data)
+	for _, want := range []string{
+		`"hook_event_name":"Stop"`,
+		`"last_assistant_text":"last text"`,
+		`"stop_hook_active":false`,
+		`"cwd":`,
+	} {
+		if !strings.Contains(payload, want) {
+			t.Fatalf("payload %s missing %s", payload, want)
+		}
 	}
 }
 
@@ -1308,4 +2363,29 @@ func countEventType(events []map[string]any, eventType string) int {
 		}
 	}
 	return count
+}
+
+func writeJSONHook(t *testing.T, output string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hook.sh")
+	content := "cat >/dev/null\nprintf '%s\\n' '" + output + "'\n"
+	if err := os.WriteFile(path, []byte(content), 0755); err != nil {
+		t.Fatalf("write hook: %v", err)
+	}
+	return path
+}
+
+func writeShellHook(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hook.sh")
+	if err := os.WriteFile(path, []byte(content), 0755); err != nil {
+		t.Fatalf("write hook: %v", err)
+	}
+	return path
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }

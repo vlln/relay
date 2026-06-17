@@ -24,11 +24,71 @@ type CompactionManager struct {
 	provider    contracts.ProviderProtocol
 	config      contracts.ModelConfig
 	profileRoot string
+	hooks       []HookEntry
 	trace       func(string)
 }
 
 func NewCompactionManager(eventLog *storage.KernelEventLog, provider contracts.ProviderProtocol, cfg contracts.ModelConfig, profileRoot string, trace func(string)) *CompactionManager {
 	return &CompactionManager{eventLog: eventLog, provider: provider, config: cfg, profileRoot: profileRoot, trace: trace}
+}
+
+func (m *CompactionManager) WithHooks(hooks []HookEntry) *CompactionManager {
+	m.hooks = hooks
+	return m
+}
+
+type preCompactHookResult struct {
+	ReserveTokens    int
+	KeepRecentTokens int
+	SummaryPrompt    string
+	HandoffTemplate  string
+	Summary          string
+}
+
+func (m *CompactionManager) invokePreCompactHook(messages []map[string]any, firstKeptID string, tokensBefore int, previousSummary string, defaultSummaryPrompt string) preCompactHookResult {
+	if len(m.hooks) == 0 {
+		return preCompactHookResult{}
+	}
+	payload := map[string]any{
+		"hook_event_name":       HookPreCompact,
+		"session_id":            m.eventLog.SessionID(),
+		"cwd":                   m.eventLog.CWD(),
+		"trigger":               "auto",
+		"messages_to_summarize": messages,
+		"first_kept_id":         firstKeptID,
+		"tokens_before":         tokensBefore,
+		"previous_summary":      previousSummary,
+		"summaryPrompt":         defaultSummaryPrompt,
+	}
+	result, blocked, err := InvokeHooks(m.hooks, payload)
+	if blocked {
+		m.tracef("precompact hook ignored: %v", err)
+		return preCompactHookResult{}
+	}
+	if err != nil {
+		m.tracef("precompact hook advisory failure: %v", err)
+	}
+	var out preCompactHookResult
+	if v, ok := result["reserveTokens"]; ok {
+		if n, ok := toInt(v); ok && n > 0 {
+			out.ReserveTokens = n
+		}
+	}
+	if v, ok := result["keepRecentTokens"]; ok {
+		if n, ok := toInt(v); ok && n > 0 {
+			out.KeepRecentTokens = n
+		}
+	}
+	if v, _ := result["summaryPrompt"].(string); strings.TrimSpace(v) != "" {
+		out.SummaryPrompt = v
+	}
+	if v, _ := result["handoffTemplate"].(string); strings.TrimSpace(v) != "" {
+		out.HandoffTemplate = v
+	}
+	if v, _ := result["summary"].(string); strings.TrimSpace(v) != "" {
+		out.Summary = v
+	}
+	return out
 }
 
 func (m *CompactionManager) CompactIfNeeded() (bool, error) {
@@ -50,10 +110,6 @@ func (m *CompactionManager) CompactIfNeeded() (bool, error) {
 	if err != nil {
 		m.tracef("compaction metadata fallback for %s: %s", m.config.Model, err.Error())
 	}
-	if contextTokens <= mainMetadata.ContextWindow-cfg.ReserveTokens {
-		return false, nil
-	}
-
 	cutIndex := firstKeptIndexByTokens(messageEntries, cfg.KeepRecentTokens)
 	if cutIndex <= 0 || cutIndex >= len(messageEntries) {
 		return false, nil
@@ -71,6 +127,36 @@ func (m *CompactionManager) CompactIfNeeded() (bool, error) {
 	if strings.TrimSpace(serialized) == "" {
 		return false, nil
 	}
+	priorSummary, _ := latestCompaction["summary"].(string)
+	hookResult := m.invokePreCompactHook(toSummarize, firstKeptID, contextTokens, priorSummary, prompts.Summary)
+	if hookResult.ReserveTokens > 0 {
+		cfg.ReserveTokens = hookResult.ReserveTokens
+	}
+	if contextTokens <= mainMetadata.ContextWindow-cfg.ReserveTokens {
+		return false, nil
+	}
+	if hookResult.KeepRecentTokens > 0 && hookResult.KeepRecentTokens != cfg.KeepRecentTokens {
+		cfg.KeepRecentTokens = hookResult.KeepRecentTokens
+		cutIndex = firstKeptIndexByTokens(messageEntries, cfg.KeepRecentTokens)
+		if cutIndex <= 0 || cutIndex >= len(messageEntries) {
+			return false, nil
+		}
+		firstKeptID, _ = messageEntries[cutIndex]["id"].(string)
+		if firstKeptID == "" {
+			return false, nil
+		}
+		toSummarize = messageEntries[:cutIndex]
+		serialized, truncated = serializeConversationForCompaction(toSummarize, relaycompaction.DefaultToolResultMaxChars)
+		if strings.TrimSpace(serialized) == "" {
+			return false, nil
+		}
+	}
+	if hookResult.SummaryPrompt != "" {
+		prompts.Summary = hookResult.SummaryPrompt
+	}
+	if hookResult.HandoffTemplate != "" {
+		prompts.Handoff = hookResult.HandoffTemplate
+	}
 
 	summaryModel := cfg.Model
 	if summaryModel == "" {
@@ -80,7 +166,6 @@ func (m *CompactionManager) CompactIfNeeded() (bool, error) {
 	if err != nil {
 		m.tracef("compaction metadata fallback for %s: %s", summaryModel, err.Error())
 	}
-	priorSummary, _ := latestCompaction["summary"].(string)
 	prompt := buildCompactionPrompt(prompts.Summary, priorSummary, serialized)
 	inputTokens := relaycompaction.ApproxTokensText(prompt)
 	summaryInputBudget := summaryMetadata.ContextWindow - cfg.MaxTokens - defaultCompactionSummaryInputReserve
@@ -91,29 +176,37 @@ func (m *CompactionManager) CompactIfNeeded() (bool, error) {
 		return false, fmt.Errorf("summary input tokens %d exceed budget %d for model %s", inputTokens, summaryInputBudget, summaryModel)
 	}
 
-	req := &contracts.ProviderRequest{
-		Model:  summaryModel,
-		System: relaycompaction.DefaultSummarySystemPrompt,
-		Messages: []contracts.ContextMessage{
-			{Role: "user", Content: prompt},
-		},
-		MaxTokens: cfg.MaxTokens,
-		Options:   compactionOptions(cfg),
-	}
-	response, err := m.provider.Generate(context.Background(), req)
-	if err != nil {
-		return false, err
-	}
-	summary := strings.TrimSpace(textFromResponse(response))
+	responseModel := summaryModel
+	summary := strings.TrimSpace(hookResult.Summary)
 	if summary == "" {
-		return false, fmt.Errorf("summary provider returned empty summary")
+		req := &contracts.ProviderRequest{
+			Model:  summaryModel,
+			System: relaycompaction.DefaultSummarySystemPrompt,
+			Messages: []contracts.ContextMessage{
+				{Role: "user", Content: prompt},
+			},
+			MaxTokens: cfg.MaxTokens,
+			Options:   compactionOptions(cfg),
+		}
+		response, err := m.provider.Generate(context.Background(), req)
+		if err != nil {
+			return false, err
+		}
+		responseModel = response.Model
+		summary = strings.TrimSpace(textFromResponse(response))
+		if summary == "" {
+			return false, fmt.Errorf("summary provider returned empty summary")
+		}
 	}
 	details := map[string]any{
 		"inputTokens": inputTokens,
 		"truncated":   truncated,
 		"chunks":      1,
 	}
-	if err := m.eventLog.AppendCompaction(summary, firstKeptID, response.Model, contextTokens, len(messageEntries), details); err != nil {
+	if strings.TrimSpace(prompts.Handoff) != "" && prompts.Handoff != relaycompaction.DefaultHandoffTemplate {
+		details["handoffTemplate"] = prompts.Handoff
+	}
+	if err := m.eventLog.AppendCompaction(summary, firstKeptID, responseModel, contextTokens, len(messageEntries), details); err != nil {
 		return false, err
 	}
 	m.tracef("compaction appended: firstKeptEntryId=%s messages=%d approxTokens=%d inputTokens=%d", firstKeptID, len(messageEntries), contextTokens, inputTokens)
@@ -323,10 +416,9 @@ func normalizeCompactionConfig(model contracts.ModelConfig) contracts.Compaction
 
 func compactionOptions(cfg contracts.CompactionConfig) contracts.ModelOptions {
 	return contracts.ModelOptions{
-		MaxTokens:       cfg.MaxTokens,
-		Sampling:        cfg.Options.Sampling,
-		Reasoning:       cfg.Options.Reasoning,
-		ProviderOptions: cfg.Options.ProviderOptions,
+		MaxTokens: cfg.MaxTokens,
+		Sampling:  cfg.Options.Sampling,
+		Reasoning: cfg.Options.Reasoning,
 	}
 }
 

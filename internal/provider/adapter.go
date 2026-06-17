@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	relaycompaction "relay-go/internal/compaction"
@@ -39,10 +40,13 @@ type GatewayProvider struct {
 	retryPolicy    RetryPolicy
 	eventLog       *storage.KernelEventLog
 	streamStore    *storage.AppendOnlyRecordStore
-	errorLogDir    string
+	errorLogFile   string
 	tools          []contracts.ToolDefinition
+	runContext     []contracts.ContextMessage
 	streamCallback func(map[string]any)
-	invoker        ipc.SubprocessInvoker
+	supervisor     *ipc.ResidentStdioProcessSupervisor
+	channel        *ipc.JsonlChannel
+	mu             sync.Mutex
 }
 
 func NewGatewayProvider(
@@ -50,7 +54,7 @@ func NewGatewayProvider(
 	systemFile string,
 	eventLog *storage.KernelEventLog,
 	streamStore *storage.AppendOnlyRecordStore,
-	errorLogDir string,
+	errorLogFile string,
 	tools []contracts.ToolDefinition,
 ) (*GatewayProvider, error) {
 	modelConfig, err := readModelConfig(modelFile)
@@ -61,17 +65,46 @@ func NewGatewayProvider(
 	if err != nil {
 		return nil, err
 	}
-	return &GatewayProvider{
-		gateway:     gateway,
-		baseDir:     filepath.Dir(configPath),
-		modelConfig: modelConfig,
-		systemFile:  systemFile,
-		retryPolicy: retry,
-		eventLog:    eventLog,
-		streamStore: streamStore,
-		errorLogDir: errorLogDir,
-		tools:       tools,
-	}, nil
+	p := &GatewayProvider{
+		gateway:      gateway,
+		baseDir:      filepath.Dir(configPath),
+		modelConfig:  modelConfig,
+		systemFile:   systemFile,
+		retryPolicy:  retry,
+		eventLog:     eventLog,
+		streamStore:  streamStore,
+		errorLogFile: errorLogFile,
+		tools:        tools,
+	}
+	if err := p.startGateway(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *GatewayProvider) startGateway() error {
+	p.supervisor = ipc.NewResidentStdioProcessSupervisor(
+		p.gateway.Argv(p.baseDir),
+		p.gateway.EnvPairs(nil),
+		p.gateway.WorkingDir(p.baseDir),
+		"",
+	)
+	channel, err := p.supervisor.Start()
+	if err != nil {
+		return fmt.Errorf("start provider gateway: %w", err)
+	}
+	p.channel = channel
+	return nil
+}
+
+func (p *GatewayProvider) Close() error {
+	if p.supervisor == nil {
+		return nil
+	}
+	err := p.supervisor.Stop()
+	p.supervisor = nil
+	p.channel = nil
+	return err
 }
 
 func (p *GatewayProvider) SetStreamEventCallback(cb func(map[string]any)) {
@@ -80,6 +113,10 @@ func (p *GatewayProvider) SetStreamEventCallback(cb func(map[string]any)) {
 
 func (p *GatewayProvider) ModelConfig() contracts.ModelConfig {
 	return p.modelConfig
+}
+
+func (p *GatewayProvider) SetRunContext(messages []contracts.ContextMessage) {
+	p.runContext = append([]contracts.ContextMessage(nil), messages...)
 }
 
 func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
@@ -95,6 +132,9 @@ func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read messages: %w", err)
 	}
+	if len(p.runContext) > 0 {
+		messages = append(append([]contracts.ContextMessage(nil), p.runContext...), messages...)
+	}
 	runtimeConfig := p.eventLog.RuntimeState(p.modelConfig)
 	options := runtimeConfig.Options
 	maxTokens := options.MaxTokens
@@ -104,11 +144,30 @@ func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
 	return &contracts.ProviderRequest{
 		System:    systemPrompt,
 		Messages:  messages,
-		Tools:     p.tools,
+		Tools:     normalizeProviderTools(p.tools),
 		Model:     runtimeConfig.Model,
 		MaxTokens: maxTokens,
 		Options:   options,
 	}, nil
+}
+
+func normalizeProviderTools(tools []contracts.ToolDefinition) []contracts.ToolDefinition {
+	if len(tools) == 0 {
+		return nil
+	}
+	normalized := make([]contracts.ToolDefinition, 0, len(tools))
+	for _, tool := range tools {
+		parameters := tool.Parameters
+		if parameters == nil {
+			parameters = tool.InputSchema
+		}
+		normalized = append(normalized, contracts.ToolDefinition{
+			Name:        tool.Name,
+			Description: tool.Description,
+			Parameters:  parameters,
+		})
+	}
+	return normalized
 }
 
 func (p *GatewayProvider) NextResponse(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
@@ -144,12 +203,7 @@ func (p *GatewayProvider) ModelMetadata(model string) (contracts.ModelMetadata, 
 		"type":  "model_metadata",
 		"model": model,
 	}
-	opts := ipc.InvokeOptions{
-		CWD:      p.gateway.WorkingDir(p.baseDir),
-		Env:      p.gateway.EnvPairs(nil),
-		TraceLog: p.traceLog(),
-	}
-	result, err := p.invoker.Invoke(ctx, p.gateway.Argv(p.baseDir), request, opts)
+	result, err := p.invokeMetadata(ctx, request)
 	if err != nil {
 		return contracts.ModelMetadata{}, err
 	}
@@ -175,17 +229,13 @@ func (p *GatewayProvider) ModelMetadata(model string) (contracts.ModelMetadata, 
 }
 
 func (p *GatewayProvider) traceLog() string {
-	if p.errorLogDir == "" {
-		return ""
-	}
-	return filepath.Join(p.errorLogDir, "provider.err.log")
+	return p.errorLogFile
 }
 
 func (p *GatewayProvider) invokeWithRetry(parent context.Context, payload *contracts.ProviderRequest) ([]map[string]any, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	traceLog := p.traceLog()
 	var lastErr error
 	for attempt := 1; attempt <= p.retryPolicy.MaxAttempts; attempt++ {
 		ctx, cancel := context.WithTimeout(parent,
@@ -195,20 +245,7 @@ func (p *GatewayProvider) invokeWithRetry(parent context.Context, payload *contr
 			"type":    "generate",
 			"request": mapToAny(payload),
 		}
-		opts := ipc.InvokeOptions{
-			CWD:      p.gateway.WorkingDir(p.baseDir),
-			Env:      p.gateway.EnvPairs(nil),
-			TraceLog: traceLog,
-		}
-		argv := p.gateway.Argv(p.baseDir)
-
-		var events []map[string]any
-		var err error
-		if p.streamCallback != nil {
-			events, err = p.invoker.InvokeNDJSONStream(ctx, argv, request, opts, p.streamCallback)
-		} else {
-			events, err = p.invoker.InvokeNDJSON(ctx, argv, request, opts)
-		}
+		events, err := p.invokeGenerate(ctx, request)
 		cancel()
 
 		if err == nil {
@@ -238,6 +275,120 @@ func (p *GatewayProvider) invokeWithRetry(parent context.Context, payload *contr
 		return nil, lastErr
 	}
 	return nil, fmt.Errorf("gateway invocation failed without error")
+}
+
+func (p *GatewayProvider) invokeMetadata(ctx context.Context, request map[string]any) (map[string]any, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ensureGatewayAlive(); err != nil {
+		return nil, err
+	}
+	if err := p.channel.Send(request); err != nil {
+		return nil, err
+	}
+	result, err := receiveProviderFrame(ctx, p.channel)
+	if err != nil {
+		if ctx.Err() != nil {
+			p.stopGatewayAfterCancel()
+		}
+		p.writeStderrTrace()
+		return nil, err
+	}
+	p.writeStderrTrace()
+	return result, nil
+}
+
+func (p *GatewayProvider) invokeGenerate(ctx context.Context, request map[string]any) ([]map[string]any, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.ensureGatewayAlive(); err != nil {
+		return nil, err
+	}
+	if err := p.channel.Send(request); err != nil {
+		return nil, err
+	}
+	var events []map[string]any
+	for {
+		event, err := receiveProviderFrame(ctx, p.channel)
+		if err != nil {
+			if ctx.Err() != nil {
+				p.stopGatewayAfterCancel()
+			}
+			p.writeStderrTrace()
+			return nil, err
+		}
+		events = append(events, event)
+		if p.streamCallback != nil {
+			p.streamCallback(event)
+		}
+		eventType, _ := event["type"].(string)
+		if eventType == contracts.EventMessageStop || eventType == contracts.EventError {
+			p.writeStderrTrace()
+			return events, nil
+		}
+	}
+}
+
+func (p *GatewayProvider) stopGatewayAfterCancel() {
+	if p.supervisor != nil {
+		_ = p.supervisor.Stop()
+	}
+	p.supervisor = nil
+	p.channel = nil
+}
+
+func (p *GatewayProvider) ensureGatewayAlive() error {
+	if p.channel == nil || p.supervisor == nil {
+		if err := p.startGateway(); err != nil {
+			return err
+		}
+		return nil
+	}
+	if p.supervisor.IsAlive() {
+		return nil
+	}
+	stderr := strings.TrimSpace(p.supervisor.StderrString())
+	if stderr != "" {
+		return contracts.NewProviderUnavailableError("provider gateway crashed: %s", stderr)
+	}
+	return contracts.NewProviderUnavailableError("provider gateway crashed")
+}
+
+func receiveProviderFrame(ctx context.Context, channel *ipc.JsonlChannel) (map[string]any, error) {
+	type result struct {
+		msg map[string]any
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		msg, err := channel.Receive()
+		ch <- result{msg, err}
+	}()
+	select {
+	case res := <-ch:
+		return res.msg, res.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (p *GatewayProvider) writeStderrTrace() {
+	if p.traceLog() == "" || p.supervisor == nil {
+		return
+	}
+	writeTraceFile(p.traceLog(), []byte(p.supervisor.StderrString()))
+}
+
+func writeTraceFile(path string, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	f.Write(data)
 }
 
 func (p *GatewayProvider) collectResponse(events []map[string]any) (*contracts.ProviderResponse, error) {

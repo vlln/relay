@@ -2,7 +2,9 @@
 // interfaces that form the boundary between the kernel and external subsystems (provider, tools, I/O).
 package contracts
 
-// Provider event type constants for the Anthropic-style content block streaming protocol.
+// Provider event type constants for relay's neutral content-block stream grammar.
+// Provider implementations translate vendor-specific streams into this grammar
+// before frames cross the provider boundary.
 const (
 	EventMessageStart      = "message_start"
 	EventContentBlockStart = "content_block_start"
@@ -23,15 +25,18 @@ const (
 	KernelEventTypeSessionInfo   = "session_info"
 	KernelEventTypeModelChange   = "model_change"
 	KernelEventTypeOptionsChange = "model_options_change"
-	KernelEventTypeToolApproval  = "tool_approval"
 )
 
 // Ingress event type constants (stdin → kernel, JSON mode).
 const (
-	IngressTypeIngress       = "ingress"
-	IngressTypeReplay        = "replay"
+	IngressTypePrompt        = "prompt"
+	IngressTypeIngress       = "ingress" // legacy alias for prompt
+	IngressTypeSteer         = "steer"
+	IngressTypeHistory       = "history"
+	IngressTypeReplay        = "replay" // legacy alias for history
 	IngressTypeConfigure     = "configure"
 	IngressTypeRewind        = "rewind"
+	IngressTypeNavigate      = "navigate"
 	IngressTypeTree          = "tree"
 	IngressTypeEdit          = "edit"
 	IngressTypeFork          = "fork"
@@ -39,18 +44,17 @@ const (
 	IngressTypeSessionInfo   = "session_info"
 	IngressTypeModelChange   = "model_change"
 	IngressTypeOptionsChange = "model_options_change"
-	IngressTypeToolApproval  = "tool_approval"
 )
 
 // Control egress event type constants (kernel → stdout, JSON mode).
 const (
-	EgressTypeReady               = "ready"
-	EgressTypeHistoryBatch        = "history_batch"
-	EgressTypeHistoryBatchEnd     = "history_batch_end"
-	EgressTypeTree                = "tree"
-	EgressTypeEdit                = "edit"
-	EgressTypeFork                = "fork"
-	EgressTypeToolApprovalRequest = "tool_approval_request"
+	EgressTypeReady           = "ready"
+	EgressTypeBusy            = "busy"
+	EgressTypeHistoryBatch    = "history_batch"
+	EgressTypeHistoryBatchEnd = "history_batch_end"
+	EgressTypeTree            = "tree"
+	EgressTypeEdit            = "edit"
+	EgressTypeFork            = "fork"
 )
 
 // ContentBlock represents a single content block in an assistant message.
@@ -86,26 +90,26 @@ type Usage struct {
 	Cost        map[string]any `json:"cost,omitempty"`
 }
 
-// ToolDefinition describes a tool exposed to the LLM provider.
-// Exactly one of Parameters (OpenAI-style JSON Schema) or InputSchema (Anthropic-style) must be set.
+// ToolDefinition describes a tool exposed to the neutral provider contract.
+// Parameters is the canonical JSON Schema field. InputSchema is accepted only
+// as a legacy authoring/runtime compatibility input and must be normalized away
+// before requests cross the provider boundary.
 type ToolDefinition struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description,omitempty"`
 	Parameters  map[string]any `json:"parameters,omitempty"`
 	InputSchema map[string]any `json:"input_schema,omitempty"`
-	Approval    string         `json:"approval,omitempty"`
 }
 
-// ContextMessage represents a single message in the provider conversation transcript.
-// Format follows the Anthropic Messages API: assistant messages use content blocks,
-// tool results are role="user" with a tool_result content block.
+// ContextMessage represents a single message in the neutral provider transcript.
+// Assistant messages use content blocks; tool results are role="user" with a
+// tool_result content block.
 type ContextMessage struct {
 	Role    string `json:"role"`
 	Content any    `json:"content"`
 }
 
-// ProviderRequest is the complete request sent to the provider process via stdin.
-// Format follows the Anthropic Messages API with system as a top-level field.
+// ProviderRequest is the complete neutral request sent to the provider process.
 type ProviderRequest struct {
 	System    string           `json:"system"`
 	Messages  []ContextMessage `json:"messages"`
@@ -151,23 +155,20 @@ type CompactionPromptFiles struct {
 }
 
 type CompactionModelOptions struct {
-	Sampling        Sampling       `json:"sampling,omitempty"`
-	Reasoning       Reasoning      `json:"reasoning,omitempty"`
-	ProviderOptions map[string]any `json:"providerOptions,omitempty"`
+	Sampling  Sampling  `json:"sampling,omitempty"`
+	Reasoning Reasoning `json:"reasoning,omitempty"`
 }
 
 // ModelOptions captures model behavior preferences while hiding provider channels.
 type ModelOptions struct {
-	MaxTokens       int            `json:"maxTokens,omitempty"`
-	Sampling        Sampling       `json:"sampling,omitempty"`
-	Reasoning       Reasoning      `json:"reasoning,omitempty"`
-	CacheRetention  string         `json:"cacheRetention,omitempty"`
-	SessionID       string         `json:"sessionId,omitempty"`
-	TimeoutMs       int            `json:"timeoutMs,omitempty"`
-	MaxRetries      int            `json:"maxRetries,omitempty"`
-	ToolChoice      map[string]any `json:"toolChoice,omitempty"`
-	ResponseFormat  map[string]any `json:"responseFormat,omitempty"`
-	ProviderOptions map[string]any `json:"providerOptions,omitempty"`
+	MaxTokens      int            `json:"maxTokens,omitempty"`
+	Sampling       Sampling       `json:"sampling,omitempty"`
+	Reasoning      Reasoning      `json:"reasoning,omitempty"`
+	CacheRetention string         `json:"cacheRetention,omitempty"`
+	TimeoutMs      int            `json:"timeoutMs,omitempty"`
+	MaxRetries     int            `json:"maxRetries,omitempty"`
+	ToolChoice     map[string]any `json:"toolChoice,omitempty"`
+	ResponseFormat map[string]any `json:"responseFormat,omitempty"`
 }
 
 type Sampling struct {
@@ -191,6 +192,7 @@ type ProviderEvent struct {
 
 // IngressEvent is a structured control message received from stdin in JSON mode.
 type IngressEvent struct {
+	ID         string       `json:"id,omitempty"`
 	Type       string       `json:"type"`
 	Content    string       `json:"content,omitempty"`
 	Model      string       `json:"model,omitempty"`

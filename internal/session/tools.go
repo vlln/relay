@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 )
 
 const defaultToolCallTimeout = 60 * time.Second
+const defaultToolStartupSurvivalCheck = 5 * time.Second
 
 // SessionToolResult is the result of executing a tool.
 type SessionToolResult struct {
@@ -25,15 +27,33 @@ type SessionToolResult struct {
 
 // ToolPackageDefinition describes a discovered tool package.
 type ToolPackageDefinition struct {
-	Name    string
-	BaseDir string
-	Process contracts.ProcessSpec
-	Tools   []contracts.ToolDefinition
+	Name      string
+	Component string
+	BaseDir   string
+	Process   contracts.ProcessSpec
+	Tools     []contracts.ToolDefinition
+}
+
+func (d *ToolPackageDefinition) ComponentName() string {
+	if d == nil || d.Component == "" {
+		if d == nil {
+			return ""
+		}
+		return d.Name
+	}
+	return d.Component
 }
 
 // readComponentToolRuntimeDefinitions loads tool runtimes declared by one component.
 func readComponentToolRuntimeDefinitions(componentDir string) ([]*ToolPackageDefinition, error) {
-	toolsFile := filepath.Join(componentDir, "tools.json")
+	return readToolRuntimeDefinitionsFromFile(filepath.Join(componentDir, "tools.json"), filepath.Base(componentDir))
+}
+
+func readProfileToolRuntimeDefinitions(profileDir string) ([]*ToolPackageDefinition, error) {
+	return readToolRuntimeDefinitionsFromFile(filepath.Join(profileDir, "tools.json"), "profile")
+}
+
+func readToolRuntimeDefinitionsFromFile(toolsFile, label string) ([]*ToolPackageDefinition, error) {
 	data, err := os.ReadFile(toolsFile)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -43,12 +63,12 @@ func readComponentToolRuntimeDefinitions(componentDir string) ([]*ToolPackageDef
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil, fmt.Errorf("component %s tools.json must be a JSON object", filepath.Base(componentDir))
+		return nil, fmt.Errorf("%s tools.json must be a JSON object", label)
 	}
 
 	runtimesRaw, ok := payload["toolRuntimes"].(map[string]any)
 	if !ok || len(runtimesRaw) == 0 {
-		return nil, fmt.Errorf("component %s tools.json must provide non-empty toolRuntimes object", filepath.Base(componentDir))
+		return nil, fmt.Errorf("%s tools.json must provide non-empty toolRuntimes object", label)
 	}
 
 	names := make([]string, 0, len(runtimesRaw))
@@ -59,7 +79,7 @@ func readComponentToolRuntimeDefinitions(componentDir string) ([]*ToolPackageDef
 
 	var defs []*ToolPackageDefinition
 	for _, name := range names {
-		def, err := readToolRuntimeDefinition(filepath.Join(componentDir, "tools.json"), name, runtimesRaw[name])
+		def, err := readToolRuntimeDefinition(toolsFile, name, runtimesRaw[name])
 		if err != nil {
 			return nil, err
 		}
@@ -78,7 +98,7 @@ func readToolRuntimeDefinition(configPath, name string, raw any) (*ToolPackageDe
 		switch key {
 		case "type", "command", "args", "cwd", "env":
 			processObj[key] = value
-		case "tools":
+		case "tools", "component":
 		default:
 			return nil, fmt.Errorf("tool runtime %s contains unsupported field %q", name, key)
 		}
@@ -90,6 +110,7 @@ func readToolRuntimeDefinition(configPath, name string, raw any) (*ToolPackageDe
 	if spec.Type != "resident-jsonl" {
 		return nil, fmt.Errorf("tool runtime %s type must be resident-jsonl", name)
 	}
+	component, _ := itemMap["component"].(string)
 
 	toolsRaw, ok := itemMap["tools"].(map[string]any)
 	if !ok || len(toolsRaw) == 0 {
@@ -109,7 +130,7 @@ func readToolRuntimeDefinition(configPath, name string, raw any) (*ToolPackageDe
 		}
 		for key := range toolMap {
 			switch key {
-			case "description", "parameters", "input_schema", "approval":
+			case "description", "parameters", "input_schema":
 			default:
 				return nil, fmt.Errorf("tool runtime %s tool %s contains unsupported field %q", name, toolName, key)
 			}
@@ -129,25 +150,20 @@ func readToolRuntimeDefinition(configPath, name string, raw any) (*ToolPackageDe
 		if hasParams {
 			def.Parameters = toolMap["parameters"].(map[string]any)
 		} else {
-			def.InputSchema = toolMap["input_schema"].(map[string]any)
+			def.Parameters = toolMap["input_schema"].(map[string]any)
 		}
 		if desc, ok := toolMap["description"].(string); ok {
 			def.Description = desc
-		}
-		if approval, ok := toolMap["approval"].(string); ok {
-			if approval != "never" && approval != "always" {
-				return nil, fmt.Errorf("tool runtime %s tool %s approval must be never or always", name, toolName)
-			}
-			def.Approval = approval
 		}
 		tools = append(tools, def)
 	}
 
 	return &ToolPackageDefinition{
-		Name:    name,
-		BaseDir: filepath.Dir(configPath),
-		Process: spec,
-		Tools:   tools,
+		Name:      name,
+		Component: component,
+		BaseDir:   filepath.Dir(configPath),
+		Process:   spec,
+		Tools:     tools,
 	}, nil
 }
 
@@ -158,15 +174,20 @@ type ResidentToolRuntime struct {
 	historyStore *storage.AppendOnlyRecordStore
 	supervisor   *ipc.ResidentProcessSupervisor
 	channel      *ipc.JsonlChannel
+	callTimeout  time.Duration
 }
 
 // NewResidentToolRuntime creates and starts a resident tool runtime.
 func NewResidentToolRuntime(definition *ToolPackageDefinition, workspace *Workspace) (*ResidentToolRuntime, error) {
-	streamStore, err := storage.NewAppendOnlyRecordStore(workspace.ToolKernelStreamFile(definition.Name))
+	return newResidentToolRuntime(definition, workspace, defaultToolStartupSurvivalCheck)
+}
+
+func newResidentToolRuntime(definition *ToolPackageDefinition, workspace *Workspace, startupSurvivalCheck time.Duration) (*ResidentToolRuntime, error) {
+	streamStore, err := storage.NewAppendOnlyRecordStore(workspace.ToolKernelStreamFileFor(definition))
 	if err != nil {
 		return nil, err
 	}
-	historyStore, err := storage.NewAppendOnlyRecordStore(workspace.ToolKernelHistoryFile(definition.Name))
+	historyStore, err := storage.NewAppendOnlyRecordStore(workspace.ToolKernelHistoryFileFor(definition))
 	if err != nil {
 		return nil, err
 	}
@@ -175,14 +196,15 @@ func NewResidentToolRuntime(definition *ToolPackageDefinition, workspace *Worksp
 		"RELAY_PROFILE_DIR=" + workspace.ProfileDir,
 		"RELAY_SESSION_DIR=" + workspace.SessionDir,
 		"RELAY_TOOL_RUNTIME_NAME=" + definition.Name,
-		"RELAY_TOOL_RUNTIME_DIR=" + workspace.ToolRuntimeDir(definition.Name),
+		"RELAY_TOOL_COMPONENT_NAME=" + definition.ComponentName(),
+		"RELAY_TOOL_RUNTIME_DIR=" + workspace.ToolRuntimeDirFor(definition),
 	}
 
 	supervisor := ipc.NewResidentProcessSupervisor(
 		definition.Process.Argv(definition.BaseDir),
 		definition.Process.Environ(relayEnv),
 		definition.Process.WorkingDir(definition.BaseDir),
-		workspace.ToolRuntimeArtifactDir(definition.Name),
+		workspace.ToolRuntimeArtifactDirFor(definition),
 		"RELAY_TOOL_RUNTIME_FD",
 	)
 
@@ -191,17 +213,8 @@ func NewResidentToolRuntime(definition *ToolPackageDefinition, workspace *Worksp
 		return nil, fmt.Errorf("start tool runtime %s: %w", definition.Name, err)
 	}
 
-	// Verify the process survived startup (Python imports can take several seconds)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if !supervisor.IsAlive() {
-			stderr := supervisor.StderrString()
-			if stderr != "" {
-				return nil, fmt.Errorf("tool runtime %s crashed at startup: %s", definition.Name, stderr)
-			}
-			return nil, fmt.Errorf("tool runtime %s crashed at startup (no stderr output)", definition.Name)
-		}
-		time.Sleep(100 * time.Millisecond)
+	if err := verifyToolRuntimeSurvivedStartup(definition.Name, supervisor, startupSurvivalCheck); err != nil {
+		return nil, err
 	}
 
 	return &ResidentToolRuntime{
@@ -210,12 +223,43 @@ func NewResidentToolRuntime(definition *ToolPackageDefinition, workspace *Worksp
 		historyStore: historyStore,
 		supervisor:   supervisor,
 		channel:      channel,
+		callTimeout:  defaultToolCallTimeout,
 	}, nil
+}
+
+func verifyToolRuntimeSurvivedStartup(name string, supervisor *ipc.ResidentProcessSupervisor, duration time.Duration) error {
+	deadline := time.Now().Add(duration)
+	for time.Now().Before(deadline) {
+		if !supervisor.IsAlive() {
+			stderr := supervisor.StderrString()
+			if stderr != "" {
+				return fmt.Errorf("tool runtime %s crashed at startup: %s", name, stderr)
+			}
+			return fmt.Errorf("tool runtime %s crashed at startup (no stderr output)", name)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil
 }
 
 // Stop terminates the tool runtime.
 func (r *ResidentToolRuntime) Stop() error {
 	return r.supervisor.Stop()
+}
+
+func (r *ResidentToolRuntime) failCall(name, message string, stopRuntime bool) SessionToolResult {
+	if r.historyStore != nil {
+		r.historyStore.Append(map[string]any{
+			"type":    "error",
+			"name":    name,
+			"content": message,
+		})
+	}
+	if stopRuntime {
+		_ = r.Stop()
+		r.channel = nil
+	}
+	return SessionToolResult{Raw: message, IsError: true}
 }
 
 // Call invokes a tool by name with the given arguments and returns the result.
@@ -224,18 +268,18 @@ func (r *ResidentToolRuntime) Call(ctx context.Context, name string, arguments m
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return SessionToolResult{Raw: err.Error(), IsError: true}
+		return r.failCall(name, err.Error(), false)
 	}
 	if r.channel == nil {
-		return SessionToolResult{Raw: fmt.Sprintf("tool runtime %s is not running", r.Definition.Name), IsError: true}
+		return r.failCall(name, fmt.Sprintf("tool runtime %s is not running", r.Definition.Name), false)
 	}
 
 	if !r.supervisor.IsAlive() {
 		stderr := r.supervisor.StderrString()
 		if stderr != "" {
-			return SessionToolResult{Raw: fmt.Sprintf("tool runtime %s crashed: %s", r.Definition.Name, stderr), IsError: true}
+			return r.failCall(name, fmt.Sprintf("tool runtime %s crashed: %s", r.Definition.Name, stderr), true)
 		}
-		return SessionToolResult{Raw: fmt.Sprintf("tool runtime %s crashed (no stderr output)", r.Definition.Name), IsError: true}
+		return r.failCall(name, fmt.Sprintf("tool runtime %s crashed (no stderr output)", r.Definition.Name), true)
 	}
 
 	frame := map[string]any{
@@ -253,7 +297,7 @@ func (r *ResidentToolRuntime) Call(ctx context.Context, name string, arguments m
 
 	// Send the call frame
 	if err := r.channel.Send(frame); err != nil {
-		return SessionToolResult{Raw: fmt.Sprintf("tool runtime %s: send failed: %v", r.Definition.Name, err), IsError: true}
+		return r.failCall(name, fmt.Sprintf("tool runtime %s: send failed: %v", r.Definition.Name, err), true)
 	}
 
 	var chunks []string
@@ -263,22 +307,16 @@ func (r *ResidentToolRuntime) Call(ctx context.Context, name string, arguments m
 		if foregroundPID > 0 {
 			runtime.ForegroundTracker.Set(foregroundPID)
 		}
-		response, err := receiveWithContext(ctx, r.channel, defaultToolCallTimeout)
+		response, err := receiveWithContext(ctx, r.channel, r.callTimeout)
 		if foregroundPID > 0 {
 			runtime.ForegroundTracker.Clear()
 		}
 
 		if err != nil {
 			if ctx.Err() != nil {
-				return SessionToolResult{
-					Raw:     ctx.Err().Error(),
-					IsError: true,
-				}
+				return r.failCall(name, ctx.Err().Error(), true)
 			}
-			return SessionToolResult{
-				Raw:     fmt.Sprintf("tool runtime %s: receive failed: %v", r.Definition.Name, err),
-				IsError: true,
-			}
+			return r.failCall(name, fmt.Sprintf("tool runtime %s: receive failed: %v", r.Definition.Name, err), true)
 		}
 
 		r.streamStore.Append(response)
@@ -289,26 +327,17 @@ func (r *ResidentToolRuntime) Call(ctx context.Context, name string, arguments m
 		switch eventType {
 		case "start":
 			if started {
-				return SessionToolResult{
-					Raw:     fmt.Sprintf("tool runtime %s emitted duplicate start", r.Definition.Name),
-					IsError: true,
-				}
+				return r.failCall(name, fmt.Sprintf("tool runtime %s emitted duplicate start", r.Definition.Name), true)
 			}
 			started = true
 		case "delta":
 			if !started {
-				return SessionToolResult{
-					Raw:     fmt.Sprintf("tool runtime %s emitted delta before start", r.Definition.Name),
-					IsError: true,
-				}
+				return r.failCall(name, fmt.Sprintf("tool runtime %s emitted delta before start", r.Definition.Name), true)
 			}
 			chunks = append(chunks, content)
 		case "done":
 			if !started {
-				return SessionToolResult{
-					Raw:     fmt.Sprintf("tool runtime %s ended without start", r.Definition.Name),
-					IsError: true,
-				}
+				return r.failCall(name, fmt.Sprintf("tool runtime %s ended without start", r.Definition.Name), true)
 			}
 			result := ""
 			for _, c := range chunks {
@@ -322,10 +351,7 @@ func (r *ResidentToolRuntime) Call(ctx context.Context, name string, arguments m
 			return SessionToolResult{Raw: result}
 		case "error":
 			if !started {
-				return SessionToolResult{
-					Raw:     fmt.Sprintf("tool runtime %s errored without start", r.Definition.Name),
-					IsError: true,
-				}
+				return r.failCall(name, fmt.Sprintf("tool runtime %s errored without start", r.Definition.Name), true)
 			}
 			r.historyStore.Append(map[string]any{
 				"type":    "error",
@@ -334,10 +360,7 @@ func (r *ResidentToolRuntime) Call(ctx context.Context, name string, arguments m
 			})
 			return SessionToolResult{Raw: content, IsError: true}
 		default:
-			return SessionToolResult{
-				Raw:     fmt.Sprintf("tool runtime %s: unknown event type: %s", r.Definition.Name, eventType),
-				IsError: true,
-			}
+			return r.failCall(name, fmt.Sprintf("tool runtime %s: unknown event type: %s", r.Definition.Name, eventType), true)
 		}
 	}
 }
@@ -346,8 +369,9 @@ func (r *ResidentToolRuntime) Call(ctx context.Context, name string, arguments m
 type SessionToolRegistry struct {
 	workspace     *Workspace
 	runtimes      []*ResidentToolRuntime
+	mcpServers    []mcpToolServer
 	toolToRuntime map[string]*ResidentToolRuntime
-	toolPolicies  map[string]string
+	toolToMCP     map[string]mcpToolServer
 	Definitions   []contracts.ToolDefinition
 	executeFunc   func(context.Context, string, map[string]any) SessionToolResult
 }
@@ -357,33 +381,41 @@ func NewSessionToolRegistry(workspace *Workspace) (*SessionToolRegistry, error) 
 	reg := &SessionToolRegistry{
 		workspace:     workspace,
 		toolToRuntime: make(map[string]*ResidentToolRuntime),
-		toolPolicies:  make(map[string]string),
-	}
-
-	componentDirs, err := workspace.ComponentDirs()
-	if err != nil {
-		return nil, err
+		toolToMCP:     make(map[string]mcpToolServer),
 	}
 
 	var packageDefs []*ToolPackageDefinition
 	toolToPackage := make(map[string]*ToolPackageDefinition)
 
-	for _, dir := range componentDirs {
-		defs, err := readComponentToolRuntimeDefinitions(dir)
+	if _, err := os.Stat(filepath.Join(workspace.ProfileDir, "tools.json")); err == nil {
+		defs, err := readProfileToolRuntimeDefinitions(workspace.ProfileDir)
 		if err != nil {
 			return nil, err
 		}
-		for _, def := range defs {
-			if _, exists := toolToPackage[def.Name]; exists {
-				return nil, fmt.Errorf("duplicate tool runtime definition: %s", def.Name)
+		packageDefs = append(packageDefs, defs...)
+	} else {
+		componentDirs, err := workspace.ComponentDirs()
+		if err != nil {
+			return nil, err
+		}
+		for _, dir := range componentDirs {
+			defs, err := readComponentToolRuntimeDefinitions(dir)
+			if err != nil {
+				return nil, err
 			}
-			packageDefs = append(packageDefs, def)
-			for _, tool := range def.Tools {
-				if _, exists := toolToPackage[tool.Name]; exists {
-					return nil, fmt.Errorf("duplicate tool definition: %s", tool.Name)
-				}
-				toolToPackage[tool.Name] = def
+			packageDefs = append(packageDefs, defs...)
+		}
+	}
+
+	for _, def := range packageDefs {
+		if _, exists := toolToPackage[def.Name]; exists {
+			return nil, fmt.Errorf("duplicate tool runtime definition: %s", def.Name)
+		}
+		for _, tool := range def.Tools {
+			if _, exists := toolToPackage[tool.Name]; exists {
+				return nil, fmt.Errorf("duplicate tool definition: %s", tool.Name)
 			}
+			toolToPackage[tool.Name] = def
 		}
 	}
 
@@ -396,7 +428,38 @@ func NewSessionToolRegistry(workspace *Workspace) (*SessionToolRegistry, error) 
 		reg.runtimes = append(reg.runtimes, runtime)
 		for _, tool := range def.Tools {
 			reg.toolToRuntime[tool.Name] = runtime
-			reg.toolPolicies[tool.Name] = tool.Approval
+			reg.Definitions = append(reg.Definitions, tool)
+		}
+	}
+
+	mcpDefs, err := readProfileMCPServerDefinitions(workspace.ProfileDir)
+	if err != nil {
+		reg.Close()
+		return nil, err
+	}
+	for _, def := range mcpDefs {
+		server, err := newMCPToolServer(def, workspace)
+		if err != nil {
+			reg.Close()
+			return nil, err
+		}
+		reg.mcpServers = append(reg.mcpServers, server)
+
+		tools, err := server.DiscoverTools(context.Background())
+		if err != nil {
+			reg.Close()
+			return nil, err
+		}
+		for _, tool := range tools {
+			if _, exists := reg.toolToRuntime[tool.Name]; exists {
+				reg.Close()
+				return nil, fmt.Errorf("duplicate tool definition: %s", tool.Name)
+			}
+			if _, exists := reg.toolToMCP[tool.Name]; exists {
+				reg.Close()
+				return nil, fmt.Errorf("duplicate tool definition: %s", tool.Name)
+			}
+			reg.toolToMCP[tool.Name] = server
 			reg.Definitions = append(reg.Definitions, tool)
 		}
 	}
@@ -405,21 +468,24 @@ func NewSessionToolRegistry(workspace *Workspace) (*SessionToolRegistry, error) 
 }
 
 // Close terminates all tool runtimes in reverse order.
-func (reg *SessionToolRegistry) Close() {
-	for i := len(reg.runtimes) - 1; i >= 0; i-- {
-		reg.runtimes[i].Stop()
+func (reg *SessionToolRegistry) Close() error {
+	var errs []error
+	for i := len(reg.mcpServers) - 1; i >= 0; i-- {
+		if err := reg.mcpServers[i].Stop(); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	for i := len(reg.runtimes) - 1; i >= 0; i-- {
+		if err := reg.runtimes[i].Stop(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	reg.mcpServers = nil
 	reg.runtimes = nil
 	reg.toolToRuntime = make(map[string]*ResidentToolRuntime)
-	reg.toolPolicies = make(map[string]string)
+	reg.toolToMCP = make(map[string]mcpToolServer)
 	reg.Definitions = nil
-}
-
-func (reg *SessionToolRegistry) RequiresApproval(name string) bool {
-	if reg == nil {
-		return false
-	}
-	return reg.toolPolicies[name] == "always"
+	return errors.Join(errs...)
 }
 
 // Execute dispatches a tool call to the appropriate runtime.
@@ -429,7 +495,11 @@ func (reg *SessionToolRegistry) Execute(ctx context.Context, name string, argume
 	}
 	runtime, ok := reg.toolToRuntime[name]
 	if !ok {
-		return SessionToolResult{Raw: fmt.Sprintf("unsupported tool: %s", name), IsError: true}
+		server, ok := reg.toolToMCP[name]
+		if !ok {
+			return SessionToolResult{Raw: fmt.Sprintf("unsupported tool: %s", name), IsError: true}
+		}
+		return server.Call(ctx, name, arguments)
 	}
 	return runtime.Call(ctx, name, arguments)
 }

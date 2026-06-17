@@ -18,7 +18,7 @@ type ForkResult struct {
 	IDMap         map[string]string
 }
 
-func (e *KernelEngine) forkSession(targetID string) (ForkResult, error) {
+func (e *KernelEngine) ForkSession(targetID string) (ForkResult, error) {
 	targetID = strings.TrimSpace(targetID)
 	if targetID == "" {
 		targetID = e.EventLog.ActiveLeafID()

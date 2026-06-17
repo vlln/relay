@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	relaycompaction "relay-go/internal/compaction"
@@ -16,6 +17,7 @@ import (
 // KernelEventLog wraps kernel/events.jsonl, providing append-only access to the
 // session event log with a typed session header line.
 type KernelEventLog struct {
+	mu           sync.RWMutex
 	path         string
 	header       map[string]any
 	entries      []map[string]any
@@ -84,30 +86,56 @@ func NewKernelEventLogWithMetadata(path, sessionID, cwd string, metadata map[str
 	return log, nil
 }
 
+func (l *KernelEventLog) SessionID() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	id, _ := l.header["id"].(string)
+	return id
+}
+
+func (l *KernelEventLog) CWD() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	cwd, _ := l.header["cwd"].(string)
+	return cwd
+}
+
 // Header returns the session header.
 func (l *KernelEventLog) Header() map[string]any {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	return l.header
 }
 
 // Entries returns all entries (excluding the header) for replay.
 func (l *KernelEventLog) Entries() []map[string]any {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	return l.entries
 }
 
 // LeafID returns the current active leaf entry id, or empty string.
 func (l *KernelEventLog) LeafID() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	return l.activeLeafID
 }
 
 func (l *KernelEventLog) ActiveLeafID() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	return l.activeLeafID
 }
 
 func (l *KernelEventLog) EntryByID(id string) map[string]any {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	return l.byID[id]
 }
 
 func (l *KernelEventLog) RewindLeafForUserMessage(targetID string) (string, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	targetID = strings.TrimSpace(targetID)
 	if targetID == "" {
 		return "", fmt.Errorf("rewind target is empty")
@@ -128,10 +156,22 @@ func (l *KernelEventLog) RewindLeafForUserMessage(targetID string) (string, erro
 }
 
 func (l *KernelEventLog) ActivePath() []map[string]any {
-	return l.PathToRoot(l.activeLeafID)
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.activePathLocked()
+}
+
+func (l *KernelEventLog) activePathLocked() []map[string]any {
+	return l.pathToRootLocked(l.activeLeafID)
 }
 
 func (l *KernelEventLog) PathToRoot(leafID string) []map[string]any {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.pathToRootLocked(leafID)
+}
+
+func (l *KernelEventLog) pathToRootLocked(leafID string) []map[string]any {
 	if strings.TrimSpace(leafID) == "" {
 		return nil
 	}
@@ -159,6 +199,8 @@ func (l *KernelEventLog) PathToRoot(leafID string) []map[string]any {
 }
 
 func (l *KernelEventLog) TreeNodes() []map[string]any {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	nodes := make([]map[string]any, 0, len(l.entries))
 	children := make(map[string][]string)
 	for _, entry := range l.entries {
@@ -176,7 +218,7 @@ func (l *KernelEventLog) TreeNodes() []map[string]any {
 		}
 	}
 	activePath := make(map[string]bool)
-	for _, entry := range l.ActivePath() {
+	for _, entry := range l.activePathLocked() {
 		if id, _ := entry["id"].(string); id != "" {
 			activePath[id] = true
 		}
@@ -399,6 +441,12 @@ func cloneSlice(src []any) []any {
 
 // AppendEntry appends a kernel event entry to the log and fsyncs.
 func (l *KernelEventLog) AppendEntry(entry map[string]any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.appendEntryLocked(entry)
+}
+
+func (l *KernelEventLog) appendEntryLocked(entry map[string]any) error {
 	if _, ok := entry["parentId"]; !ok {
 		if l.activeLeafID != "" {
 			entry["parentId"] = l.activeLeafID
@@ -421,15 +469,18 @@ func (l *KernelEventLog) MessagesForContext() ([]contracts.ContextMessage, error
 }
 
 func (l *KernelEventLog) MessagesForContextWithHandoff(handoffTemplate string) ([]contracts.ContextMessage, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	var msgs []contracts.ContextMessage
-	path := l.ActivePath()
+	path := l.activePathLocked()
 	if compaction := latestCompaction(path); compaction != nil {
 		summary, _ := compaction["summary"].(string)
 		firstKeptID, _ := compaction["firstKeptEntryId"].(string)
 		if strings.TrimSpace(summary) != "" {
+			template := handoffTemplateForCompaction(compaction, handoffTemplate)
 			msgs = append(msgs, contracts.ContextMessage{
 				Role:    "user",
-				Content: relaycompaction.RenderHandoff(handoffTemplate, summary),
+				Content: relaycompaction.RenderHandoff(template, summary),
 			})
 		}
 		if firstKeptID != "" {
@@ -476,11 +527,27 @@ func (l *KernelEventLog) MessagesForContextWithHandoff(handoffTemplate string) (
 	return msgs, nil
 }
 
+func handoffTemplateForCompaction(compaction map[string]any, fallback string) string {
+	if template, _ := compaction["handoffTemplate"].(string); strings.TrimSpace(template) != "" {
+		return template
+	}
+	if details, _ := compaction["details"].(map[string]any); details != nil {
+		if template, _ := details["handoffTemplate"].(string); strings.TrimSpace(template) != "" {
+			return template
+		}
+	}
+	return fallback
+}
+
 func (l *KernelEventLog) LatestCompaction() map[string]any {
-	return latestCompaction(l.ActivePath())
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return latestCompaction(l.activePathLocked())
 }
 
 func (l *KernelEventLog) AppendCompaction(summary, firstKeptEntryID, model string, tokensBefore, messageCountBefore int, details map[string]any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	entry := map[string]any{
 		"type":               contracts.KernelEventTypeCompaction,
 		"id":                 runtime.NewUUID()[:8],
@@ -500,11 +567,13 @@ func (l *KernelEventLog) AppendCompaction(summary, firstKeptEntryID, model strin
 	if l.activeLeafID != "" {
 		entry["parentId"] = l.activeLeafID
 	}
-	return l.AppendEntry(entry)
+	return l.appendEntryLocked(entry)
 }
 
 // AppendMessage is a convenience method that creates a message entry and appends it.
 func (l *KernelEventLog) AppendMessage(message map[string]any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	entry := map[string]any{
 		"type":      contracts.KernelEventTypeMessage,
 		"id":        runtime.NewUUID()[:8],
@@ -516,10 +585,12 @@ func (l *KernelEventLog) AppendMessage(message map[string]any) error {
 	if l.activeLeafID != "" {
 		entry["parentId"] = l.activeLeafID
 	}
-	return l.AppendEntry(entry)
+	return l.appendEntryLocked(entry)
 }
 
 func (l *KernelEventLog) SetLeaf(targetID string) (map[string]any, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	targetID = strings.TrimSpace(targetID)
 	if targetID != "" {
 		if _, ok := l.byID[targetID]; !ok {
@@ -539,13 +610,15 @@ func (l *KernelEventLog) SetLeaf(targetID string) (map[string]any, error) {
 	if targetID != "" {
 		entry["targetId"] = targetID
 	}
-	if err := l.AppendEntry(entry); err != nil {
+	if err := l.appendEntryLocked(entry); err != nil {
 		return nil, err
 	}
 	return entry, nil
 }
 
 func (l *KernelEventLog) AppendBranchSummary(summary, fromID string, details map[string]any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	entry := map[string]any{
 		"type":      contracts.KernelEventTypeBranchSummary,
 		"id":        runtime.NewUUID()[:8],
@@ -560,10 +633,12 @@ func (l *KernelEventLog) AppendBranchSummary(summary, fromID string, details map
 	if len(details) > 0 {
 		entry["details"] = details
 	}
-	return l.AppendEntry(entry)
+	return l.appendEntryLocked(entry)
 }
 
 func (l *KernelEventLog) AppendModelChange(model string, contextWindow int) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return fmt.Errorf("model must be non-empty")
@@ -581,10 +656,12 @@ func (l *KernelEventLog) AppendModelChange(model string, contextWindow int) erro
 	if l.activeLeafID != "" {
 		entry["parentId"] = l.activeLeafID
 	}
-	return l.AppendEntry(entry)
+	return l.appendEntryLocked(entry)
 }
 
 func (l *KernelEventLog) AppendModelOptionsChange(options contracts.ModelOptions) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	data, err := json.Marshal(options)
 	if err != nil {
 		return err
@@ -603,54 +680,14 @@ func (l *KernelEventLog) AppendModelOptionsChange(options contracts.ModelOptions
 	if l.activeLeafID != "" {
 		entry["parentId"] = l.activeLeafID
 	}
-	return l.AppendEntry(entry)
-}
-
-func (l *KernelEventLog) AppendToolApproval(toolCallID, toolName string, approved bool, reason string) error {
-	toolCallID = strings.TrimSpace(toolCallID)
-	if toolCallID == "" {
-		return fmt.Errorf("toolCallId must be non-empty")
-	}
-	entry := map[string]any{
-		"type":       contracts.KernelEventTypeToolApproval,
-		"id":         runtime.NewUUID()[:8],
-		"parentId":   nil,
-		"timestamp":  time.Now().UTC().Format(time.RFC3339Nano),
-		"toolCallId": toolCallID,
-		"approved":   approved,
-	}
-	if toolName = strings.TrimSpace(toolName); toolName != "" {
-		entry["toolName"] = toolName
-	}
-	if reason = strings.TrimSpace(reason); reason != "" {
-		entry["reason"] = reason
-	}
-	if l.activeLeafID != "" {
-		entry["parentId"] = l.activeLeafID
-	}
-	return l.AppendEntry(entry)
-}
-
-func (l *KernelEventLog) ToolApprovalFor(toolCallID string) (map[string]any, bool) {
-	toolCallID = strings.TrimSpace(toolCallID)
-	if toolCallID == "" {
-		return nil, false
-	}
-	var found map[string]any
-	for _, entry := range l.ActivePath() {
-		if entry["type"] != contracts.KernelEventTypeToolApproval {
-			continue
-		}
-		if id, _ := entry["toolCallId"].(string); id == toolCallID {
-			found = entry
-		}
-	}
-	return found, found != nil
+	return l.appendEntryLocked(entry)
 }
 
 func (l *KernelEventLog) RuntimeState(base contracts.ModelConfig) contracts.ModelConfig {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
 	state := base
-	for _, entry := range l.ActivePath() {
+	for _, entry := range l.activePathLocked() {
 		switch entry["type"] {
 		case contracts.KernelEventTypeModelChange:
 			if model, _ := entry["model"].(string); strings.TrimSpace(model) != "" {
@@ -704,9 +741,6 @@ func mergeModelOptions(base, override contracts.ModelOptions) contracts.ModelOpt
 	if override.CacheRetention != "" {
 		result.CacheRetention = override.CacheRetention
 	}
-	if override.SessionID != "" {
-		result.SessionID = override.SessionID
-	}
 	if override.TimeoutMs != 0 {
 		result.TimeoutMs = override.TimeoutMs
 	}
@@ -719,19 +753,12 @@ func mergeModelOptions(base, override contracts.ModelOptions) contracts.ModelOpt
 	if len(override.ResponseFormat) > 0 {
 		result.ResponseFormat = override.ResponseFormat
 	}
-	if len(base.ProviderOptions) > 0 || len(override.ProviderOptions) > 0 {
-		result.ProviderOptions = make(map[string]any)
-		for k, v := range base.ProviderOptions {
-			result.ProviderOptions[k] = v
-		}
-		for k, v := range override.ProviderOptions {
-			result.ProviderOptions[k] = v
-		}
-	}
 	return result
 }
 
 func (l *KernelEventLog) AppendSessionInfo(name string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	entry := map[string]any{
 		"type":      contracts.KernelEventTypeSessionInfo,
 		"id":        runtime.NewUUID()[:8],
@@ -744,7 +771,7 @@ func (l *KernelEventLog) AppendSessionInfo(name string) error {
 	if l.activeLeafID != "" {
 		entry["parentId"] = l.activeLeafID
 	}
-	return l.AppendEntry(entry)
+	return l.appendEntryLocked(entry)
 }
 
 func (l *KernelEventLog) rebuildIndex() {

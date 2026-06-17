@@ -1,25 +1,29 @@
 # relay-go
 
-AgentOS 单代理内核的 Go 实现。零外部依赖，单二进制部署。
+relay 单 agent 内核的 Go 实现。当前设计以 `docs/design/*` 为准。
 
 ## 快速开始
 
 ```bash
 # 构建
 cd ~/Project/relay-go
+go build -o relay ./cmd/relay/
 go build -o relay-kernel ./cmd/relay-kernel/
 
 # 单轮调用（需要已存在的 agent profile）
-./relay-kernel --agent minimal -p "hello world"
+./relay --agent minimal --mode print "hello world"
 
 # 流式 JSON 输出
-./relay-kernel --agent minimal -p "hello" --output-format stream-json
+./relay --agent minimal --mode stream-json "hello"
 
-# 长驻 worker 模式
-echo "hello" | ./relay-kernel --agent minimal
+# 交互/长驻 stdin 模式
+./relay --agent minimal --mode interactive
 
 # 会话恢复
-./relay-kernel --session-id my-session --agent minimal -p "continue"
+./relay --session my-session --mode print "continue"
+
+# 继续最近会话
+./relay --continue --mode print "continue"
 ```
 
 ## 环境变量
@@ -27,32 +31,42 @@ echo "hello" | ./relay-kernel --agent minimal
 | 变量 | 用途 |
 |---|---|
 | `RELAY_HOME` | relay 根目录，默认 `~/.relay` |
-| `RELAY_SESSION_ID` | 用于 refresh/re-exec 恢复的会话 ID |
+| `RELAY_SESSION_ID` | 指定要恢复或创建的会话 ID |
+| `RELAY_EFFECTIVE_PROFILE_ROOT` | effective profile 哈希缓存目录；CLI 会默认设为 `$RELAY_HOME/.cache/effective-profiles` |
 
 ## 项目结构
 
 ```
 relay-go/
-├── cmd/relay-kernel/main.go          # CLI 入口
+├── cmd/relay/main.go                 # 薄 CLI caller，启动 relay-kernel 子进程
+├── cmd/relay-kernel/main.go          # kernel 入口；仍保留部分兼容 CLI flags
 └── internal/
-    ├── contracts/                     # 数据类型、Protocol 接口、异常层级
+    ├── cli/                           # 命令行 caller：flags、kernel 子进程、egress 渲染
+    ├── contracts/                     # caller/provider/tool/hook 数据契约
     ├── storage/                       # 原子 fsync 写入、追加式 JSONL 存储
     ├── ipc/                           # JSONL 帧通道、子进程调用器、长驻进程监管
     ├── runtime/                       # 前台进程追踪、SIGINT 路由、EgressSink 实现
     ├── lifecycle/                     # refresh 流程的 re-exec
-    ├── profile/                       # Agent profile 加载、继承链、哈希缓存
-    ├── provider/                      # Provider Gateway client（重试、NDJSON 流式）
-    └── session/                       # Workspace、上下文状态、工具注册、Hook、编排器、引擎
+    ├── profile/                       # Agent profile 加载、继承链、effective profile 哈希缓存
+    ├── provider/                      # Provider Gateway client（长驻 stdio JSONL）
+    └── session/                       # Workspace、上下文投影、工具注册、Hook、turn runner、引擎
 ```
 
 ## 架构
 
-内核是薄调度层：注册工具 schema、分派调用，但不解释工具参数或结果。`pty_exec`、`pty_wait` 等只是 profile 定义的工具名，不是内核原语。
+内核只运行一个 agent。它负责 profile materialization、会话轨迹、上下文投影、
+provider 调用、tool/hook 运行时调度与 compaction；不把工具名、provider wire
+format 或多 caller 编排逻辑变成内核原语。
 
 ### Agent Profile
 
-Agent profile 定义模型别名、系统提示、skills 与 components。真实 API 渠道、key、endpoint 和协议映射由全局 Provider Gateway 管理。
-Kernel 会在启动 session 时把 profile materialize 为 effective profile：按文件名排序读取 `SYSTEM.d` 片段、编译为单个 `system.md`，并复制 `model.json`、`prompts/` 与 component 声明。继承链中的 components 按 `components/<name>` 合并；同名 component 由子 profile 整体覆盖。
+Agent profile 定义模型别名、系统提示、skills 与 components。真实 API 渠道、
+key、endpoint 和 provider 协议映射由全局 Provider Gateway 管理。
+
+启动新会话时，profile 会被 materialize 为哈希命名的 effective profile：
+按文件名排序读取 `SYSTEM.d` 片段，编译为单个 `system.md`，复制 `model.json`
+与 `prompts/`，并把参与的 components 编译为 effective profile 根目录下的
+`tools.json`、`hooks.json`、`mcps.json` 和 `components.json`。
 
 ```
 agent/
@@ -62,16 +76,11 @@ agent/
 │   ├── compaction-summary.md
 │   └── compaction-handoff.md
 ├── SYSTEM.d/
-├── skills/
-│   └── my-skill/
-│       └── SKILL.md
+├── tools.json
+├── hooks.json
+├── mcps.json
 └── components/
-    ├── pty/
-    │   └── tools.json
-    ├── safety/
-    │   └── hooks.json
-    └── figma/
-        └── mcps.json
+    └── ...
 ```
 
 `model.json`:
@@ -87,7 +96,6 @@ agent/
       "display": "summary"
     },
     "cacheRetention": "ephemeral",
-    "sessionId": "agent-session",
     "timeoutMs": 300000,
     "maxRetries": 2
   },
@@ -134,7 +142,7 @@ fallback.
 Provider Gateway 自身的模型别名、渠道、driver 与凭据配置见
 `provider-gateway/README.md`。
 
-`components/<name>/tools.json`:
+effective profile 根目录的 `tools.json`:
 
 ```json
 {
@@ -147,8 +155,7 @@ Provider Gateway 自身的模型别名、渠道、driver 与凭据配置见
       "tools": {
         "pty_exec": {
           "description": "Execute a command in a PTY session.",
-          "parameters": {"type": "object"},
-          "approval": "always"
+          "parameters": {"type": "object"}
         }
       }
     }
@@ -156,15 +163,16 @@ Provider Gateway 自身的模型别名、渠道、driver 与凭据配置见
 }
 ```
 
-`components/<name>/hooks.json`:
+effective profile 根目录的 `hooks.json`:
 
 ```json
 {
   "hooks": {
-    "pre_provider": {
-      "redactSecrets": {
+    "PreToolUse": {
+      "checkShell": {
         "type": "stdio",
-        "command": "./redact-secrets",
+        "command": "./check-shell",
+        "matcher": "pty_exec",
         "timeoutSec": 30,
         "onFail": "block"
       }
@@ -173,7 +181,7 @@ Provider Gateway 自身的模型别名、渠道、driver 与凭据配置见
 }
 ```
 
-`components/<name>/mcps.json` follows Claude Code's MCP shape:
+effective profile 根目录的 `mcps.json` follows Claude Code's MCP shape:
 
 ```json
 {
@@ -202,7 +210,9 @@ description: Does something useful
 ...
 ```
 
-Skill 目录可以包含图片、参考资料或可执行程序。materialization 不复制 skill 目录，只生成 `registry/skills.json`，并在最终 `system.md` 末尾追加可用 skill 列表：
+Skill 存储在集中 store 中，由 profile 通过 `skills` 声明引用。Skill 目录可以包含
+图片、参考资料或可执行程序。materialization 不复制 skill 目录，只生成
+`registry/skills.json`，并在最终 `system.md` 末尾追加可用 skill 列表：
 
 ```xml
 <available_skills>
@@ -216,16 +226,16 @@ Skill 目录可以包含图片、参考资料或可执行程序。materializatio
 
 ### 核心抽象
 
-- **ProviderProtocol** — LLM provider 的依赖反转边界。实现：`GatewayProvider`（调用全局 Provider Gateway，stdin/stdout NDJSON 通信）
+- **ProviderProtocol** — LLM provider 的依赖反转边界。实现：`GatewayProvider`（长驻 stdio JSONL 调用全局 Provider Gateway）
 - **EgressSink** — 输出汇聚接口，三种实现：`TextEgressSink`（纯文本）、`StreamJsonEgressSink`（每行 JSON）、`JsonBufferEgressSink`（缓冲 JSON 数组）
 - **SessionToolRegistry** — 工具发现、校验、长驻运行时生命周期管理
-- **TurnOrchestrator** — 单次 turn 循环：提交上下文 → provider 调用 → 工具执行 → 上下文更新 → refresh/exit/continue
+- **TurnRunner** — 单次 turn 循环：提交上下文 → provider 调用 → 工具执行 → 上下文更新 → exit/continue
 
 ### IPC 契约
 
 | 接口 | 传输 | 格式 | 方向 |
 |---|---|---|---|
-| Kernel ↔ Provider | stdin/stdout | JSON 请求 → NDJSON 事件流 | Kernel 调用 Provider |
+| Kernel ↔ Provider | stdin/stdout | JSONL | Kernel 调用 Provider |
 | Kernel ↔ Tool Runtime | 继承 fd (`RELAY_TOOL_RUNTIME_FD`) | JSONL（调用帧 → 事件序列） | 双向 |
 | Kernel → Interface/UI | 文件观测 | `session/` 目录树 | UI 只读 |
 
@@ -233,16 +243,15 @@ Skill 目录可以包含图片、参考资料或可执行程序。materializatio
 
 ```
 ~/.relay/sessions/<session-id>/
-├── profile → <effective-profile>/     # 符号链接
-├── kernel/
-│   ├── kernel.log
-│   ├── events.jsonl                   # 会话事件真源
-│   └── session-layout.json            # {"version": 2}
-├── provider/
-│   └── stream.jsonl                   # provider 诊断流
-└── tools/<runtime>/
-    ├── kernel/{history,stream}.jsonl  # 内核拥有的诊断
-    └── runtime/                       # 运行时私有存储
+├── session.json                       # 版本、会话 ID、effectiveProfileHash
+├── events.jsonl                       # 会话事件真源
+├── kernel.log                         # kernel 日志
+├── kernel/                            # 兼容/诊断数据
+│   ├── provider-stream.jsonl
+│   └── provider.err.log
+├── private/<component>/
+│   └── tools/<runtime>/               # component 私有运行时存储
+└── shared/
 ```
 
 `events.jsonl` is append-only and tree-shaped. Conversation entries use
@@ -255,70 +264,27 @@ session and is not part of the source session tree.
 ## 开发
 
 ```bash
-# 运行 kernel 与 Provider Gateway 所有测试
-make test
+# 运行测试
+go test ./...
 
-# 静态分析两个 Go module
-make vet
-
-# 构建 kernel 与 Provider Gateway
-make build
-
-# 只构建 kernel
-make kernel-build
-
-# 只构建 Provider Gateway
-make gateway-build
-
-# 构建并验证 kernel 与 Provider Gateway 容器镜像
-make verify-container-build
+# 构建 CLI 与 kernel
+go build -o relay ./cmd/relay/
+go build -o relay-kernel ./cmd/relay-kernel/
 ```
 
 ## 容器镜像
 
-`Dockerfile` 构建的是 relay-kernel 运行时镜像。镜像只包含内核二进制；
-agent profile、provider 脚本、LLM 凭据、worker/HPC 凭据和项目文件系统都由
-部署平台挂载或注入。
+`Dockerfile` 构建的是 relay 运行时镜像。镜像包含 CLI 与 kernel 二进制；
+agent profile、provider 脚本、LLM 凭据和项目文件系统由部署平台挂载或注入。
 
 ```bash
 docker build -t relay-go:local .
-docker run --rm -e RELAY_HOME=/relay-home relay-go:local --agent minimal -p "hello"
-```
-
-`make verify-container-build` 会构建 kernel 与 Provider Gateway 镜像，并验证
-镜像内二进制能启动。该 smoke 不调用真实 provider，因此适合 CI。发布流程复用
-已构建 kernel 镜像时可以设置
-`SKIP_BUILD=1 IMAGE_TAG=<tag> make verify-kernel-container-build`。
-
-`.github/workflows/release-image.yml` 会在版本 tag（例如 `v0.1.0`）或手动
-dispatch 时发布两个镜像到：
-
-```text
-ghcr.io/<owner>/relay-go
-ghcr.io/<owner>/relay-provider-gateway
-```
-
-release workflow 会分别构建 kernel 与 Provider Gateway 镜像，使用 Trivy
-阻断 HIGH/CRITICAL 漏洞，并 smoke 对应镜像；通过后才推送镜像。推送时会随
-镜像发布 BuildKit SBOM 和 provenance attestation，并使用 GitHub Actions OIDC
-进行 Sigstore/cosign keyless 签名。签名会在 release job 内按 pushed digest
-验证。
-
-部署已发布镜像前，操作员可以用发布 workflow 的 OIDC 身份验证镜像签名：
-
-```bash
-IMAGE_REF=ghcr.io/<owner>/relay-go:<tag> \
-SIGNING_REPOSITORY=<owner>/relay-go \
-make verify-image-signature
-
-IMAGE_REF=ghcr.io/<owner>/relay-provider-gateway:<tag> \
-SIGNING_REPOSITORY=<owner>/relay-go \
-make verify-image-signature
+docker run --rm -e RELAY_HOME=/relay-home relay-go:local --agent minimal --mode print "hello"
 ```
 
 ## 设计原则
 
 - **零外部依赖** — 仅使用 Go 标准库
-- **与 Python 参考实现 IPC 兼容** — 相同的 JSONL 帧格式、NDJSON 事件、socketpair 工具监管
-- **相同 CLI 接口** — `--agent`、`--session-id`、`-p`、`--output-format`、`--include-partial-messages`
-- **Go 风格** — goroutine 替代 async、channel 替代 selector、interface 替代 Protocol 类
+- **轨迹是真源** — 会话恢复、上下文投影、fork 都从事件日志与 metadata 推导
+- **边界清晰** — provider/tool/hook 通过 JSONL IPC 接入，内核不解释外部协议细节
+- **CLI 是 caller** — `relay` 拉起 `relay-kernel` 子进程并通过 ingress/egress JSONL 帧驱动

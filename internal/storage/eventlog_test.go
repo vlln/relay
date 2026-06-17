@@ -45,6 +45,32 @@ func TestMessagesForContextAppliesLatestCompaction(t *testing.T) {
 	}
 }
 
+func TestMessagesForContextUsesPersistedCompactionHandoffTemplate(t *testing.T) {
+	dir := t.TempDir()
+	log, err := NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	if err != nil {
+		t.Fatalf("NewKernelEventLog: %v", err)
+	}
+	if err := log.AppendMessage(map[string]any{"role": "user", "content": "old"}); err != nil {
+		t.Fatalf("AppendMessage old: %v", err)
+	}
+	firstKeptID := log.LeafID()
+	if err := log.AppendCompaction("summary", firstKeptID, "summary-model", 12, 1, map[string]any{"handoffTemplate": "HOOK HANDOFF {{summary}}"}); err != nil {
+		t.Fatalf("AppendCompaction: %v", err)
+	}
+
+	messages, err := log.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("messages = %#v, want 2", messages)
+	}
+	if messages[0].Content != "HOOK HANDOFF summary" {
+		t.Fatalf("handoff = %#v", messages[0].Content)
+	}
+}
+
 func TestSetLeafCreatesBranchAndContextUsesActivePath(t *testing.T) {
 	dir := t.TempDir()
 	log, err := NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
@@ -269,36 +295,5 @@ func TestRuntimeStateFollowsActivePath(t *testing.T) {
 	}
 	if state.Options.Sampling.Temperature == nil || *state.Options.Sampling.Temperature != temp {
 		t.Fatalf("base sampling not preserved: %#v", state.Options.Sampling)
-	}
-}
-
-func TestToolApprovalFollowsActivePath(t *testing.T) {
-	dir := t.TempDir()
-	log, err := NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
-	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
-	}
-	if err := log.AppendMessage(map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "id": "call_1", "name": "danger"}}}); err != nil {
-		t.Fatalf("AppendMessage: %v", err)
-	}
-	rootID := log.LeafID()
-	if err := log.AppendToolApproval("call_1", "danger", true, "approved"); err != nil {
-		t.Fatalf("AppendToolApproval: %v", err)
-	}
-	if _, ok := log.ToolApprovalFor("call_1"); !ok {
-		t.Fatalf("missing approval on active path")
-	}
-	if _, err := log.SetLeaf(rootID); err != nil {
-		t.Fatalf("SetLeaf: %v", err)
-	}
-	if _, ok := log.ToolApprovalFor("call_1"); ok {
-		t.Fatalf("approval should not be visible off active path")
-	}
-	if err := log.AppendToolApproval("call_1", "danger", false, "denied"); err != nil {
-		t.Fatalf("AppendToolApproval denied: %v", err)
-	}
-	entry, ok := log.ToolApprovalFor("call_1")
-	if !ok || entry["approved"] != false || entry["reason"] != "denied" {
-		t.Fatalf("approval = %#v, ok=%v", entry, ok)
 	}
 }

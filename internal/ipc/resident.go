@@ -67,7 +67,8 @@ func (s *ResidentProcessSupervisor) Start() (*JsonlChannel, error) {
 	if env == nil {
 		env = os.Environ()
 	}
-	env = append(env, fmt.Sprintf("%s=%d", s.fdEnvName, childFD))
+	const childExtraFileFD = 3
+	env = append(env, fmt.Sprintf("%s=%d", s.fdEnvName, childExtraFileFD))
 	if s.artifactDir != "" {
 		os.MkdirAll(s.artifactDir, 0755)
 		env = append(env, "RELAY_ARTIFACT_DIR="+s.artifactDir)

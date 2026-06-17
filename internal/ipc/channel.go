@@ -11,19 +11,22 @@ import (
 	"relay-go/internal/contracts"
 )
 
+const MaxJSONLFrameBytes = 16 * 1024 * 1024
+
 // JsonlChannel is a JSONL codec over an io.ReadWriter (socket, pipe, or file descriptor).
 // It supports framed send/receive with caller-managed timeouts via context cancellation.
 type JsonlChannel struct {
 	rw      io.ReadWriter
 	scanner *bufio.Scanner
-	buffer  []byte
 }
 
 // NewJsonlChannel wraps an io.ReadWriter as a JSONL channel.
 func NewJsonlChannel(rw io.ReadWriter) *JsonlChannel {
+	scanner := bufio.NewScanner(rw)
+	scanner.Buffer(make([]byte, 0, 64*1024), MaxJSONLFrameBytes)
 	return &JsonlChannel{
 		rw:      rw,
-		scanner: bufio.NewScanner(rw),
+		scanner: scanner,
 	}
 }
 
