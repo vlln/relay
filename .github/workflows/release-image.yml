@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       image_name:
-        description: "Kernel container image name, without registry"
+        description: "Relay runtime container image name, without registry"
         required: false
         default: "relay-go"
       gateway_image_name:
@@ -32,12 +32,12 @@ jobs:
       fail-fast: false
       matrix:
         image:
-          - id: kernel
+          - id: relay
             input: image_name
             default_name: relay-go
             dockerfile: Dockerfile
             context: .
-            smoke_target: verify-kernel-container-build
+            smoke_target: verify-relay-container-build
           - id: provider-gateway
             input: gateway_image_name
             default_name: relay-provider-gateway

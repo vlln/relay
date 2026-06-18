@@ -1,31 +1,28 @@
-.PHONY: test kernel-test gateway-test vet kernel-vet gateway-vet build kernel-build cli-build gateway-build quickstart verify-container-build verify-kernel-container-build verify-gateway-container-build verify-image-signature
+.PHONY: test relay-test gateway-test vet relay-vet gateway-vet build relay-build gateway-build quickstart verify-container-build verify-relay-container-build verify-gateway-container-build verify-image-signature
 
 IMAGE_TAG ?= relay:local
 GATEWAY_IMAGE_TAG ?= relay-provider-gateway:local
 GATEWAY_SKIP_BUILD ?= 0
 
-test: kernel-test gateway-test
+test: relay-test gateway-test
 
-kernel-test:
+relay-test:
 	go test ./...
 
 gateway-test:
 	cd provider-gateway && go test ./...
 
-vet: kernel-vet gateway-vet
+vet: relay-vet gateway-vet
 
-kernel-vet:
+relay-vet:
 	go vet ./...
 
 gateway-vet:
 	cd provider-gateway && go vet ./...
 
-build: kernel-build cli-build gateway-build
+build: relay-build gateway-build
 
-kernel-build:
-	go build -o relay-kernel ./cmd/relay-kernel
-
-cli-build:
+relay-build:
 	go build -o relay ./cmd/relay
 
 gateway-build:
@@ -34,9 +31,9 @@ gateway-build:
 quickstart: build
 	./scripts/quickstart.sh
 
-verify-container-build: verify-kernel-container-build verify-gateway-container-build
+verify-container-build: verify-relay-container-build verify-gateway-container-build
 
-verify-kernel-container-build:
+verify-relay-container-build:
 	./scripts/verify-container-build.sh
 
 verify-gateway-container-build:

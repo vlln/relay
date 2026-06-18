@@ -32,4 +32,4 @@ cat >"$relay_home/config.json" <<JSON
 JSON
 
 printf 'Using temporary RELAY_HOME=%s\n' "$relay_home" >&2
-RELAY_HOME="$relay_home" "$repo_root/relay" --kernel "$repo_root/relay-kernel" --agent base --mode print "hello relay"
+RELAY_HOME="$relay_home" "$repo_root/relay" --agent base --mode print "hello relay"

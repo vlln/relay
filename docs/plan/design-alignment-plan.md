@@ -17,6 +17,16 @@ can resume after context compaction without relying on chat history.
 - Historical `docs/protocol.md` was removed after the mandatory alignment audit;
   `docs/design/*` is now the design source of truth.
 
+## Current Architecture Override
+
+The previous `cmd/relay` thin wrapper plus `cmd/relay-kernel` subprocess split
+was a mistaken implementation of the caller/kernel boundary. Current work has
+replaced it with a single `relay` runtime binary in `cmd/relay`; external
+frontends such as TUI clients drive `relay --mode rpc` over the kernel
+ingress/egress protocol. Historical notes below may still mention
+`cmd/relay-kernel` or `internal/cli` as past work and should not be treated as
+current design direction.
+
 ## Operating Rules
 
 - Do not attempt to align the whole design in one context window.
@@ -47,8 +57,8 @@ As of the final verification update:
 - Modified:
   - `Dockerfile`
   - `Makefile`
-  - `cmd/relay-kernel/main.go`
-  - `cmd/relay-kernel/main_test.go`
+  - `cmd/relay/main.go`
+  - `cmd/relay/main_test.go`
   - `internal/contracts/contracts_test.go`
   - `internal/contracts/types.go`
   - `internal/profile/loader.go`
@@ -76,7 +86,6 @@ As of the final verification update:
 - Untracked:
   - `.codex/`
   - `cmd/relay/`
-  - `internal/cli/`
   - `internal/ipc/channel_test.go`
   - `internal/ipc/resident_stdio.go`
   - `internal/session/mcp.go`
@@ -416,8 +425,7 @@ top of the plan.
    - Code areas:
      - `cmd/relay`
      - `cmd/relay-kernel`
-     - `internal/cli`
-   - Main goals:
+      - Main goals:
      - keep CLI responsible for flags, mode selection, and session lifecycle;
      - avoid embedding agent identity or orchestration logic in the CLI.
    - Progress:

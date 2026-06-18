@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  kernel:
-    name: Kernel
+  relay:
+    name: Relay
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -35,10 +35,8 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Build CLI and kernel
-        run: |
-          go build -o relay ./cmd/relay
-          go build -o relay-kernel ./cmd/relay-kernel
+      - name: Build relay
+        run: go build -o relay ./cmd/relay
 
   provider-gateway:
     name: Provider Gateway
@@ -62,7 +60,7 @@ jobs:
     name: Containers
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [kernel, provider-gateway]
+    needs: [relay, provider-gateway]
 
     steps:
       - name: Checkout

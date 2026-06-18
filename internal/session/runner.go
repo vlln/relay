@@ -13,25 +13,24 @@ import (
 	"relay/internal/storage"
 )
 
-// TurnRunner wires the turn loop to session state and manages cancellation,
-// steering, and compatibility entry points used by the engine.
+// TurnRunner wires the turn loop to session state and manages cancellation and
+// steering.
 type TurnRunner struct {
-	workspace         *Workspace
-	eventLog          *storage.KernelEventLog
-	provider          contracts.ProviderProtocol
-	projector         *ContextProjector
-	recorder          TurnRecorder
-	policy            TurnPolicy
-	toolExecutor      ToolExecutor
-	tools             *SessionToolRegistry
-	refreshEnvBuilder func() map[string]string
-	hookScripts       map[string][]HookEntry
-	hookError         func(error)
-	mu                sync.Mutex
-	cancelCurrent     context.CancelFunc
-	steerCurrent      context.CancelFunc
-	steerCh           chan struct{}
-	turnSeq           uint64
+	workspace     *Workspace
+	eventLog      *storage.KernelEventLog
+	provider      contracts.ProviderProtocol
+	projector     *ContextProjector
+	recorder      TurnRecorder
+	policy        TurnPolicy
+	toolExecutor  ToolExecutor
+	tools         *SessionToolRegistry
+	hookScripts   map[string][]HookEntry
+	hookError     func(error)
+	mu            sync.Mutex
+	cancelCurrent context.CancelFunc
+	steerCurrent  context.CancelFunc
+	steerCh       chan struct{}
+	turnSeq       uint64
 }
 
 type runnerContextProjector struct {
@@ -48,17 +47,15 @@ func NewTurnRunner(
 	eventLog *storage.KernelEventLog,
 	provider contracts.ProviderProtocol,
 	tools *SessionToolRegistry,
-	refreshEnvBuilder func() map[string]string,
 ) *TurnRunner {
 	t := &TurnRunner{
-		workspace:         workspace,
-		eventLog:          eventLog,
-		provider:          provider,
-		projector:         newContextProjector(workspace, eventLog, provider, tools),
-		recorder:          &eventLogTurnRecorder{eventLog: eventLog},
-		tools:             tools,
-		refreshEnvBuilder: refreshEnvBuilder,
-		hookScripts:       make(map[string][]HookEntry),
+		workspace:   workspace,
+		eventLog:    eventLog,
+		provider:    provider,
+		projector:   newContextProjector(workspace, eventLog, provider, tools),
+		recorder:    &eventLogTurnRecorder{eventLog: eventLog},
+		tools:       tools,
+		hookScripts: make(map[string][]HookEntry),
 	}
 
 	for _, slot := range []string{HookSessionStart, HookUserPromptSubmit, HookPreTool, HookPostTool, HookShouldStop, HookPreCompact, HookSessionEnd} {

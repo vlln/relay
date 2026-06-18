@@ -71,7 +71,6 @@ jobs:
           fi
 
           go build -trimpath -ldflags="-s -w" -o "${out_dir}/relay${suffix}" ./cmd/relay
-          go build -trimpath -ldflags="-s -w" -o "${out_dir}/relay-kernel${suffix}" ./cmd/relay-kernel
           (
             cd provider-gateway
             go build -trimpath -ldflags="-s -w" -o "../${out_dir}/relay-provider-gateway${suffix}" ./cmd/relay-provider-gateway

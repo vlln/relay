@@ -2,7 +2,7 @@
 name: create-relay-agent
 description: Create or revise relay agent profiles using the current file-contract schema, including model config, SYSTEM.d prompts, components, tools, MCP servers, hooks, skill references, and real validation runs.
 license: MIT
-compatibility: Requires a relay checkout and a runnable relay-kernel/relay binary for validation.
+compatibility: Requires a relay checkout and a runnable relay binary for validation.
 metadata:
   skit:
     version: 0.1.0
@@ -116,7 +116,7 @@ Use this skill when asked to create, update, audit, or make runnable a relay age
 12. Validate with progressively stronger checks:
    - JSON parse: `jq . <file>` for every JSON file when `jq` exists, otherwise `python -m json.tool <file>`.
    - Build if code changed: `go test ./...`.
-   - Materialize/startup smoke: `./relay --agent <name> --mode print "Reply exactly: RELAY_AGENT_SMOKE_OK"` or `relay-kernel --agent <name> --mode rpc`.
+   - Materialize/startup smoke: `./relay --agent <name> --mode print "Reply exactly: RELAY_AGENT_SMOKE_OK"` or `./relay --agent <name> --mode rpc`.
    - For tool agents, run a real prompt that must call the declared tool and verify the tool result appears in egress or session history.
 
 ## Rules

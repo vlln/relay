@@ -191,7 +191,7 @@ func newTestEngine(t *testing.T) *KernelEngine {
 		EventLog:  eventLog,
 		Provider:  provider,
 	}
-	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{}, nil)
+	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{})
 	return engine
 }
 
@@ -420,7 +420,7 @@ func TestAbortIngressEmitsAbortEvent(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	var sawAbort bool
 	for _, event := range egress.events {
@@ -457,7 +457,7 @@ func TestRunStdinWorkerLoopJSONAbortCancelsActiveTurn(t *testing.T) {
 	done := make(chan struct{})
 
 	go func() {
-		engine.RunStdinWorkerLoopJSON(egress, "")
+		engine.RunStdinWorkerLoopJSON(egress)
 		close(done)
 	}()
 	select {
@@ -508,7 +508,7 @@ func TestSteerWithoutRunningTurnEmitsBusy(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	assertEventWithRequestID(t, egress.events, contracts.EgressTypeBusy, "steer-1")
 	for _, event := range egress.events {
@@ -532,7 +532,7 @@ func TestPromptWhileRunnerIsRunningEmitsBusy(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	assertEventWithRequestID(t, egress.events, contracts.EgressTypeBusy, "prompt-while-busy")
 	if len(engine.EventLog.Entries()) != 0 {
@@ -838,7 +838,10 @@ func TestSessionStartHookInjectsRunContextWithoutPersisting(t *testing.T) {
 		Timeout: DefaultHookTimeoutSec,
 	}}
 
-	engine.RunSingleIngress("hello", &captureEgress{})
+	input := make(chan IngressResult, 1)
+	input <- IngressResult{Event: &contracts.IngressEvent{Type: contracts.IngressTypePrompt, Content: "hello"}}
+	close(input)
+	engine.RunIngressEventLoop(&captureEgress{}, input)
 
 	if len(provider.requests) != 1 {
 		t.Fatalf("provider requests = %d", len(provider.requests))
@@ -1022,7 +1025,7 @@ func TestRunStdinWorkerLoopJSONStopsWhenProviderReturnsExit(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	if provider.calls != 1 {
 		t.Fatalf("provider calls = %d, want 1", provider.calls)
@@ -1058,7 +1061,7 @@ func TestRunStdinWorkerLoopJSONRewindAndTree(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	if got := engine.EventLog.ActiveLeafID(); got != rootParentID {
 		t.Fatalf("active leaf = %q, want %q", got, rootParentID)
@@ -1100,7 +1103,7 @@ func TestRunStdinWorkerLoopJSONNavigateSetsActiveLeafToTarget(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	if got := engine.EventLog.ActiveLeafID(); got != rootID {
 		t.Fatalf("active leaf = %q, want %q", got, rootID)
@@ -1150,7 +1153,7 @@ func TestRewindToUserMessageRestoresStateBeforeThatUserMessage(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	if got := engine.EventLog.ActiveLeafID(); got != afterPwdLeaf {
 		t.Fatalf("active leaf = %q, want state before call ls %q (tool history leaf was %q)", got, afterPwdLeaf, pwdContextLeaf)
@@ -1200,7 +1203,7 @@ func TestRunStdinWorkerLoopJSONEditUserMessage(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	if got := engine.EventLog.ActiveLeafID(); got != parentID {
 		t.Fatalf("active leaf = %q, want parent %q", got, parentID)
@@ -1251,7 +1254,7 @@ func TestRunStdinWorkerLoopJSONRewindWithBranchSummary(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	var sawSummary bool
 	for _, entry := range engine.EventLog.Entries() {
@@ -1397,7 +1400,7 @@ func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	var forkEvent map[string]any
 	for _, event := range egress.events {
@@ -1466,7 +1469,7 @@ func newForkTestEngine(t *testing.T) *KernelEngine {
 		Provider:    provider,
 		StdinReader: NewStdinIngressReader(),
 	}
-	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{}, nil)
+	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{})
 	return engine
 }
 
@@ -1478,7 +1481,7 @@ func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	var sawSessionInfo bool
 	for _, event := range egress.events {
@@ -1530,7 +1533,7 @@ func TestRunStdinWorkerLoopJSONCorrelatesRequestID(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	assertEventWithRequestID(t, egress.events, "result", "turn-1")
 	assertEventWithRequestID(t, egress.events, contracts.EgressTypeHistoryBatch, "history-1")
@@ -1551,7 +1554,7 @@ func TestRunStdinWorkerLoopJSONTrajectoryMirrorIDsDoNotMutateEventLog(t *testing
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	assertEventWithRequestID(t, egress.events, contracts.KernelEventTypeModelChange, "cfg-trajectory")
 	for _, entry := range engine.EventLog.Entries() {
@@ -1578,7 +1581,7 @@ func TestRunStdinWorkerLoopJSONRespondsToHistoryWhileTurnRuns(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		engine.RunStdinWorkerLoopJSON(egress, "")
+		engine.RunStdinWorkerLoopJSON(egress)
 		close(done)
 	}()
 
@@ -1644,7 +1647,7 @@ func TestRunStdinWorkerLoopJSONSteerAppendsMessageAndContinuesTurn(t *testing.T)
 
 	done := make(chan struct{})
 	go func() {
-		engine.RunStdinWorkerLoopJSON(egress, "")
+		engine.RunStdinWorkerLoopJSON(egress)
 		close(done)
 	}()
 
@@ -1720,7 +1723,7 @@ func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testi
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	state := engine.EventLog.RuntimeState(provider.ModelConfig())
 	if state.Model != "runtime-model" || state.Options.MaxTokens != 321 {
@@ -1760,7 +1763,7 @@ func TestRunStdinWorkerLoopJSONConfigureUpdatesRuntimeState(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	state := engine.EventLog.RuntimeState(provider.ModelConfig())
 	if state.Model != "configured-model" || state.Options.MaxTokens != 222 {
@@ -1782,7 +1785,7 @@ func TestRunStdinWorkerLoopJSONConfigureRejectsEmptyChange(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	for _, event := range egress.events {
 		if event["type"] == "error" && event["id"] == "cfg-empty" {
@@ -1817,7 +1820,7 @@ func TestPreToolUseDenyDoesNotExecuteTool(t *testing.T) {
 			return SessionToolResult{Raw: "executed"}
 		},
 	}
-	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools)
 	hook := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"no"}}`)
 	engine.Runner.hookScripts[HookPreTool] = []HookEntry{{
 		Name:    "deny",
@@ -1833,7 +1836,7 @@ func TestPreToolUseDenyDoesNotExecuteTool(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	if executed != 0 {
 		t.Fatalf("tool executed %d times", executed)
@@ -1873,14 +1876,14 @@ func TestToolsExecuteWithoutKernelApproval(t *testing.T) {
 			return SessionToolResult{Raw: "ok"}
 		},
 	}
-	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools)
 	engine.StdinReader = &StdinIngressReader{
 		rawBuffer: []byte("{\"type\":\"prompt\",\"content\":\"run tool\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	if executed != 1 {
 		t.Fatalf("tool executed %d times", executed)
@@ -1909,7 +1912,7 @@ func TestPreToolUseAskIsAdvisoryAndDoesNotBlockTool(t *testing.T) {
 			return SessionToolResult{Raw: "ok"}
 		},
 	}
-	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools)
 	hook := writeJSONHook(t, `{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm first"}}`)
 	engine.Runner.hookScripts[HookPreTool] = []HookEntry{{
 		Name:    "ask",
@@ -1925,7 +1928,7 @@ func TestPreToolUseAskIsAdvisoryAndDoesNotBlockTool(t *testing.T) {
 	}
 	egress := &captureEgress{}
 
-	engine.RunStdinWorkerLoopJSON(egress, "")
+	engine.RunStdinWorkerLoopJSON(egress)
 
 	if executed != 1 {
 		t.Fatalf("tool executed %d times", executed)

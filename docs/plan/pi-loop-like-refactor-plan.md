@@ -8,10 +8,16 @@
   非目标
   不改 profile 文件契约，不改 provider/tool/hook 的外部语义，不改 session/event log 格式，不引入 pi 的产品层抽象，不把外部进程扩展改成插件代码，不做多 agent 编排。
 
+  当前架构说明
+  `cmd/relay-kernel` 已不再是当前目标入口。relay runtime 现在由
+  `cmd/relay` 提供；外部 frontend/caller 通过 `relay --mode rpc` 使用
+  JSONL ingress/egress。下方早期文字中的 `cmd/relay-kernel` 表述只代表
+  历史快照，不是当前实现目标。
+
   阶段 1：明确核心边界
   梳理并冻结当前行为：
 
-  - cmd/relay-kernel CLI 行为不变。
+  - `cmd/relay` runtime 行为保持等价。
   - JSONL ingress/egress 行为不变。
   - session resume/fork/history/tree/edit 行为不变。
   - provider stream 事件、assistant message、tool result 写入格式不变。

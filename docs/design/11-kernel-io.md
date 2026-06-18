@@ -77,7 +77,7 @@ id 由 caller 生成,内核只回显,不解释其含义。
 
 ingress/egress 是**传输无关的帧契约**。契约规定的是帧词汇(第 3、4 节)与异步全双工语义(第 2 节),不规定承载它的介质。
 
-帧底座复用 IPC 的 JSONL 成帧(见 [10-ipc](./10-ipc.md)):caller 与内核之间,以 JSONL 帧,在传输通道上收发。当前承载是内核子进程的 stdin/stdout;承载可换——Unix socket、命名管道等更高效的介质都可承载同一帧契约,而契约一字不改。
+帧底座复用 IPC 的 JSONL 成帧(见 [10-ipc](./10-ipc.md)):caller 与内核之间,以 JSONL 帧,在传输通道上收发。当前承载是 `relay --mode rpc` runtime 进程的 stdin/stdout;承载可换——Unix socket、命名管道等更高效的介质都可承载同一帧契约,而契约一字不改。
 
 换传输不改变第 6 节的单对端立场:即便经 socket,内核仍保持单对端对话,多 caller 仍由 broker 扇出。传输介质决定"管道多高效",不决定"内核是否多路复用"——后者永远是编排侧的事。
 

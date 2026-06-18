@@ -14,10 +14,10 @@ hooks are external programs. The kernel is the stable loop between them.
 ## Status
 
 relay is experimental, but usable for local agent development and kernel
-experiments. The current implementation includes the CLI caller, the single
-agent kernel, file-based agent profiles, an external provider gateway, external
-tool runtimes, hooks, skills, MCP wiring, session traces, branch/navigation
-events, and container images.
+experiments. The current implementation includes the single `relay` runtime,
+file-based agent profiles, an external provider gateway, external tool
+runtimes, hooks, skills, MCP wiring, session traces, branch/navigation events,
+a basic command-line surface, and container images.
 
 The project is still moving quickly. The design intent is more stable than the
 surface syntax, so agent profile details should be checked against
@@ -83,10 +83,10 @@ The common CLI shapes are:
 
 | Command | Use |
 |---|---|
-| `./relay --kernel ./relay-kernel --agent base -p "..."` | Run one prompt and print the final answer. |
-| `./relay --kernel ./relay-kernel --agent base` | Start an interactive session. |
-| `./relay --kernel ./relay-kernel --continue -p "..."` | Continue the most recent session. |
-| `./relay --kernel ./relay-kernel --mode stream-json --agent base "..."` | Emit structured JSON events for another UI or process. |
+| `./relay --agent base -p "..."` | Run one prompt and print the final answer. |
+| `./relay --agent base` | Start a basic interactive session. |
+| `./relay --continue -p "..."` | Continue the most recent session. |
+| `./relay --mode stream-json --agent base "..."` | Emit structured JSON events for another UI or process. |
 
 The full CLI contract is in [CLI](docs/design/14-cli.md).
 
@@ -113,12 +113,13 @@ agent how to create or update Relay agent profiles.
 
 The runtime has four main boundaries.
 
-The CLI (`relay`) is a caller. It starts `relay-kernel`, sends ingress events,
-and renders egress as text or JSON.
+`relay` is the runtime process. It runs one agent, loads the profile, owns the
+session trace, projects context, invokes the provider, executes tools, applies
+hooks, and decides when to continue or stop a turn.
 
-The kernel runs one agent. It loads the profile, owns the session trace, projects
-context, invokes the provider, executes tools, applies hooks, and decides when
-to continue or stop a turn.
+`relay` also exposes a basic command-line surface for local use and an `rpc` /
+`stream-json` surface for external frontends such as TUI clients, brokers, or
+other agents.
 
 The provider gateway is a separate process. It maps model aliases to real
 provider channels, credentials, drivers, endpoints, retries, and normalized
@@ -159,7 +160,7 @@ make build
 make verify-container-build
 ```
 
-The root module contains the CLI and kernel. `provider-gateway/` is a separate
+The root module contains the relay runtime. `provider-gateway/` is a separate
 Go module so it can be tested, built, containerized, and released independently.
 
 CI runs tests, vet, builds, provider gateway validation, and container smoke

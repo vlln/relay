@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"relay/internal/contracts"
-	"relay/internal/lifecycle"
 	"relay/internal/provider"
 	"relay/internal/runtime"
 	"relay/internal/storage"
@@ -108,7 +107,6 @@ func (e *KernelEngine) Init() error {
 		e.EventLog,
 		e.Provider,
 		e.Tools,
-		e.StdinReader.ExportHandoffEnv,
 	)
 	e.Runner.SetHookErrorRecorder(func(err error) {
 		e.traceKernelEvent("hook advisory failure: " + err.Error())
@@ -411,79 +409,14 @@ func hasAssistantMessageAfter(entries []map[string]any, start int) bool {
 	return false
 }
 
-// RunStdinWorkerLoop runs the long-lived multi-turn stdin worker loop.
-func (e *KernelEngine) RunStdinWorkerLoop(egress contracts.EgressSink, firstIngress string) {
-	turnCtx := runtime.Begin()
-	defer turnCtx.End()
-
-	sessionID := filepath.Base(e.Workspace.SessionDir)
-	e.invokeSessionStart(e.sessionStartSource())
-
-	// Emit session header as first event
-	egress.OnEvent(e.EventLog.Header())
-
-	// Replay existing history
-	for _, entry := range e.EventLog.Entries() {
-		egress.OnEvent(entry)
-	}
-
-	pendingFirst := firstIngress
-	if strings.TrimSpace(pendingFirst) == "" {
-		pendingFirst = ""
-	}
-
-	for {
-		ingress := pendingFirst
-		if ingress == "" {
-			ingress = e.StdinReader.NextIngress()
-		}
-		pendingFirst = ""
-
-		if ingress == "" {
-			break
-		}
-
-		startedAt := time.Now()
-		contextStart := len(e.EventLog.Entries())
-		shouldContinue, rendered, _, err := e.runOneIngress(ingress, egress)
-		durationMs := max(0, time.Since(startedAt).Milliseconds())
-
-		if err != nil {
-			egress.OnEvent(map[string]any{
-				"type":       "error",
-				"uuid":       runtime.NewUUID(),
-				"session_id": sessionID,
-				"subtype":    "provider_error",
-				"message":    err.Error(),
-				"is_error":   true,
-			})
-		}
-
-		// Emit result event (transient turn summary)
-		egress.OnEvent(map[string]any{
-			"type":        "result",
-			"subtype":     "success",
-			"uuid":        runtime.NewUUID(),
-			"session_id":  sessionID,
-			"result":      rendered,
-			"duration_ms": durationMs,
-			"is_error":    err != nil,
-		})
-
-		_ = contextStart
-
-		if !shouldContinue {
-			break
-		}
-	}
-
-	egress.Flush()
+type IngressResult struct {
+	Event *contracts.IngressEvent
+	Err   error
 }
 
-// RunStdinWorkerLoopJSON runs the long-lived JSONL worker loop.
-// Ingress is JSONL: {"type":"prompt","content":"..."} or {"type":"history","offset":0,"limit":50}.
-// History is NOT emitted on startup — the UI must request it via history.
-func (e *KernelEngine) RunStdinWorkerLoopJSON(egress contracts.EgressSink, firstIngress string) {
+// RunIngressEventLoop runs the long-lived structured ingress loop. History is
+// not emitted on startup; callers request it with a history event.
+func (e *KernelEngine) RunIngressEventLoop(egress contracts.EgressSink, input <-chan IngressResult) {
 	turnCtx := runtime.Begin()
 	defer turnCtx.End()
 
@@ -501,10 +434,6 @@ func (e *KernelEngine) RunStdinWorkerLoopJSON(egress contracts.EgressSink, first
 		"session_id": sessionID,
 	})
 
-	type stdinResult struct {
-		evt *contracts.IngressEvent
-		err error
-	}
 	type turnResult struct {
 		evt            *contracts.IngressEvent
 		shouldContinue bool
@@ -512,28 +441,6 @@ func (e *KernelEngine) RunStdinWorkerLoopJSON(egress contracts.EgressSink, first
 		err            error
 		durationMs     int64
 	}
-
-	input := make(chan stdinResult, 16)
-	go func() {
-		defer close(input)
-		if strings.TrimSpace(firstIngress) != "" {
-			input <- stdinResult{evt: &contracts.IngressEvent{
-				Type:    contracts.IngressTypePrompt,
-				Content: firstIngress,
-			}}
-		}
-		for {
-			evt, err := e.StdinReader.NextJSONEvent()
-			if err != nil {
-				if err == io.EOF {
-					return
-				}
-				input <- stdinResult{err: err}
-				continue
-			}
-			input <- stdinResult{evt: evt}
-		}
-	}()
 
 	var turnDone <-chan turnResult
 	startTurn := func(evt *contracts.IngressEvent) {
@@ -597,18 +504,18 @@ loop:
 				}
 				break loop
 			}
-			if in.err != nil {
+			if in.Err != nil {
 				egress.OnEvent(map[string]any{
 					"type":       "error",
 					"uuid":       runtime.NewUUID(),
 					"session_id": sessionID,
 					"subtype":    "ingress_parse_error",
-					"message":    in.err.Error(),
+					"message":    in.Err.Error(),
 					"is_error":   true,
 				})
 				continue
 			}
-			evt := in.evt
+			evt := in.Event
 			if evt == nil {
 				continue
 			}
@@ -806,6 +713,27 @@ loop:
 	}
 
 	egress.Flush()
+}
+
+// RunStdinWorkerLoopJSON runs the long-lived JSONL worker loop.
+// Ingress is JSONL: {"type":"prompt","content":"..."} or {"type":"history","offset":0,"limit":50}.
+func (e *KernelEngine) RunStdinWorkerLoopJSON(egress contracts.EgressSink) {
+	input := make(chan IngressResult, 16)
+	go func() {
+		defer close(input)
+		for {
+			evt, err := e.StdinReader.NextJSONEvent()
+			if err != nil {
+				if err == io.EOF {
+					return
+				}
+				input <- IngressResult{Err: err}
+				continue
+			}
+			input <- IngressResult{Event: evt}
+		}
+	}()
+	e.RunIngressEventLoop(egress, input)
 }
 
 func withRequestID(evt *contracts.IngressEvent, event map[string]any) map[string]any {
@@ -1066,73 +994,4 @@ func (e *KernelEngine) emitHistoryBatch(evt *contracts.IngressEvent, egress cont
 		"session_id": sessionID,
 	}))
 	egress.OnEvent(readyEvent(evt, sessionID))
-}
-
-// RunSingleIngress runs a single turn and exits (print mode).
-func (e *KernelEngine) RunSingleIngress(ingress string, egress contracts.EgressSink) {
-	turnCtx := runtime.Begin()
-	defer turnCtx.End()
-
-	sessionID := filepath.Base(e.Workspace.SessionDir)
-	e.invokeSessionStart(e.sessionStartSource())
-
-	// Emit session header as first event
-	egress.OnEvent(e.EventLog.Header())
-
-	// Replay existing history
-	for _, entry := range e.EventLog.Entries() {
-		egress.OnEvent(entry)
-	}
-
-	startedAt := time.Now()
-	_, rendered, _, err := e.runOneIngress(ingress, egress)
-	durationMs := max(0, time.Since(startedAt).Milliseconds())
-
-	if err != nil {
-		egress.OnEvent(map[string]any{
-			"type":       "error",
-			"uuid":       runtime.NewUUID(),
-			"session_id": sessionID,
-			"subtype":    "provider_error",
-			"message":    err.Error(),
-			"is_error":   true,
-		})
-	}
-
-	// Emit result event
-	egress.OnEvent(map[string]any{
-		"type":        "result",
-		"subtype":     "success",
-		"uuid":        runtime.NewUUID(),
-		"session_id":  sessionID,
-		"result":      rendered,
-		"duration_ms": durationMs,
-		"is_error":    err != nil,
-	})
-
-	egress.Flush()
-}
-
-// ExecuteRefresh archives the current event log and re-execs the process.
-func (e *KernelEngine) ExecuteRefresh() error {
-	archiveFile := e.Workspace.KernelEventsArchiveFile()
-	_ = os.Rename(e.Workspace.KernelEventsFile, archiveFile)
-	f, _ := os.OpenFile(e.Workspace.KernelEventsFile, os.O_CREATE|os.O_RDONLY, 0644)
-	if f != nil {
-		f.Close()
-	}
-
-	extraEnv := map[string]string{
-		"RELAY_SESSION_ID": sessionIDFromPath(e.Workspace.SessionDir),
-		"RELAY_HOME":       os.Getenv("RELAY_HOME"),
-	}
-	handoffEnv := e.StdinReader.ExportHandoffEnv()
-	for k, v := range handoffEnv {
-		extraEnv[k] = v
-	}
-	return lifecycle.ReexecSelf(extraEnv)
-}
-
-func sessionIDFromPath(path string) string {
-	return filepath.Base(path)
 }

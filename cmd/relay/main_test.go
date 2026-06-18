@@ -87,7 +87,7 @@ func TestSessionIDCreatesMissingSessionWhenAgentProvided(t *testing.T) {
 	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
 
 	code, stderr := captureRun(t, []string{
-		"relay-kernel",
+		"relay",
 		"--agent", "smoke",
 		"--session", "new-session",
 	}, `{"type":"prompt","content":"hello"}`+"\n")
@@ -118,7 +118,7 @@ func TestSessionAliasCreatesMissingSessionWhenAgentProvided(t *testing.T) {
 	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
 
 	code, stderr := captureRun(t, []string{
-		"relay-kernel",
+		"relay",
 		"--agent", "smoke",
 		"--session", "new-session",
 	}, `{"type":"prompt","content":"hello"}`+"\n")
@@ -260,7 +260,7 @@ func TestForkFlagCreatesForkedSessionBeforeProviderInit(t *testing.T) {
 	}
 
 	code, stderr := captureRun(t, []string{
-		"relay-kernel",
+		"relay",
 		"--fork", "source",
 	}, `{"type":"prompt","content":"hello"}`+"\n")
 	if code != 1 {
@@ -301,7 +301,7 @@ func TestNoSessionUsesTemporarySessionDirectory(t *testing.T) {
 	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
 
 	code, stderr := captureRun(t, []string{
-		"relay-kernel",
+		"relay",
 		"--agent", "smoke",
 		"--no-session",
 	}, `{"type":"prompt","content":"hello"}`+"\n")
@@ -322,7 +322,7 @@ func TestNoSessionRejectsResumeFlags(t *testing.T) {
 	t.Setenv("RELAY_HOME", relayHome)
 
 	code, stderr := captureRun(t, []string{
-		"relay-kernel",
+		"relay",
 		"--no-session",
 		"--session", "existing",
 	}, "")
@@ -367,7 +367,7 @@ func assertLatestSessionFlag(t *testing.T, flagName string) {
 	}
 
 	code, stderr := captureRun(t, []string{
-		"relay-kernel",
+		"relay",
 		flagName,
 	}, `{"type":"prompt","content":"hello"}`+"\n")
 	if code != 1 {
@@ -385,29 +385,43 @@ func assertLatestSessionFlag(t *testing.T, flagName string) {
 	}
 }
 
-func TestRejectsNonRPCMode(t *testing.T) {
+func TestRejectsUnsupportedMode(t *testing.T) {
 	code, stderr := captureRun(t, []string{
-		"relay-kernel",
+		"relay",
+		"--mode", "bogus",
+	}, "")
+	if code != 1 {
+		t.Fatalf("run exit code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr, "unsupported mode") {
+		t.Fatalf("stderr = %s", stderr)
+	}
+}
+
+func TestPrintModeRequiresPrompt(t *testing.T) {
+	code, stderr := captureRun(t, []string{
+		"relay",
+		"--agent", "smoke",
 		"--mode", "print",
 	}, "")
 	if code != 1 {
 		t.Fatalf("run exit code = %d, want 1", code)
 	}
-	if !strings.Contains(stderr, "unsupported kernel mode") {
+	if !strings.Contains(stderr, "print mode requires a non-empty prompt") {
 		t.Fatalf("stderr = %s", stderr)
 	}
 }
 
-func TestRejectsPositionalPrompt(t *testing.T) {
+func TestRPCModeRejectsPositionalPrompt(t *testing.T) {
 	code, stderr := captureRun(t, []string{
-		"relay-kernel",
-		"--agent", "smoke",
+		"relay",
+		"--mode", "rpc",
 		"hello",
 	}, "")
 	if code != 1 {
 		t.Fatalf("run exit code = %d, want 1", code)
 	}
-	if !strings.Contains(stderr, "does not accept positional prompts") {
+	if !strings.Contains(stderr, "rpc mode does not accept positional prompts") {
 		t.Fatalf("stderr = %s", stderr)
 	}
 }
