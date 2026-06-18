@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+import json
+import os
+import pty
+import select
+import signal
+import subprocess
+import sys
+import time
+
+
+def runtime_streams():
+    fd = int(os.environ["RELAY_TOOL_RUNTIME_FD"])
+    reader = os.fdopen(os.dup(fd), "r", buffering=1, encoding="utf-8")
+    writer = os.fdopen(fd, "w", buffering=1, encoding="utf-8")
+    return reader, writer
+
+
+def send(writer, payload):
+    writer.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    writer.flush()
+
+
+def emit_text(writer, text):
+    send(writer, {"type": "start"})
+    if text:
+        send(writer, {"type": "delta", "content": text})
+    send(writer, {"type": "done"})
+
+
+def emit_error(writer, message):
+    send(writer, {"type": "start"})
+    send(writer, {"type": "error", "content": str(message)})
+
+
+class PTYSession:
+    def __init__(self, session_id, descr):
+        self.id = session_id
+        self.descr = descr or f"pty-{session_id}"
+        self.master, slave = pty.openpty()
+        env = os.environ.copy()
+        env.setdefault("TERM", "xterm-256color")
+        self.process = subprocess.Popen(
+            ["/usr/bin/env", "bash", "-i"],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
+            env=env,
+            close_fds=True,
+        )
+        os.close(slave)
+        os.set_blocking(self.master, False)
+
+    def read_available(self, timeout):
+        deadline = time.time() + max(0.0, float(timeout))
+        chunks = []
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            readable, _, _ = select.select([self.master], [], [], min(remaining, 0.1))
+            if not readable:
+                if chunks:
+                    break
+                continue
+            try:
+                data = os.read(self.master, 8192)
+            except BlockingIOError:
+                continue
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data.decode("utf-8", errors="replace"))
+        return "".join(chunks)
+
+    def write(self, text):
+        os.write(self.master, text.encode("utf-8"))
+
+    def alive(self):
+        return self.process.poll() is None
+
+    def close(self):
+        try:
+            os.killpg(self.process.pid, signal.SIGTERM)
+        except Exception:
+            pass
+        try:
+            os.close(self.master)
+        except Exception:
+            pass
+
+
+class Runtime:
+    def __init__(self):
+        self.sessions = {}
+        self.next_id = 1
+
+    def fork(self, args):
+        session_id = self.next_id
+        self.next_id += 1
+        session = PTYSession(session_id, args.get("descr", ""))
+        self.sessions[session_id] = session
+        banner = session.read_available(float(args.get("timeout", 0.2) or 0.2))
+        text = str(session_id)
+        if banner:
+            text += "\n" + banner
+        return text
+
+    def get(self, args):
+        session_id = args.get("id")
+        if not isinstance(session_id, int):
+            raise ValueError("id must be an integer")
+        session = self.sessions.get(session_id)
+        if session is None:
+            raise ValueError(f"unknown pty id {session_id}")
+        return session
+
+    def exec(self, args):
+        session = self.get(args)
+        text = args.get("input")
+        if not isinstance(text, str):
+            raise ValueError("input must be a string")
+        session.write(text)
+        return session.read_available(float(args.get("timeout", 1.0) or 1.0))
+
+    def wait(self, args):
+        session = self.get(args)
+        return session.read_available(float(args.get("timeout", 1.0) or 1.0))
+
+    def list(self, _args):
+        rows = []
+        for session_id in sorted(self.sessions):
+            session = self.sessions[session_id]
+            state = "running" if session.alive() else "exited"
+            rows.append(f"{session_id}\t{state}\t{session.descr}")
+        return "\n".join(rows) if rows else "(no ptys)"
+
+    def close(self):
+        for session in self.sessions.values():
+            session.close()
+
+
+def main():
+    runtime = Runtime()
+    reader, writer = runtime_streams()
+    try:
+        for line in reader:
+            if not line.strip():
+                continue
+            try:
+                frame = json.loads(line)
+                if frame.get("type") != "call":
+                    raise ValueError("expected call frame")
+                name = frame.get("name")
+                args = frame.get("arguments") or {}
+                if not isinstance(args, dict):
+                    raise ValueError("arguments must be an object")
+                if name == "pty_fork":
+                    result = runtime.fork(args)
+                elif name == "pty_exec":
+                    result = runtime.exec(args)
+                elif name == "pty_wait":
+                    result = runtime.wait(args)
+                elif name == "pty_list":
+                    result = runtime.list(args)
+                else:
+                    raise ValueError(f"unknown tool {name}")
+                emit_text(writer, result)
+            except Exception as exc:
+                emit_error(writer, exc)
+    finally:
+        runtime.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -94,11 +94,8 @@ func (e *KernelEngine) Init() error {
 
 	p, err := provider.NewGatewayProvider(
 		e.Workspace.ModelConfigFile,
-		e.Workspace.SystemFile,
-		e.EventLog,
 		streamStore,
 		e.Workspace.KernelProviderLogFile,
-		e.Tools.Definitions,
 	)
 	if err != nil {
 		tools.Close()
@@ -162,8 +159,8 @@ func (e *KernelEngine) invokeSessionStart(source string) {
 	if strings.TrimSpace(additional) == "" {
 		return
 	}
-	if provider, ok := e.Provider.(runContextProvider); ok {
-		provider.SetRunContext([]contracts.ContextMessage{sessionStartRunContextMessage(additional)})
+	if runner, ok := any(e.Runner).(runContextProvider); ok {
+		runner.SetRunContext([]contracts.ContextMessage{sessionStartRunContextMessage(additional)})
 	}
 }
 
@@ -485,7 +482,7 @@ func (e *KernelEngine) RunStdinWorkerLoop(egress contracts.EgressSink, firstIngr
 
 // RunStdinWorkerLoopJSON runs the long-lived JSONL worker loop.
 // Ingress is JSONL: {"type":"prompt","content":"..."} or {"type":"history","offset":0,"limit":50}.
-// History is NOT emitted on startup — the UI must request it via replay.
+// History is NOT emitted on startup — the UI must request it via history.
 func (e *KernelEngine) RunStdinWorkerLoopJSON(egress contracts.EgressSink, firstIngress string) {
 	turnCtx := runtime.Begin()
 	defer turnCtx.End()
@@ -617,7 +614,7 @@ loop:
 			}
 
 			switch evt.Type {
-			case contracts.IngressTypePrompt, contracts.IngressTypeIngress:
+			case contracts.IngressTypePrompt:
 				if strings.TrimSpace(evt.Content) == "" {
 					continue
 				}
@@ -627,7 +624,7 @@ loop:
 				}
 				startTurn(evt)
 
-			case contracts.IngressTypeHistory, contracts.IngressTypeReplay:
+			case contracts.IngressTypeHistory:
 				limit := evt.Limit
 				if limit <= 0 {
 					limit = 50
@@ -795,47 +792,13 @@ loop:
 				}
 				egress.OnEvent(readyEvent(evt, sessionID))
 
-			case contracts.IngressTypeModelChange:
-				if turnDone != nil {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				if _, err := e.handleModelChange(evt, egress, evt); err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "model_change_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			case contracts.IngressTypeOptionsChange:
-				if turnDone != nil {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				if _, err := e.handleModelOptionsChange(evt, egress, evt); err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "model_options_change_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
 			default:
 				egress.OnEvent(withRequestID(evt, map[string]any{
 					"type":       "error",
 					"uuid":       runtime.NewUUID(),
 					"session_id": sessionID,
 					"subtype":    "unknown_ingress_type",
-					"message":    fmt.Sprintf("unknown ingress event type: %s", evt.Type),
+					"message":    fmt.Sprintf("unknown input frame type: %s", evt.Type),
 					"is_error":   true,
 				}))
 			}

@@ -1,4 +1,4 @@
-.PHONY: test kernel-test gateway-test vet kernel-vet gateway-vet build kernel-build cli-build gateway-build verify-container-build verify-kernel-container-build verify-gateway-container-build verify-image-signature
+.PHONY: test kernel-test gateway-test vet kernel-vet gateway-vet build kernel-build cli-build gateway-build quickstart verify-container-build verify-kernel-container-build verify-gateway-container-build verify-image-signature
 
 IMAGE_TAG ?= relay-go:local
 GATEWAY_IMAGE_TAG ?= relay-provider-gateway:local
@@ -30,6 +30,9 @@ cli-build:
 
 gateway-build:
 	cd provider-gateway && go build -o relay-provider-gateway ./cmd/relay-provider-gateway
+
+quickstart: build
+	./scripts/quickstart.sh
 
 verify-container-build: verify-kernel-container-build verify-gateway-container-build
 

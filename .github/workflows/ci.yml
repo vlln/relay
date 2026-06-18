@@ -6,8 +6,16 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  kernel:
+    name: Kernel
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -19,18 +27,46 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache-dependency-path: go.mod
 
-      - name: Test kernel and provider gateway
-        run: make test
+      - name: Test
+        run: go test ./...
 
-      - name: Vet kernel and provider gateway
-        run: make vet
+      - name: Vet
+        run: go vet ./...
 
-      - name: Build kernel and provider gateway
-        run: make build
+      - name: Build CLI and kernel
+        run: |
+          go build -o relay ./cmd/relay
+          go build -o relay-kernel ./cmd/relay-kernel
 
-      - name: Verify provider gateway standalone build
+  provider-gateway:
+    name: Provider Gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: provider-gateway/go.mod
+          cache-dependency-path: provider-gateway/go.mod
+
+      - name: Verify standalone build
         run: provider-gateway/scripts/verify-build.sh
+
+  containers:
+    name: Containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [kernel, provider-gateway]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Verify container images
         run: make verify-container-build

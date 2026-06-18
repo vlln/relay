@@ -1,0 +1,5 @@
+{
+  "name": "pty",
+  "description": "PTY-based runnable relay-go agent profile for end-to-end kernel testing.",
+  "version": "2026-06-18"
+}

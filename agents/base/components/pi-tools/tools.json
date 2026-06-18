@@ -1,0 +1,104 @@
+{
+  "toolRuntimes": {
+    "pi-tools": {
+      "type": "resident-jsonl",
+      "command": "./run",
+      "tools": {
+        "bash": {
+          "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to the last 2000 lines or 50KB, whichever is hit first. Optionally provide a timeout in seconds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "Bash command to execute"
+              },
+              "timeout": {
+                "type": "number",
+                "description": "Timeout in seconds"
+              }
+            },
+            "required": ["command"]
+          }
+        },
+        "edit": {
+          "description": "Edit a single file using exact text replacement. Each edits[].oldText must match a unique, non-overlapping region of the original file. Merge nearby changes into one edit.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path to the file to edit, relative to the current working directory or absolute"
+              },
+              "edits": {
+                "type": "array",
+                "description": "One or more exact replacements matched against the original file",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "oldText": {
+                      "type": "string",
+                      "description": "Exact text to replace; must be unique in the original file"
+                    },
+                    "newText": {
+                      "type": "string",
+                      "description": "Replacement text"
+                    }
+                  },
+                  "required": ["oldText", "newText"]
+                }
+              },
+              "oldText": {
+                "type": "string",
+                "description": "Legacy single replacement old text"
+              },
+              "newText": {
+                "type": "string",
+                "description": "Legacy single replacement new text"
+              }
+            },
+            "required": ["path"]
+          }
+        },
+        "read": {
+          "description": "Read the contents of a text file. Output is truncated to 2000 lines or 50KB, whichever is hit first. Use offset and limit for large files.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path to the file to read, relative to the current working directory or absolute"
+              },
+              "offset": {
+                "type": "number",
+                "description": "1-indexed line number to start reading from"
+              },
+              "limit": {
+                "type": "number",
+                "description": "Maximum number of lines to read"
+              }
+            },
+            "required": ["path"]
+          }
+        },
+        "write": {
+          "description": "Write content to a file. Creates the file if it does not exist, overwrites it if it does, and creates parent directories automatically.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "Path to the file to write, relative to the current working directory or absolute"
+              },
+              "content": {
+                "type": "string",
+                "description": "Content to write to the file"
+              }
+            },
+            "required": ["path", "content"]
+          }
+        }
+      }
+    }
+  }
+}

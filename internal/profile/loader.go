@@ -972,8 +972,6 @@ func isAllowedHookSlot(slot string) bool {
 	switch slot {
 	case "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "PreCompact", "SessionEnd":
 		return true
-	case "session_start", "user_prompt_submit", "pre_tool", "post_tool", "should_stop", "pre_compact", "session_end":
-		return true
 	default:
 		return false
 	}
@@ -1010,7 +1008,7 @@ func validateHookMatcher(slot, hookName, componentName string, hook map[string]a
 	if !ok {
 		return &AgentProfileError{fmt.Sprintf("hook %s.%s in component %s matcher must be a string", slot, hookName, componentName)}
 	}
-	if slot != "PreToolUse" && slot != "PostToolUse" && slot != "pre_tool" && slot != "post_tool" {
+	if slot != "PreToolUse" && slot != "PostToolUse" {
 		return &AgentProfileError{fmt.Sprintf("hook %s.%s in component %s matcher is only valid for PreToolUse/PostToolUse", slot, hookName, componentName)}
 	}
 	for _, name := range strings.Split(matcher, "|") {
@@ -1226,14 +1224,17 @@ func readSkillMetadata(path string) (map[string]string, error) {
 		return nil, &AgentProfileError{fmt.Sprintf("skill frontmatter is not closed in %s", path)}
 	}
 	header := content[4 : 4+closing]
-	for _, line := range strings.Split(header, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	for _, rawLine := range strings.Split(header, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if len(rawLine) > 0 && (rawLine[0] == ' ' || rawLine[0] == '\t') {
 			continue
 		}
 		parts := strings.SplitN(line, ":", 2)
 		if len(parts) != 2 {
-			return nil, &AgentProfileError{fmt.Sprintf("invalid skill frontmatter line in %s: %q", path, line)}
+			continue
 		}
 		key := strings.TrimSpace(parts[0])
 		value := strings.TrimSpace(parts[1])

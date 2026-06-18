@@ -132,10 +132,10 @@ func (r *StdinIngressReader) NextJSONEvent() (*contracts.IngressEvent, error) {
 		}
 		var evt contracts.IngressEvent
 		if err := json.Unmarshal([]byte(trimmed), &evt); err != nil {
-			return nil, fmt.Errorf("invalid JSON ingress: %w", err)
+			return nil, fmt.Errorf("invalid JSON frame: %w", err)
 		}
 		if evt.Type == "" {
-			return nil, fmt.Errorf("ingress event missing type field")
+			return nil, fmt.Errorf("input frame missing type field")
 		}
 		return &evt, nil
 	}

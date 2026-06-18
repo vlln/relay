@@ -188,9 +188,6 @@ func sessionExists(sessionPath string) bool {
 	if _, err := os.Stat(sessionPath + "/session.json"); err == nil {
 		return true
 	}
-	if _, err := os.Stat(sessionPath + "/kernel/session-layout.json"); err == nil {
-		return true
-	}
 	return false
 }
 
@@ -269,7 +266,7 @@ func resolveSessionID(sessionsRoot string, selector string) (string, error) {
 }
 
 func sessionModTime(sessionDir string) int64 {
-	for _, name := range []string{"session.json", "events.jsonl", filepath.Join("kernel", "events.jsonl"), filepath.Join("kernel", "session-layout.json")} {
+	for _, name := range []string{"session.json", "events.jsonl"} {
 		info, err := os.Stat(filepath.Join(sessionDir, name))
 		if err == nil {
 			return info.ModTime().UnixNano()

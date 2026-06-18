@@ -1,290 +1,178 @@
 # relay-go
 
-relay 单 agent 内核的 Go 实现。当前设计以 `docs/design/*` 为准。
+relay-go is a minimal agent kernel for running agents defined by files.
 
-## 快速开始
+An agent is a directory that declares its model, system prompt, tools, hooks, MCP
+servers, skills, and runtime components. relay-go materializes that directory
+into an effective profile, drives the provider/tool loop, and records the
+session as an append-only trace.
+
+Relay is intentionally small. It does not load plugin code into the kernel and
+does not try to be a general agent framework. Providers, tools, and lifecycle
+hooks are external programs. The kernel is the stable loop between them.
+
+## Status
+
+relay-go is experimental, but usable for local agent development and kernel
+experiments. The current implementation includes the CLI caller, the single
+agent kernel, file-based agent profiles, an external provider gateway, external
+tool runtimes, hooks, skills, MCP wiring, session traces, branch/navigation
+events, and container images.
+
+The project is still moving quickly. The design intent is more stable than the
+surface syntax, so agent profile details should be checked against
+[docs/design](docs/design/README.md) when building anything long-lived.
+
+## Why Relay
+
+Most agent tools start from a different product shape. Claude Code is first a
+terminal product for humans. LangChain is a broad framework that tries to cover
+many agent application patterns. Relay focuses on one narrower thing: run a
+single file-defined agent loop well.
+
+That choice keeps the kernel closer to an operating-system kernel than an
+application framework. The kernel knows how to load a contract, call a model,
+run tools, apply hooks, compact context, and persist the trace. It does not need
+to know whether a tool is written in Go, Python, Bash, or Node, and it does not
+own provider credentials or provider-native API shapes.
+
+This makes Relay useful when you want a small, inspectable runtime where agent
+capabilities are data and process contracts, not embedded framework code.
+
+## Quick Start
+
+Build everything and run a local smoke test:
 
 ```bash
-# 构建
-cd ~/Project/relay-go
-go build -o relay ./cmd/relay/
-go build -o relay-kernel ./cmd/relay-kernel/
-
-# 单轮调用（需要已存在的 agent profile）
-./relay --agent minimal --mode print "hello world"
-
-# 流式 JSON 输出
-./relay --agent minimal --mode stream-json "hello"
-
-# 交互/长驻 stdin 模式
-./relay --agent minimal --mode interactive
-
-# 会话恢复
-./relay --session my-session --mode print "continue"
-
-# 继续最近会话
-./relay --continue --mode print "continue"
+git clone https://github.com/<owner>/relay-go.git
+cd relay-go
+make quickstart
 ```
 
-## 环境变量
+`make quickstart` uses a temporary `RELAY_HOME` and the built-in fake provider,
+installs the profiles from `./agents`, and runs the `base` agent. It does not
+require an API key. You should see `You said: hello relay`.
 
-| 变量 | 用途 |
+For a real model, configure the provider gateway, then run an agent from your
+`$RELAY_HOME/agents` directory. Provider setup is documented in
+[provider-gateway/README.md](provider-gateway/README.md).
+
+## Running Agents
+
+Relay looks for agents under `$RELAY_HOME/agents` and project-local
+`.relay/agents` directories. This repository ships built-in profiles in
+`./agents`; install them into your own Relay home before running them:
+
+```bash
+mkdir -p "${RELAY_HOME:-$HOME/.relay}/agents"
+cp -R agents/* "${RELAY_HOME:-$HOME/.relay}/agents/"
+```
+
+A typical agent contains an `agent.json`, `model.json`, ordered
+`SYSTEM.d/*.md` prompt fragments, and optional components for tools, hooks, MCP
+servers, and skills.
+
+Local development profiles commonly use these agents:
+
+| Agent | Purpose |
 |---|---|
-| `RELAY_HOME` | relay 根目录，默认 `~/.relay` |
-| `RELAY_SESSION_ID` | 指定要恢复或创建的会话 ID |
-| `RELAY_EFFECTIVE_PROFILE_ROOT` | effective profile 哈希缓存目录；CLI 会默认设为 `$RELAY_HOME/.cache/effective-profiles` |
+| `base` | Coding agent with pi-aligned tools: `read`, `write`, `edit`, and `bash`. |
+| `pty` | PTY-oriented agent with `pty_exec`, `pty_wait`, `pty_fork`, and `pty_list`. |
 
-## 项目结构
+The common CLI shapes are:
 
-```
-relay-go/
-├── cmd/relay/main.go                 # 薄 CLI caller，启动 relay-kernel 子进程
-├── cmd/relay-kernel/main.go          # kernel 入口；仍保留部分兼容 CLI flags
-└── internal/
-    ├── cli/                           # 命令行 caller：flags、kernel 子进程、egress 渲染
-    ├── contracts/                     # caller/provider/tool/hook 数据契约
-    ├── storage/                       # 原子 fsync 写入、追加式 JSONL 存储
-    ├── ipc/                           # JSONL 帧通道、子进程调用器、长驻进程监管
-    ├── runtime/                       # 前台进程追踪、SIGINT 路由、EgressSink 实现
-    ├── lifecycle/                     # refresh 流程的 re-exec
-    ├── profile/                       # Agent profile 加载、继承链、effective profile 哈希缓存
-    ├── provider/                      # Provider Gateway client（长驻 stdio JSONL）
-    └── session/                       # Workspace、上下文投影、工具注册、Hook、turn runner、引擎
-```
+| Command | Use |
+|---|---|
+| `./relay --kernel ./relay-kernel --agent base -p "..."` | Run one prompt and print the final answer. |
+| `./relay --kernel ./relay-kernel --agent base` | Start an interactive session. |
+| `./relay --kernel ./relay-kernel --continue -p "..."` | Continue the most recent session. |
+| `./relay --kernel ./relay-kernel --mode stream-json --agent base "..."` | Emit structured JSON events for another UI or process. |
 
-## 架构
+The full CLI contract is in [CLI](docs/design/14-cli.md).
 
-内核只运行一个 agent。它负责 profile materialization、会话轨迹、上下文投影、
-provider 调用、tool/hook 运行时调度与 compaction；不把工具名、provider wire
-format 或多 caller 编排逻辑变成内核原语。
+## Creating An Agent
 
-### Agent Profile
+The easiest starting point is to copy one of the built-in profiles from
+`./agents` into your Relay home and edit it there. Use `base` for a simple
+coding agent with file and shell tools, or `pty` when you specifically want the
+PTY tool contract.
 
-Agent profile 定义模型别名、系统提示、skills 与 components。真实 API 渠道、
-key、endpoint 和 provider 协议映射由全局 Provider Gateway 管理。
+Tools, hooks, MCP servers, and skills are added by declaring components in the
+profile. Relay materializes those files into an effective profile before the
+session starts. The original profile remains the source contract; the effective
+profile is the runnable, fingerprinted result.
 
-启动新会话时，profile 会被 materialize 为哈希命名的 effective profile：
-按文件名排序读取 `SYSTEM.d` 片段，编译为单个 `system.md`，复制 `model.json`
-与 `prompts/`，并把参与的 components 编译为 effective profile 根目录下的
-`tools.json`、`hooks.json`、`mcps.json` 和 `components.json`。
+For the full contract, read [Agent Profile](docs/design/02-agent-profile.md).
+For the materialization rules, read
+[Loading and Materialization](docs/design/03-loading-and-materialization.md).
+This repository also contains a project skill,
+[`create-relay-agent`](skills/create-relay-agent/SKILL.md), that teaches an
+agent how to create or update Relay agent profiles.
 
-```
-agent/
-├── agent.json
-├── model.json
-├── prompts/
-│   ├── compaction-summary.md
-│   └── compaction-handoff.md
-├── SYSTEM.d/
-├── tools.json
-├── hooks.json
-├── mcps.json
-└── components/
-    └── ...
-```
+## How It Works
 
-`model.json`:
+The runtime has four main boundaries.
 
-```json
-{
-  "model": "reasoning-large",
-  "options": {
-    "maxTokens": 4096,
-    "reasoning": {
-      "enabled": true,
-      "effort": "high",
-      "display": "summary"
-    },
-    "cacheRetention": "ephemeral",
-    "timeoutMs": 300000,
-    "maxRetries": 2
-  },
-  "compaction": {
-    "enabled": true,
-    "model": "summary-small",
-    "maxTokens": 2048,
-    "reserveTokens": 16384,
-    "keepRecentTokens": 20000,
-    "promptFiles": {
-      "summary": "prompts/compaction-summary.md",
-      "handoff": "prompts/compaction-handoff.md"
-    },
-    "contextWindow": 128000
-  }
-}
-```
+The CLI (`relay`) is a caller. It starts `relay-kernel`, sends ingress events,
+and renders egress as text or JSON.
 
-Compaction is kernel-owned: the kernel decides when to compact, calls Provider
-Gateway with the configured summary model, appends a `compaction` event, and
-uses a handoff-wrapped summary + recent messages for future provider context.
-The summary prompt and handoff wrapper have kernel defaults; `promptFiles`
-optionally overrides them with files relative to the agent profile root.
-Compaction triggering is based on the main model context window:
-`currentContextTokens > contextWindow - reserveTokens`. `contextWindow` is read
-from Provider Gateway model metadata when available, with the profile value as a
-fallback.
+The kernel runs one agent. It loads the profile, owns the session trace, projects
+context, invokes the provider, executes tools, applies hooks, and decides when
+to continue or stop a turn.
 
-全局 provider gateway 启动配置位于 `~/.relay/config.json`：
+The provider gateway is a separate process. It maps model aliases to real
+provider channels, credentials, drivers, endpoints, retries, and normalized
+streaming events. The kernel only asks for a model alias.
 
-```json
-{
-  "providerGateway": {
-    "type": "stdio",
-    "command": "relay-provider-gateway",
-    "args": ["serve", "--stdio"],
-    "timeoutSec": 600,
-    "maxAttempts": 3,
-    "baseDelayMs": 200
-  }
-}
-```
+Tool and hook runtimes are external processes. They communicate with the kernel
+through JSONL contracts and keep implementation details outside the kernel.
 
-Provider Gateway 自身的模型别名、渠道、driver 与凭据配置见
-`provider-gateway/README.md`。
+## Documentation
 
-effective profile 根目录的 `tools.json`:
+The design documents are the source of truth for behavior and contracts:
 
-```json
-{
-  "toolRuntimes": {
-    "pty": {
-      "type": "resident-jsonl",
-      "command": "./run-pty",
-      "args": [],
-      "env": {},
-      "tools": {
-        "pty_exec": {
-          "description": "Execute a command in a PTY session.",
-          "parameters": {"type": "object"}
-        }
-      }
-    }
-  }
-}
-```
+| Topic | Document |
+|---|---|
+| Core model | [What is Relay](docs/design/01-what-is-relay.md) |
+| Agent profiles | [Agent Profile](docs/design/02-agent-profile.md) |
+| Profile loading | [Loading and Materialization](docs/design/03-loading-and-materialization.md) |
+| Sessions | [Session and Trace](docs/design/04-session-and-trace.md) |
+| Core loop | [Execution Loop](docs/design/05-execution-loop.md) |
+| Providers | [Provider](docs/design/06-provider.md) |
+| Tools | [Tool](docs/design/07-tool.md) |
+| Hooks | [Hook](docs/design/08-hook.md) |
+| Skills | [Skill](docs/design/09-skill.md) |
+| IPC | [IPC](docs/design/10-ipc.md) |
+| CLI | [CLI](docs/design/14-cli.md) |
 
-effective profile 根目录的 `hooks.json`:
+The provider gateway has its own module and documentation in
+[provider-gateway/](provider-gateway/README.md).
 
-```json
-{
-  "hooks": {
-    "PreToolUse": {
-      "checkShell": {
-        "type": "stdio",
-        "command": "./check-shell",
-        "matcher": "pty_exec",
-        "timeoutSec": 30,
-        "onFail": "block"
-      }
-    }
-  }
-}
-```
+## Development
 
-effective profile 根目录的 `mcps.json` follows Claude Code's MCP shape:
-
-```json
-{
-  "mcpServers": {
-    "figma": {
-      "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "figma-developer-mcp", "--stdio"],
-      "env": {
-        "FIGMA_API_KEY": "${FIGMA_API_KEY}"
-      }
-    }
-  }
-}
-```
-
-`skills/<name>/SKILL.md` 可以携带轻量 frontmatter：
-
-```md
----
-name: my-skill
-description: Does something useful
----
-
-# Usage
-...
-```
-
-Skill 存储在集中 store 中，由 profile 通过 `skills` 声明引用。Skill 目录可以包含
-图片、参考资料或可执行程序。materialization 不复制 skill 目录，只生成
-`registry/skills.json`，并在最终 `system.md` 末尾追加可用 skill 列表：
-
-```xml
-<available_skills>
-  <skill>
-    <name>my-skill</name>
-    <description>Does something useful</description>
-    <location>/path/to/SKILL.md</location>
-  </skill>
-</available_skills>
-```
-
-### 核心抽象
-
-- **ProviderProtocol** — LLM provider 的依赖反转边界。实现：`GatewayProvider`（长驻 stdio JSONL 调用全局 Provider Gateway）
-- **EgressSink** — 输出汇聚接口，三种实现：`TextEgressSink`（纯文本）、`StreamJsonEgressSink`（每行 JSON）、`JsonBufferEgressSink`（缓冲 JSON 数组）
-- **SessionToolRegistry** — 工具发现、校验、长驻运行时生命周期管理
-- **TurnRunner** — 单次 turn 循环：提交上下文 → provider 调用 → 工具执行 → 上下文更新 → exit/continue
-
-### IPC 契约
-
-| 接口 | 传输 | 格式 | 方向 |
-|---|---|---|---|
-| Kernel ↔ Provider | stdin/stdout | JSONL | Kernel 调用 Provider |
-| Kernel ↔ Tool Runtime | 继承 fd (`RELAY_TOOL_RUNTIME_FD`) | JSONL（调用帧 → 事件序列） | 双向 |
-| Kernel → Interface/UI | 文件观测 | `session/` 目录树 | UI 只读 |
-
-### 会话布局
-
-```
-~/.relay/sessions/<session-id>/
-├── session.json                       # 版本、会话 ID、effectiveProfileHash
-├── events.jsonl                       # 会话事件真源
-├── kernel.log                         # kernel 日志
-├── kernel/                            # 兼容/诊断数据
-│   ├── provider-stream.jsonl
-│   └── provider.err.log
-├── private/<component>/
-│   └── tools/<runtime>/               # component 私有运行时存储
-└── shared/
-```
-
-`events.jsonl` is append-only and tree-shaped. Conversation entries use
-`parentId` as the branch edge. Rewind/navigation appends a `leaf` entry that
-moves the active leaf without deleting history; future provider context is built
-only from the active branch path. In-session branches are created by rewinding
-to an earlier user message and submitting new input. `fork` creates a separate
-session and is not part of the source session tree.
-
-## 开发
+Common checks are available through the Makefile:
 
 ```bash
-# 运行测试
-go test ./...
-
-# 构建 CLI 与 kernel
-go build -o relay ./cmd/relay/
-go build -o relay-kernel ./cmd/relay-kernel/
+make test
+make vet
+make build
+make verify-container-build
 ```
 
-## 容器镜像
+The root module contains the CLI and kernel. `provider-gateway/` is a separate
+Go module so it can be tested, built, containerized, and released independently.
 
-`Dockerfile` 构建的是 relay 运行时镜像。镜像包含 CLI 与 kernel 二进制；
-agent profile、provider 脚本、LLM 凭据和项目文件系统由部署平台挂载或注入。
+CI runs tests, vet, builds, provider gateway validation, and container smoke
+tests on pull requests and pushes to `main`. Tag pushes matching `v*` publish
+container images to GHCR and build release archives for Linux, macOS, and
+Windows.
 
-```bash
-docker build -t relay-go:local .
-docker run --rm -e RELAY_HOME=/relay-home relay-go:local --agent minimal --mode print "hello"
-```
+## Project Boundary
 
-## 设计原则
+Relay keeps orchestration outside the kernel. Multi-agent workflows, hosted
+services, TUIs, and product-specific policies should drive the kernel as
+callers, not become kernel responsibilities.
 
-- **零外部依赖** — 仅使用 Go 标准库
-- **轨迹是真源** — 会话恢复、上下文投影、fork 都从事件日志与 metadata 推导
-- **边界清晰** — provider/tool/hook 通过 JSONL IPC 接入，内核不解释外部协议细节
-- **CLI 是 caller** — `relay` 拉起 `relay-kernel` 子进程并通过 ingress/egress JSONL 帧驱动
+The kernel boundary is deliberately narrow: file-defined agent in, session trace
+out, provider/tool loop in the middle. That constraint is what keeps the project
+small enough to understand and strict enough to evolve.

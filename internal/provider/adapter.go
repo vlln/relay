@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	relaycompaction "relay-go/internal/compaction"
 	"relay-go/internal/contracts"
 	"relay-go/internal/ipc"
 	"relay-go/internal/storage"
@@ -23,7 +22,6 @@ const (
 	DefaultTimeoutSec  = 600.0
 	DefaultMaxAttempts = 1
 	DefaultBaseDelayMs = 0
-	DefaultMaxTokens   = 4096
 )
 
 type RetryPolicy struct {
@@ -36,13 +34,9 @@ type GatewayProvider struct {
 	gateway        contracts.ProcessSpec
 	baseDir        string
 	modelConfig    contracts.ModelConfig
-	systemFile     string
 	retryPolicy    RetryPolicy
-	eventLog       *storage.KernelEventLog
 	streamStore    *storage.AppendOnlyRecordStore
 	errorLogFile   string
-	tools          []contracts.ToolDefinition
-	runContext     []contracts.ContextMessage
 	streamCallback func(map[string]any)
 	supervisor     *ipc.ResidentStdioProcessSupervisor
 	channel        *ipc.JsonlChannel
@@ -51,11 +45,8 @@ type GatewayProvider struct {
 
 func NewGatewayProvider(
 	modelFile string,
-	systemFile string,
-	eventLog *storage.KernelEventLog,
 	streamStore *storage.AppendOnlyRecordStore,
 	errorLogFile string,
-	tools []contracts.ToolDefinition,
 ) (*GatewayProvider, error) {
 	modelConfig, err := readModelConfig(modelFile)
 	if err != nil {
@@ -69,12 +60,9 @@ func NewGatewayProvider(
 		gateway:      gateway,
 		baseDir:      filepath.Dir(configPath),
 		modelConfig:  modelConfig,
-		systemFile:   systemFile,
 		retryPolicy:  retry,
-		eventLog:     eventLog,
 		streamStore:  streamStore,
 		errorLogFile: errorLogFile,
-		tools:        tools,
 	}
 	if err := p.startGateway(); err != nil {
 		return nil, err
@@ -113,72 +101,6 @@ func (p *GatewayProvider) SetStreamEventCallback(cb func(map[string]any)) {
 
 func (p *GatewayProvider) ModelConfig() contracts.ModelConfig {
 	return p.modelConfig
-}
-
-func (p *GatewayProvider) SetRunContext(messages []contracts.ContextMessage) {
-	p.runContext = append([]contracts.ContextMessage(nil), messages...)
-}
-
-func (p *GatewayProvider) BuildRequest() (*contracts.ProviderRequest, error) {
-	systemPrompt, err := readSystemFile(p.systemFile)
-	if err != nil {
-		return nil, fmt.Errorf("read system file: %w", err)
-	}
-	handoffTemplate, err := readCompactionHandoffTemplate(filepath.Dir(p.systemFile), p.modelConfig.Compaction)
-	if err != nil {
-		return nil, fmt.Errorf("read compaction handoff template: %w", err)
-	}
-	messages, err := p.eventLog.MessagesForContextWithHandoff(handoffTemplate)
-	if err != nil {
-		return nil, fmt.Errorf("read messages: %w", err)
-	}
-	if len(p.runContext) > 0 {
-		messages = append(append([]contracts.ContextMessage(nil), p.runContext...), messages...)
-	}
-	runtimeConfig := p.eventLog.RuntimeState(p.modelConfig)
-	options := runtimeConfig.Options
-	maxTokens := options.MaxTokens
-	if maxTokens == 0 {
-		maxTokens = DefaultMaxTokens
-	}
-	return &contracts.ProviderRequest{
-		System:    systemPrompt,
-		Messages:  messages,
-		Tools:     normalizeProviderTools(p.tools),
-		Model:     runtimeConfig.Model,
-		MaxTokens: maxTokens,
-		Options:   options,
-	}, nil
-}
-
-func normalizeProviderTools(tools []contracts.ToolDefinition) []contracts.ToolDefinition {
-	if len(tools) == 0 {
-		return nil
-	}
-	normalized := make([]contracts.ToolDefinition, 0, len(tools))
-	for _, tool := range tools {
-		parameters := tool.Parameters
-		if parameters == nil {
-			parameters = tool.InputSchema
-		}
-		normalized = append(normalized, contracts.ToolDefinition{
-			Name:        tool.Name,
-			Description: tool.Description,
-			Parameters:  parameters,
-		})
-	}
-	return normalized
-}
-
-func (p *GatewayProvider) NextResponse(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
-	if payload == nil {
-		var err error
-		payload, err = p.BuildRequest()
-		if err != nil {
-			return nil, err
-		}
-	}
-	return p.Generate(ctx, payload)
 }
 
 func (p *GatewayProvider) Generate(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
@@ -647,14 +569,6 @@ func readModelConfig(path string) (contracts.ModelConfig, error) {
 	return cfg, nil
 }
 
-func readCompactionHandoffTemplate(profileRoot string, cfg contracts.CompactionConfig) (string, error) {
-	prompts, err := relaycompaction.ResolvePrompts(profileRoot, cfg)
-	if err != nil {
-		return "", err
-	}
-	return prompts.Handoff, nil
-}
-
 func readGatewayConfig() (contracts.ProcessSpec, RetryPolicy, string, error) {
 	path := os.Getenv("RELAY_PROVIDER_GATEWAY_CONFIG")
 	if path == "" {
@@ -728,20 +642,6 @@ func mapToAny(v any) map[string]any {
 	var result map[string]any
 	json.Unmarshal(data, &result)
 	return result
-}
-
-func readSystemFile(path string) (string, error) {
-	if path == "" {
-		return "", nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", err
-	}
-	return strings.TrimRight(string(data), "\n"), nil
 }
 
 func toFloat64(v any) (float64, bool) {

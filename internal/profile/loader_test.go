@@ -57,6 +57,46 @@ description: Does <something> & useful
 	}
 }
 
+func TestMaterializeEffectiveProfileIgnoresUnknownSkillFrontmatterYAML(t *testing.T) {
+	root := t.TempDir()
+	agentsRoot := filepath.Join(root, "agents")
+	skillsRoot := filepath.Join(root, "skills")
+	effectiveRoot := filepath.Join(root, "effective")
+	agentDir := filepath.Join(agentsRoot, "coder")
+
+	writeFile(t, filepath.Join(agentDir, "agent.json"), `{"name":"coder","skills":["bio-reproducer"]}`)
+	writeFile(t, filepath.Join(agentDir, "model.json"), `{"model":"test-model"}`)
+	writeFile(t, filepath.Join(agentDir, "SYSTEM.d", "10-base.md"), "Base system.\n")
+	writeFile(t, filepath.Join(skillsRoot, "bio-reproducer", "SKILL.md"), `---
+name: bio-reproducer
+description: Reproduce bioinformatics papers.
+compatibility: Requires Bash and Python 3.
+metadata:
+  skit:
+    version: 0.4.2
+    requires:
+      bins:
+        - bash
+        - python3
+    keywords:
+      - reproducibility
+---
+# Bio-Reproducer
+`)
+
+	effective, err := MaterializeEffectiveProfileFromScope("coder", ScopeSearchPath{
+		Agents: SearchPath{agentsRoot},
+		Skills: SearchPath{skillsRoot},
+	}, effectiveRoot)
+	if err != nil {
+		t.Fatalf("MaterializeEffectiveProfileFromScope: %v", err)
+	}
+
+	registry := readFile(t, filepath.Join(effective, "registry", "skills.json"))
+	assertContains(t, registry, `"name": "bio-reproducer"`)
+	assertContains(t, registry, `"description": "Reproduce bioinformatics papers."`)
+}
+
 func TestMaterializeEffectiveProfileChildSkillReferenceOverridesParent(t *testing.T) {
 	root := t.TempDir()
 	agentsRoot := filepath.Join(root, "agents")
@@ -497,10 +537,10 @@ func TestMaterializeEffectiveProfileRejectsUnsupportedHookSlot(t *testing.T) {
 
 	writeFile(t, filepath.Join(agentDir, "agent.json"), `{"name":"coder"}`)
 	writeFile(t, filepath.Join(agentDir, "model.json"), `{"model":"test-model"}`)
-	writeFile(t, filepath.Join(agentDir, "components", "legacy", "hooks.json"), `{
+	writeFile(t, filepath.Join(agentDir, "components", "unsupported", "hooks.json"), `{
   "hooks": {
     "pre_provider": {
-      "legacy": {"command": "legacy-hook"}
+      "unsupported": {"command": "unsupported-hook"}
     }
   }
 }`)

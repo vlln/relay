@@ -2,12 +2,10 @@ package provider
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -104,315 +102,12 @@ func TestReadGatewayConfigUsesRelayHome(t *testing.T) {
 	}
 }
 
-func TestBuildRequestAppliesRuntimeState(t *testing.T) {
-	dir := t.TempDir()
-	gatewayScript := writeGatewayStub(t, dir)
-	modelFile := filepath.Join(dir, "model.json")
-	systemFile := filepath.Join(dir, "system.md")
-	if err := os.WriteFile(modelFile, []byte(`{"model":"base-model","options":{"maxTokens":100}}`), 0644); err != nil {
-		t.Fatalf("write model: %v", err)
-	}
-	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
-		t.Fatalf("write system: %v", err)
-	}
-	cfgPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgPath, []byte(`{
-  "providerGateway": {
-    "type": "stdio",
-    "command": "sh",
-    "args": [`+fmt.Sprintf("%q", gatewayScript)+`]
-  }
-}`), 0644); err != nil {
-		t.Fatalf("write gateway config: %v", err)
-	}
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", cfgPath)
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
-	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
-	}
-	if err := eventLog.AppendMessage(map[string]any{"role": "user", "content": "hello"}); err != nil {
-		t.Fatalf("AppendMessage: %v", err)
-	}
-	if err := eventLog.AppendModelChange("runtime-model", 0); err != nil {
-		t.Fatalf("AppendModelChange: %v", err)
-	}
-	enabled := true
-	if err := eventLog.AppendModelOptionsChange(contracts.ModelOptions{
-		MaxTokens: 321,
-		Reasoning: contracts.Reasoning{
-			Enabled:      &enabled,
-			Effort:       "high",
-			BudgetTokens: 123,
-		},
-	}); err != nil {
-		t.Fatalf("AppendModelOptionsChange: %v", err)
-	}
-	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
-	if err != nil {
-		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
-	}
-	provider, err := NewGatewayProvider(modelFile, systemFile, eventLog, streamStore, filepath.Join(dir, "provider.err.log"), nil)
-	if err != nil {
-		t.Fatalf("NewGatewayProvider: %v", err)
-	}
-	defer provider.Close()
-	req, err := provider.BuildRequest()
-	if err != nil {
-		t.Fatalf("BuildRequest: %v", err)
-	}
-	if req.Model != "runtime-model" || req.MaxTokens != 321 {
-		t.Fatalf("request = %#v", req)
-	}
-	if req.Options.Reasoning.Enabled == nil || !*req.Options.Reasoning.Enabled || req.Options.Reasoning.Effort != "high" || req.Options.Reasoning.BudgetTokens != 123 {
-		t.Fatalf("reasoning = %#v", req.Options.Reasoning)
-	}
-}
-
-func TestBuildRequestNormalizesToolsToNeutralParameters(t *testing.T) {
-	dir := t.TempDir()
-	gatewayScript := writeGatewayStub(t, dir)
-	modelFile := filepath.Join(dir, "model.json")
-	systemFile := filepath.Join(dir, "system.md")
-	if err := os.WriteFile(modelFile, []byte(`{"model":"base-model"}`), 0644); err != nil {
-		t.Fatalf("write model: %v", err)
-	}
-	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
-		t.Fatalf("write system: %v", err)
-	}
-	cfgPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgPath, []byte(`{
-  "providerGateway": {
-    "type": "stdio",
-    "command": "sh",
-    "args": [`+fmt.Sprintf("%q", gatewayScript)+`]
-  }
-}`), 0644); err != nil {
-		t.Fatalf("write gateway config: %v", err)
-	}
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", cfgPath)
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
-	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
-	}
-	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
-	if err != nil {
-		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
-	}
-	provider, err := NewGatewayProvider(modelFile, systemFile, eventLog, streamStore, filepath.Join(dir, "provider.err.log"), []contracts.ToolDefinition{
-		{
-			Name:        "legacy",
-			Description: "legacy schema shape",
-			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"cmd": map[string]any{"type": "string"}}},
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewGatewayProvider: %v", err)
-	}
-	defer provider.Close()
-
-	req, err := provider.BuildRequest()
-	if err != nil {
-		t.Fatalf("BuildRequest: %v", err)
-	}
-	if len(req.Tools) != 1 {
-		t.Fatalf("tools = %#v", req.Tools)
-	}
-	if req.Tools[0].Parameters == nil || req.Tools[0].Parameters["type"] != "object" {
-		t.Fatalf("parameters = %#v", req.Tools[0].Parameters)
-	}
-	if req.Tools[0].InputSchema != nil {
-		t.Fatalf("input_schema leaked into provider request: %#v", req.Tools[0])
-	}
-}
-
-func TestBuildRequestPrependsRunContextMessages(t *testing.T) {
-	dir := t.TempDir()
-	gatewayScript := writeGatewayStub(t, dir)
-	modelFile := filepath.Join(dir, "model.json")
-	systemFile := filepath.Join(dir, "system.md")
-	if err := os.WriteFile(modelFile, []byte(`{"model":"base-model"}`), 0644); err != nil {
-		t.Fatalf("write model: %v", err)
-	}
-	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
-		t.Fatalf("write system: %v", err)
-	}
-	cfgPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgPath, []byte(`{
-  "providerGateway": {
-    "type": "stdio",
-    "command": "sh",
-    "args": [`+fmt.Sprintf("%q", gatewayScript)+`]
-  }
-}`), 0644); err != nil {
-		t.Fatalf("write gateway config: %v", err)
-	}
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", cfgPath)
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
-	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
-	}
-	if err := eventLog.AppendMessage(map[string]any{"role": "user", "content": "hello"}); err != nil {
-		t.Fatalf("AppendMessage: %v", err)
-	}
-	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
-	if err != nil {
-		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
-	}
-	provider, err := NewGatewayProvider(modelFile, systemFile, eventLog, streamStore, filepath.Join(dir, "provider.err.log"), nil)
-	if err != nil {
-		t.Fatalf("NewGatewayProvider: %v", err)
-	}
-	defer provider.Close()
-	provider.SetRunContext([]contracts.ContextMessage{{
-		Role: "user",
-		Content: []map[string]any{{
-			"type":    "run_context",
-			"source":  "SessionStart",
-			"content": "run context",
-		}},
-	}})
-
-	req, err := provider.BuildRequest()
-	if err != nil {
-		t.Fatalf("BuildRequest: %v", err)
-	}
-	if len(req.Messages) != 2 {
-		t.Fatalf("messages = %#v", req.Messages)
-	}
-	blocks, ok := req.Messages[0].Content.([]map[string]any)
-	if !ok || len(blocks) != 1 || blocks[0]["type"] != "run_context" || blocks[0]["content"] != "run context" {
-		t.Fatalf("run context = %#v", req.Messages[0])
-	}
-	if req.Messages[1].Content != "hello" {
-		t.Fatalf("projected message = %#v", req.Messages[1])
-	}
-}
-
-func TestBuildRequestDoesNotExposeSessionIdentifier(t *testing.T) {
-	dir := t.TempDir()
-	gatewayScript := writeGatewayStub(t, dir)
-	modelFile := filepath.Join(dir, "model.json")
-	systemFile := filepath.Join(dir, "system.md")
-	if err := os.WriteFile(modelFile, []byte(`{"model":"base-model","options":{"sessionId":"legacy-session","timeoutMs":1234}}`), 0644); err != nil {
-		t.Fatalf("write model: %v", err)
-	}
-	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
-		t.Fatalf("write system: %v", err)
-	}
-	cfgPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgPath, []byte(`{
-  "providerGateway": {
-    "type": "stdio",
-    "command": "sh",
-    "args": [`+fmt.Sprintf("%q", gatewayScript)+`]
-  }
-}`), 0644); err != nil {
-		t.Fatalf("write gateway config: %v", err)
-	}
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", cfgPath)
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
-	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
-	}
-	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
-	if err != nil {
-		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
-	}
-	provider, err := NewGatewayProvider(modelFile, systemFile, eventLog, streamStore, filepath.Join(dir, "provider.err.log"), nil)
-	if err != nil {
-		t.Fatalf("NewGatewayProvider: %v", err)
-	}
-	defer provider.Close()
-
-	req, err := provider.BuildRequest()
-	if err != nil {
-		t.Fatalf("BuildRequest: %v", err)
-	}
-	data, err := json.Marshal(req)
-	if err != nil {
-		t.Fatalf("marshal request: %v", err)
-	}
-	if strings.Contains(string(data), "sessionId") || strings.Contains(string(data), "legacy-session") {
-		t.Fatalf("provider request leaked session id: %s", data)
-	}
-	if req.Options.TimeoutMs != 1234 {
-		t.Fatalf("timeoutMs = %d", req.Options.TimeoutMs)
-	}
-}
-
-func TestBuildRequestDoesNotExposeProviderOptions(t *testing.T) {
-	dir := t.TempDir()
-	gatewayScript := writeGatewayStub(t, dir)
-	modelFile := filepath.Join(dir, "model.json")
-	systemFile := filepath.Join(dir, "system.md")
-	if err := os.WriteFile(modelFile, []byte(`{
-  "model": "base-model",
-  "options": {
-    "providerOptions": {
-      "baseURL": "https://example.invalid",
-      "apiKey": "secret"
-    },
-    "timeoutMs": 1234
-  }
-}`), 0644); err != nil {
-		t.Fatalf("write model: %v", err)
-	}
-	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
-		t.Fatalf("write system: %v", err)
-	}
-	cfgPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgPath, []byte(`{
-  "providerGateway": {
-    "type": "stdio",
-    "command": "sh",
-    "args": [`+fmt.Sprintf("%q", gatewayScript)+`]
-  }
-}`), 0644); err != nil {
-		t.Fatalf("write gateway config: %v", err)
-	}
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", cfgPath)
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
-	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
-	}
-	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
-	if err != nil {
-		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
-	}
-	provider, err := NewGatewayProvider(modelFile, systemFile, eventLog, streamStore, filepath.Join(dir, "provider.err.log"), nil)
-	if err != nil {
-		t.Fatalf("NewGatewayProvider: %v", err)
-	}
-	defer provider.Close()
-
-	req, err := provider.BuildRequest()
-	if err != nil {
-		t.Fatalf("BuildRequest: %v", err)
-	}
-	data, err := json.Marshal(req)
-	if err != nil {
-		t.Fatalf("marshal request: %v", err)
-	}
-	for _, forbidden := range []string{"providerOptions", "baseURL", "apiKey", "secret"} {
-		if strings.Contains(string(data), forbidden) {
-			t.Fatalf("provider request leaked %q: %s", forbidden, data)
-		}
-	}
-	if req.Options.TimeoutMs != 1234 {
-		t.Fatalf("timeoutMs = %d", req.Options.TimeoutMs)
-	}
-}
-
 func TestGatewayProviderReusesResidentGatewayForMetadataAndGenerate(t *testing.T) {
 	dir := t.TempDir()
 	gatewayScript := writeGatewayStub(t, dir)
 	modelFile := filepath.Join(dir, "model.json")
-	systemFile := filepath.Join(dir, "system.md")
 	if err := os.WriteFile(modelFile, []byte(`{"model":"base-model","options":{"maxTokens":100}}`), 0644); err != nil {
 		t.Fatalf("write model: %v", err)
-	}
-	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
-		t.Fatalf("write system: %v", err)
 	}
 	cfgPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(cfgPath, []byte(`{
@@ -425,15 +120,11 @@ func TestGatewayProviderReusesResidentGatewayForMetadataAndGenerate(t *testing.T
 		t.Fatalf("write gateway config: %v", err)
 	}
 	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", cfgPath)
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
-	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
-	}
 	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
 	if err != nil {
 		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
 	}
-	provider, err := NewGatewayProvider(modelFile, systemFile, eventLog, streamStore, filepath.Join(dir, "provider.err.log"), nil)
+	provider, err := NewGatewayProvider(modelFile, streamStore, filepath.Join(dir, "provider.err.log"))
 	if err != nil {
 		t.Fatalf("NewGatewayProvider: %v", err)
 	}
@@ -486,12 +177,8 @@ done
 		t.Fatalf("write gateway: %v", err)
 	}
 	modelFile := filepath.Join(dir, "model.json")
-	systemFile := filepath.Join(dir, "system.md")
 	if err := os.WriteFile(modelFile, []byte(`{"model":"base-model"}`), 0644); err != nil {
 		t.Fatalf("write model: %v", err)
-	}
-	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
-		t.Fatalf("write system: %v", err)
 	}
 	cfgPath := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(cfgPath, []byte(`{
@@ -505,15 +192,11 @@ done
 		t.Fatalf("write gateway config: %v", err)
 	}
 	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", cfgPath)
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
-	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
-	}
 	streamStore, err := storage.NewAppendOnlyRecordStore(filepath.Join(dir, "stream.jsonl"))
 	if err != nil {
 		t.Fatalf("NewAppendOnlyRecordStore: %v", err)
 	}
-	provider, err := NewGatewayProvider(modelFile, systemFile, eventLog, streamStore, filepath.Join(dir, "provider.err.log"), nil)
+	provider, err := NewGatewayProvider(modelFile, streamStore, filepath.Join(dir, "provider.err.log"))
 	if err != nil {
 		t.Fatalf("NewGatewayProvider: %v", err)
 	}

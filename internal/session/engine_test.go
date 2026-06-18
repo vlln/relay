@@ -54,36 +54,10 @@ type fakeStreamProvider struct {
 	response         *contracts.ProviderResponse
 	responses        []*contracts.ProviderResponse
 	runContext       []contracts.ContextMessage
-	failBuildRequest bool
 	failGenerateCall int
 	blockGenerate    chan struct{}
 	generateStarted  chan struct{}
 	blockOnce        bool
-}
-
-func (p *fakeStreamProvider) BuildRequest() (*contracts.ProviderRequest, error) {
-	p.mu.Lock()
-	if p.failBuildRequest {
-		p.mu.Unlock()
-		return nil, fmt.Errorf("build failed")
-	}
-	runContext := append([]contracts.ContextMessage(nil), p.runContext...)
-	eventLog := p.eventLog
-	p.mu.Unlock()
-
-	messages := runContext
-	if eventLog != nil {
-		projected, err := eventLog.MessagesForContext()
-		if err != nil {
-			return nil, err
-		}
-		messages = append(messages, projected...)
-	}
-	return &contracts.ProviderRequest{Messages: messages}, nil
-}
-
-func (p *fakeStreamProvider) NextResponse(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
-	return p.Generate(ctx, payload)
 }
 
 func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
@@ -375,7 +349,12 @@ func TestProviderFailurePersistsAssistantErrorMessage(t *testing.T) {
 func TestBuildRequestFailurePersistsAssistantErrorMessage(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
-	provider.failBuildRequest = true
+	provider.config = contracts.ModelConfig{
+		Model: "fake-model",
+		Compaction: contracts.CompactionConfig{
+			PromptFiles: contracts.CompactionPromptFiles{Handoff: "missing-handoff.md"},
+		},
+	}
 	egress := &captureEgress{}
 
 	_, _, _, err := engine.runOneIngress("fail before provider", egress)
@@ -387,7 +366,7 @@ func TestBuildRequestFailurePersistsAssistantErrorMessage(t *testing.T) {
 		t.Fatalf("entries = %#v, want user + assistant error", entries)
 	}
 	msg, _ := entries[1]["message"].(map[string]any)
-	if msg["role"] != "assistant" || msg["stopReason"] != "error" || !strings.Contains(fmt.Sprint(msg["errorMessage"]), "build failed") {
+	if msg["role"] != "assistant" || msg["stopReason"] != "error" || !strings.Contains(fmt.Sprint(msg["errorMessage"]), "missing-handoff.md") {
 		t.Fatalf("assistant error message = %#v", msg)
 	}
 	diagnostics, _ := msg["diagnostics"].(map[string]any)
@@ -1038,7 +1017,7 @@ func TestRunStdinWorkerLoopJSONStopsWhenProviderReturnsExit(t *testing.T) {
 	provider := engine.Provider.(*fakeStreamProvider)
 	provider.texts = []string{"exit", "should-not-run"}
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"one\"}\n{\"type\":\"ingress\",\"content\":\"two\"}\n"),
+		rawBuffer: []byte("{\"type\":\"prompt\",\"content\":\"one\"}\n{\"type\":\"prompt\",\"content\":\"two\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}
@@ -1733,9 +1712,8 @@ func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testi
 	}
 	engine.StdinReader = &StdinIngressReader{
 		rawBuffer: []byte(strings.Join([]string{
-			`{"type":"model_change","model":"runtime-model"}`,
-			`{"type":"model_options_change","options":{"maxTokens":321,"reasoning":{"enabled":true,"effort":"high","budgetTokens":123}}}`,
-			`{"type":"ingress","content":"hello"}`,
+			`{"type":"configure","model":"runtime-model","options":{"maxTokens":321,"reasoning":{"enabled":true,"effort":"high","budgetTokens":123}}}`,
+			`{"type":"prompt","content":"hello"}`,
 			"",
 		}, "\n")),
 		eof: true,
@@ -1850,7 +1828,7 @@ func TestPreToolUseDenyDoesNotExecuteTool(t *testing.T) {
 		Matcher: "danger",
 	}}
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n"),
+		rawBuffer: []byte("{\"type\":\"prompt\",\"content\":\"run tool\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}
@@ -1897,7 +1875,7 @@ func TestToolsExecuteWithoutKernelApproval(t *testing.T) {
 	}
 	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools, nil)
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n"),
+		rawBuffer: []byte("{\"type\":\"prompt\",\"content\":\"run tool\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}
@@ -1942,7 +1920,7 @@ func TestPreToolUseAskIsAdvisoryAndDoesNotBlockTool(t *testing.T) {
 		Matcher: "danger",
 	}}
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte("{\"type\":\"ingress\",\"content\":\"run tool\"}\n"),
+		rawBuffer: []byte("{\"type\":\"prompt\",\"content\":\"run tool\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}

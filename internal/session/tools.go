@@ -44,11 +44,6 @@ func (d *ToolPackageDefinition) ComponentName() string {
 	return d.Component
 }
 
-// readComponentToolRuntimeDefinitions loads tool runtimes declared by one component.
-func readComponentToolRuntimeDefinitions(componentDir string) ([]*ToolPackageDefinition, error) {
-	return readToolRuntimeDefinitionsFromFile(filepath.Join(componentDir, "tools.json"), filepath.Base(componentDir))
-}
-
 func readProfileToolRuntimeDefinitions(profileDir string) ([]*ToolPackageDefinition, error) {
 	return readToolRuntimeDefinitionsFromFile(filepath.Join(profileDir, "tools.json"), "profile")
 }
@@ -130,28 +125,20 @@ func readToolRuntimeDefinition(configPath, name string, raw any) (*ToolPackageDe
 		}
 		for key := range toolMap {
 			switch key {
-			case "description", "parameters", "input_schema":
+			case "description", "parameters":
 			default:
 				return nil, fmt.Errorf("tool runtime %s tool %s contains unsupported field %q", name, toolName, key)
 			}
 		}
 
 		_, hasParams := toolMap["parameters"].(map[string]any)
-		_, hasInputSchema := toolMap["input_schema"].(map[string]any)
 
-		if hasParams && hasInputSchema {
-			return nil, fmt.Errorf("tool runtime %s tool %s: cannot specify both parameters and input_schema", name, toolName)
-		}
-		if !hasParams && !hasInputSchema {
-			return nil, fmt.Errorf("tool runtime %s tool %s: must specify either parameters or input_schema", name, toolName)
+		if !hasParams {
+			return nil, fmt.Errorf("tool runtime %s tool %s: must specify parameters", name, toolName)
 		}
 
 		def := contracts.ToolDefinition{Name: toolName}
-		if hasParams {
-			def.Parameters = toolMap["parameters"].(map[string]any)
-		} else {
-			def.Parameters = toolMap["input_schema"].(map[string]any)
-		}
+		def.Parameters = toolMap["parameters"].(map[string]any)
 		if desc, ok := toolMap["description"].(string); ok {
 			def.Description = desc
 		}
@@ -387,25 +374,11 @@ func NewSessionToolRegistry(workspace *Workspace) (*SessionToolRegistry, error) 
 	var packageDefs []*ToolPackageDefinition
 	toolToPackage := make(map[string]*ToolPackageDefinition)
 
-	if _, err := os.Stat(filepath.Join(workspace.ProfileDir, "tools.json")); err == nil {
-		defs, err := readProfileToolRuntimeDefinitions(workspace.ProfileDir)
-		if err != nil {
-			return nil, err
-		}
-		packageDefs = append(packageDefs, defs...)
-	} else {
-		componentDirs, err := workspace.ComponentDirs()
-		if err != nil {
-			return nil, err
-		}
-		for _, dir := range componentDirs {
-			defs, err := readComponentToolRuntimeDefinitions(dir)
-			if err != nil {
-				return nil, err
-			}
-			packageDefs = append(packageDefs, defs...)
-		}
+	defs, err := readProfileToolRuntimeDefinitions(workspace.ProfileDir)
+	if err != nil {
+		return nil, err
 	}
+	packageDefs = append(packageDefs, defs...)
 
 	for _, def := range packageDefs {
 		if _, exists := toolToPackage[def.Name]; exists {

@@ -29,21 +29,17 @@ const (
 
 // Ingress event type constants (stdin → kernel, JSON mode).
 const (
-	IngressTypePrompt        = "prompt"
-	IngressTypeIngress       = "ingress" // legacy alias for prompt
-	IngressTypeSteer         = "steer"
-	IngressTypeHistory       = "history"
-	IngressTypeReplay        = "replay" // legacy alias for history
-	IngressTypeConfigure     = "configure"
-	IngressTypeRewind        = "rewind"
-	IngressTypeNavigate      = "navigate"
-	IngressTypeTree          = "tree"
-	IngressTypeEdit          = "edit"
-	IngressTypeFork          = "fork"
-	IngressTypeAbort         = "abort"
-	IngressTypeSessionInfo   = "session_info"
-	IngressTypeModelChange   = "model_change"
-	IngressTypeOptionsChange = "model_options_change"
+	IngressTypePrompt      = "prompt"
+	IngressTypeSteer       = "steer"
+	IngressTypeHistory     = "history"
+	IngressTypeConfigure   = "configure"
+	IngressTypeRewind      = "rewind"
+	IngressTypeNavigate    = "navigate"
+	IngressTypeTree        = "tree"
+	IngressTypeEdit        = "edit"
+	IngressTypeFork        = "fork"
+	IngressTypeAbort       = "abort"
+	IngressTypeSessionInfo = "session_info"
 )
 
 // Control egress event type constants (kernel → stdout, JSON mode).
@@ -67,7 +63,7 @@ type ContentBlock struct {
 	Input map[string]any `json:"input,omitempty"`
 }
 
-// ProviderResponse is the structured result returned by NextResponse.
+// ProviderResponse is the structured result returned by provider Generate.
 type ProviderResponse struct {
 	Content     []ContentBlock `json:"content"`
 	Model       string         `json:"model,omitempty"`
@@ -91,14 +87,10 @@ type Usage struct {
 }
 
 // ToolDefinition describes a tool exposed to the neutral provider contract.
-// Parameters is the canonical JSON Schema field. InputSchema is accepted only
-// as a legacy authoring/runtime compatibility input and must be normalized away
-// before requests cross the provider boundary.
 type ToolDefinition struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description,omitempty"`
 	Parameters  map[string]any `json:"parameters,omitempty"`
-	InputSchema map[string]any `json:"input_schema,omitempty"`
 }
 
 // ContextMessage represents a single message in the neutral provider transcript.

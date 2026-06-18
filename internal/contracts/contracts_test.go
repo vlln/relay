@@ -27,8 +27,8 @@ func TestToolDefinitionJSON(t *testing.T) {
 	if decoded.Name != "my_tool" {
 		t.Errorf("expected name='my_tool', got %q", decoded.Name)
 	}
-	if decoded.InputSchema != nil {
-		t.Error("expected InputSchema to be nil")
+	if decoded.Parameters["type"] != "object" {
+		t.Errorf("expected parameters object, got %#v", decoded.Parameters)
 	}
 }
 

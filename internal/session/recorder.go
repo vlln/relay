@@ -1,0 +1,74 @@
+package session
+
+import (
+	"strings"
+
+	"relay-go/internal/contracts"
+	"relay-go/internal/storage"
+)
+
+type TurnRecorder interface {
+	AppendAssistant(response *contracts.ProviderResponse) error
+	AppendToolResult(toolCallID string, content string, isError bool) error
+	AppendFailure(stopReason, message string, diagnostics map[string]any) error
+}
+
+type eventLogTurnRecorder struct {
+	eventLog *storage.KernelEventLog
+}
+
+func (r *eventLogTurnRecorder) AppendAssistant(response *contracts.ProviderResponse) error {
+	assistantMsg := map[string]any{
+		"role":    "assistant",
+		"content": contentBlocksToRaw(response.Content),
+	}
+	if response.Model != "" {
+		assistantMsg["model"] = response.Model
+	}
+	if response.Usage != nil {
+		assistantMsg["usage"] = response.Usage
+	}
+	if response.StopReason != "" {
+		assistantMsg["stopReason"] = response.StopReason
+	}
+	if response.ResponseID != "" {
+		assistantMsg["responseId"] = response.ResponseID
+	}
+	if response.CacheUsage != nil {
+		assistantMsg["cacheUsage"] = response.CacheUsage
+	}
+	if response.Diagnostics != nil {
+		assistantMsg["diagnostics"] = response.Diagnostics
+	}
+	return r.eventLog.AppendMessage(assistantMsg)
+}
+
+func (r *eventLogTurnRecorder) AppendToolResult(toolCallID string, content string, isError bool) error {
+	return r.eventLog.AppendMessage(map[string]any{
+		"role": "user",
+		"content": []any{
+			map[string]any{
+				"type":        "tool_result",
+				"tool_use_id": toolCallID,
+				"content":     content,
+				"is_error":    isError,
+			},
+		},
+	})
+}
+
+func (r *eventLogTurnRecorder) AppendFailure(stopReason, message string, diagnostics map[string]any) error {
+	if strings.TrimSpace(message) == "" {
+		message = stopReason
+	}
+	msg := map[string]any{
+		"role":         "assistant",
+		"content":      []any{map[string]any{"type": "text", "text": message}},
+		"stopReason":   stopReason,
+		"errorMessage": message,
+	}
+	if len(diagnostics) > 0 {
+		msg["diagnostics"] = diagnostics
+	}
+	return r.eventLog.AppendMessage(msg)
+}

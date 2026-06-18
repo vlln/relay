@@ -20,6 +20,10 @@ permissions:
   id-token: write
   packages: write
 
+concurrency:
+  group: release-image-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
@@ -37,7 +41,7 @@ jobs:
           - id: provider-gateway
             input: gateway_image_name
             default_name: relay-provider-gateway
-            dockerfile: Dockerfile
+            dockerfile: provider-gateway/Dockerfile
             context: provider-gateway
             smoke_target: verify-gateway-container-build
 

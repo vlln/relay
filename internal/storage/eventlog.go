@@ -463,7 +463,7 @@ func (l *KernelEventLog) appendEntryLocked(entry map[string]any) error {
 }
 
 // MessagesForContext filters entries with type="message" and returns
-// ContextMessage suitable for the provider's BuildRequest.
+// ContextMessage suitable for session-side provider request projection.
 func (l *KernelEventLog) MessagesForContext() ([]contracts.ContextMessage, error) {
 	return l.MessagesForContextWithHandoff(relaycompaction.DefaultHandoffTemplate)
 }

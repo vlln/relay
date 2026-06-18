@@ -27,12 +27,9 @@ type Workspace struct {
 	KernelDir                string
 	KernelLogFile            string
 	KernelEventsFile         string
-	LegacyKernelEventsFile   string
 	KernelProviderStreamFile string
 	KernelProviderLogFile    string
 	SessionMetadataFile      string
-	SessionLayoutFile        string
-	SessionToolsDir          string
 	PrivateDir               string
 	SharedDir                string
 	SystemFile               string
@@ -58,12 +55,9 @@ func NewWorkspace(profileDir, sessionDir string) (*Workspace, error) {
 		KernelDir:                filepath.Join(sessionDir, "kernel"),
 		KernelLogFile:            filepath.Join(sessionDir, "kernel.log"),
 		KernelEventsFile:         filepath.Join(sessionDir, "events.jsonl"),
-		LegacyKernelEventsFile:   filepath.Join(sessionDir, "kernel", "events.jsonl"),
 		KernelProviderStreamFile: filepath.Join(sessionDir, "kernel", "provider-stream.jsonl"),
 		KernelProviderLogFile:    filepath.Join(sessionDir, "kernel", "provider.err.log"),
 		SessionMetadataFile:      filepath.Join(sessionDir, "session.json"),
-		SessionLayoutFile:        filepath.Join(sessionDir, "kernel", "session-layout.json"),
-		SessionToolsDir:          filepath.Join(sessionDir, "tools"),
 		PrivateDir:               filepath.Join(sessionDir, "private"),
 		SharedDir:                filepath.Join(sessionDir, "shared"),
 		SystemFile:               filepath.Join(sessionDir, "profile", "system.md"),
@@ -158,7 +152,6 @@ func resolveEffectiveProfileReference(effectiveProfile, effectiveProfileHash str
 func (w *Workspace) ensureLayout() error {
 	for _, path := range []string{
 		w.KernelDir,
-		w.SessionToolsDir,
 		w.PrivateDir,
 		w.SharedDir,
 	} {
@@ -182,11 +175,8 @@ func (w *Workspace) ensureLayout() error {
 
 func (w *Workspace) ensureSessionMetadata() error {
 	if _, err := os.Stat(w.SessionMetadataFile); os.IsNotExist(err) {
-		if _, legacyErr := os.Stat(w.SessionLayoutFile); legacyErr == nil {
-			return w.validateLegacyLayoutMarker()
-		}
 		if w.SourceProfileDir == "" {
-			return fmt.Errorf("session metadata missing; pre-v2 session layout is unsupported")
+			return fmt.Errorf("session metadata missing")
 		}
 		metadata := map[string]any{
 			"version":   sessionLayoutVersion,
@@ -211,23 +201,6 @@ func (w *Workspace) ensureSessionMetadata() error {
 	if int(ver) != sessionLayoutVersion {
 		return fmt.Errorf("unsupported session layout version; expected %d", sessionLayoutVersion)
 	}
-	return nil
-}
-
-func (w *Workspace) validateLegacyLayoutMarker() error {
-	data, err := os.ReadFile(w.SessionLayoutFile)
-	if err != nil {
-		return fmt.Errorf("session layout marker is invalid: %w", err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return fmt.Errorf("session layout marker is invalid")
-	}
-	ver, _ := payload["version"].(float64)
-	if int(ver) != sessionLayoutVersion {
-		return fmt.Errorf("unsupported session layout version; expected %d", sessionLayoutVersion)
-	}
-	w.KernelEventsFile = w.LegacyKernelEventsFile
 	return nil
 }
 
@@ -299,32 +272,10 @@ func (w *Workspace) ComponentDirs() ([]string, error) {
 
 // HookScripts discovers all hook processes registered for a given slot.
 func (w *Workspace) HookScripts(slot string) ([]HookEntry, error) {
-	var entries []HookEntry
-
 	if _, err := os.Stat(filepath.Join(w.ProfileDir, "hooks.json")); err == nil {
-		rootEntries, err := readHookScriptsFromFile(filepath.Join(w.ProfileDir, "hooks.json"), "profile", slot)
-		if err != nil {
-			return nil, err
-		}
-		entries = append(entries, rootEntries...)
+		return readHookScriptsFromFile(filepath.Join(w.ProfileDir, "hooks.json"), "profile", slot)
 	}
-
-	componentDirs, err := w.ComponentDirs()
-	if err != nil {
-		return nil, nil
-	}
-
-	for _, componentDir := range componentDirs {
-		componentEntries, err := readHookScriptsFromFile(filepath.Join(componentDir, "hooks.json"), "component "+filepath.Base(componentDir), slot)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return nil, err
-		}
-		entries = append(entries, componentEntries...)
-	}
-	return entries, nil
+	return nil, nil
 }
 
 func readHookScriptsFromFile(hooksFile, label, slot string) ([]HookEntry, error) {
@@ -377,24 +328,7 @@ func readHookScriptsFromFile(hooksFile, label, slot string) ([]HookEntry, error)
 }
 
 func hookSlotAliases(slot string) []string {
-	switch slot {
-	case HookUserPromptSubmit:
-		return []string{HookUserPromptSubmit, "user_prompt_submit"}
-	case HookPreTool:
-		return []string{HookPreTool, "pre_tool"}
-	case HookPostTool:
-		return []string{HookPostTool, "post_tool"}
-	case HookShouldStop:
-		return []string{HookShouldStop, "should_stop"}
-	case HookPreCompact:
-		return []string{HookPreCompact, "pre_compact"}
-	case HookSessionStart:
-		return []string{HookSessionStart, "session_start"}
-	case HookSessionEnd:
-		return []string{HookSessionEnd, "session_end"}
-	default:
-		return []string{slot}
-	}
+	return []string{slot}
 }
 
 func parseHookEntry(configPath, slot, name string, raw any) (HookEntry, error) {
@@ -464,7 +398,7 @@ func parseHookEntry(configPath, slot, name string, raw any) (HookEntry, error) {
 
 // ToolKernelDir returns the kernel-owned directory for a tool runtime.
 func (w *Workspace) ToolKernelDir(name string) string {
-	path := filepath.Join(w.SessionToolsDir, name, "kernel")
+	path := filepath.Join(w.ComponentPrivateDir("_unknown"), "tools", name, "kernel")
 	os.MkdirAll(path, 0755)
 	return path
 }
@@ -477,7 +411,7 @@ func (w *Workspace) ToolKernelDirFor(def *ToolPackageDefinition) string {
 
 // ToolRuntimeDir returns the runtime-owned directory for a tool runtime.
 func (w *Workspace) ToolRuntimeDir(name string) string {
-	path := filepath.Join(w.SessionToolsDir, name, "runtime")
+	path := filepath.Join(w.ComponentPrivateDir("_unknown"), "tools", name, "runtime")
 	os.MkdirAll(path, 0755)
 	return path
 }

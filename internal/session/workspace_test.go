@@ -59,33 +59,6 @@ func TestNewWorkspaceCreatesSessionMetadataAndRootEventLogPath(t *testing.T) {
 	assertTextNotContains(t, sessionJSON, `"effectiveProfile":`)
 }
 
-func TestNewWorkspaceCanResumeLegacyLayout(t *testing.T) {
-	root := t.TempDir()
-	profileDir := filepath.Join(root, "effective-profile")
-	if err := os.MkdirAll(profileDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(profileDir, "model.json"), `{"model":"test-model"}`)
-	writeFile(t, filepath.Join(profileDir, "system.md"), "System.\n")
-
-	sessionDir := filepath.Join(root, "sessions", "legacy")
-	if err := os.MkdirAll(filepath.Join(sessionDir, "kernel"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(sessionDir, "kernel", "session-layout.json"), `{"version":2}`)
-	if err := os.Symlink(profileDir, filepath.Join(sessionDir, "profile")); err != nil {
-		t.Fatal(err)
-	}
-
-	w, err := NewWorkspace("", sessionDir)
-	if err != nil {
-		t.Fatalf("NewWorkspace legacy: %v", err)
-	}
-	if w.KernelEventsFile != filepath.Join(sessionDir, "kernel", "events.jsonl") {
-		t.Fatalf("KernelEventsFile = %q", w.KernelEventsFile)
-	}
-}
-
 func TestNewWorkspaceResumesProfileFromSessionMetadataWithoutSymlink(t *testing.T) {
 	root := t.TempDir()
 	cacheRoot := filepath.Join(root, "effective-profile")

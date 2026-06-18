@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+import difflib
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+MAX_LINES = 2000
+MAX_BYTES = 50 * 1024
+
+
+def runtime_streams():
+    fd = int(os.environ["RELAY_TOOL_RUNTIME_FD"])
+    reader = os.fdopen(os.dup(fd), "r", buffering=1, encoding="utf-8")
+    writer = os.fdopen(fd, "w", buffering=1, encoding="utf-8")
+    return reader, writer
+
+
+def send(writer, payload):
+    writer.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    writer.flush()
+
+
+def emit_text(writer, text):
+    send(writer, {"type": "start"})
+    if text:
+        send(writer, {"type": "delta", "content": text})
+    send(writer, {"type": "done"})
+
+
+def emit_error(writer, message):
+    send(writer, {"type": "start"})
+    send(writer, {"type": "error", "content": str(message)})
+
+
+def arg_string(args, name, required=False):
+    value = args.get(name)
+    if isinstance(value, str):
+        return value
+    if required:
+        raise ValueError(f"{name} must be a string")
+    return None
+
+
+def arg_number(args, name):
+    value = args.get(name)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number")
+    return value
+
+
+def resolve_path(raw):
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return path.resolve()
+
+
+def split_counted_lines(content):
+    if content == "":
+        return []
+    lines = content.split("\n")
+    if content.endswith("\n"):
+        lines.pop()
+    return lines
+
+
+def format_size(size):
+    if size < 1024:
+        return f"{size}B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f}KB"
+    return f"{size / (1024 * 1024):.1f}MB"
+
+
+def truncate_head(content, max_lines=MAX_LINES, max_bytes=MAX_BYTES):
+    total_bytes = len(content.encode("utf-8"))
+    lines = split_counted_lines(content)
+    total_lines = len(lines)
+    if total_lines <= max_lines and total_bytes <= max_bytes:
+        return content, None
+    if lines and len(lines[0].encode("utf-8")) > max_bytes:
+        return "", {
+            "first_line_exceeds": True,
+            "total_lines": total_lines,
+            "output_lines": 0,
+            "truncated_by": "bytes",
+        }
+    output = []
+    output_bytes = 0
+    truncated_by = "lines"
+    for index, line in enumerate(lines[:max_lines]):
+        line_bytes = len(line.encode("utf-8")) + (1 if index > 0 else 0)
+        if output_bytes + line_bytes > max_bytes:
+            truncated_by = "bytes"
+            break
+        output.append(line)
+        output_bytes += line_bytes
+    return "\n".join(output), {
+        "first_line_exceeds": False,
+        "total_lines": total_lines,
+        "output_lines": len(output),
+        "truncated_by": truncated_by,
+    }
+
+
+def truncate_tail(content, max_lines=MAX_LINES, max_bytes=MAX_BYTES):
+    total_bytes = len(content.encode("utf-8"))
+    lines = split_counted_lines(content)
+    total_lines = len(lines)
+    if total_lines <= max_lines and total_bytes <= max_bytes:
+        return content, None
+    output = []
+    output_bytes = 0
+    truncated_by = "lines"
+    for line in reversed(lines):
+        line_bytes = len(line.encode("utf-8")) + (1 if output else 0)
+        if output_bytes + line_bytes > max_bytes:
+            truncated_by = "bytes"
+            break
+        output.insert(0, line)
+        output_bytes += line_bytes
+        if len(output) >= max_lines:
+            break
+    return "\n".join(output), {
+        "total_lines": total_lines,
+        "output_lines": len(output),
+        "truncated_by": truncated_by,
+    }
+
+
+def tool_read(args):
+    raw_path = arg_string(args, "path", required=True)
+    offset = arg_number(args, "offset")
+    limit = arg_number(args, "limit")
+    path = resolve_path(raw_path)
+    data = path.read_bytes()
+    text = data.decode("utf-8", errors="replace")
+    lines = text.split("\n")
+    start = max(0, int(offset) - 1) if offset is not None else 0
+    if start >= len(lines):
+        raise ValueError(f"Offset {int(offset)} is beyond end of file ({len(lines)} lines total)")
+    if limit is not None:
+        selected = "\n".join(lines[start : start + int(limit)])
+    else:
+        selected = "\n".join(lines[start:])
+    output, truncation = truncate_head(selected)
+    if truncation:
+        if truncation["first_line_exceeds"]:
+            return (
+                f"[Line {start + 1} exceeds {format_size(MAX_BYTES)} limit. "
+                f"Use bash: sed -n '{start + 1}p' {raw_path} | head -c {MAX_BYTES}]"
+            )
+        end_line = start + truncation["output_lines"]
+        next_offset = end_line + 1
+        output += (
+            f"\n\n[Showing lines {start + 1}-{end_line} of {len(lines)} "
+            f"({format_size(MAX_BYTES)} or {MAX_LINES} line limit). Use offset={next_offset} to continue.]"
+        )
+    elif limit is not None and start + int(limit) < len(lines):
+        next_offset = start + int(limit) + 1
+        remaining = len(lines) - (start + int(limit))
+        output += f"\n\n[{remaining} more lines in file. Use offset={next_offset} to continue.]"
+    return output
+
+
+def tool_write(args):
+    raw_path = arg_string(args, "path", required=True)
+    content = arg_string(args, "content", required=True)
+    path = resolve_path(raw_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return f"Successfully wrote {len(content)} bytes to {raw_path}"
+
+
+def detect_line_ending(text):
+    crlf = text.find("\r\n")
+    lf = text.find("\n")
+    if lf == -1 or crlf == -1:
+        return "\n"
+    return "\r\n" if crlf < lf else "\n"
+
+
+def normalize_to_lf(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def restore_line_endings(text, ending):
+    return text.replace("\n", "\r\n") if ending == "\r\n" else text
+
+
+def strip_bom(text):
+    return ("\ufeff", text[1:]) if text.startswith("\ufeff") else ("", text)
+
+
+def prepare_edits(args):
+    edits = args.get("edits")
+    if isinstance(edits, str):
+        try:
+            edits = json.loads(edits)
+        except json.JSONDecodeError:
+            pass
+    if not isinstance(edits, list):
+        edits = []
+    if isinstance(args.get("oldText"), str) and isinstance(args.get("newText"), str):
+        edits = [*edits, {"oldText": args["oldText"], "newText": args["newText"]}]
+    normalized = []
+    for index, edit in enumerate(edits):
+        if not isinstance(edit, dict):
+            raise ValueError(f"edits[{index}] must be an object")
+        old = edit.get("oldText")
+        new = edit.get("newText")
+        if not isinstance(old, str) or not isinstance(new, str):
+            raise ValueError(f"edits[{index}].oldText and edits[{index}].newText must be strings")
+        if old == "":
+            raise ValueError(f"edits[{index}].oldText must not be empty")
+        normalized.append({"oldText": normalize_to_lf(old), "newText": normalize_to_lf(new)})
+    if not normalized:
+        raise ValueError("Edit tool input is invalid. edits must contain at least one replacement.")
+    return normalized
+
+
+def apply_edits(content, edits, display_path):
+    matches = []
+    for index, edit in enumerate(edits):
+        old = edit["oldText"]
+        count = content.count(old)
+        if count == 0:
+            raise ValueError(
+                f"Could not find edits[{index}] in {display_path}. "
+                "The oldText must match exactly including all whitespace and newlines."
+            )
+        if count > 1:
+            raise ValueError(
+                f"Found {count} occurrences of edits[{index}] in {display_path}. "
+                "Each oldText must be unique. Please provide more context to make it unique."
+            )
+        matches.append({
+            "index": index,
+            "start": content.index(old),
+            "end": content.index(old) + len(old),
+            "new": edit["newText"],
+        })
+    matches.sort(key=lambda item: item["start"])
+    for previous, current in zip(matches, matches[1:]):
+        if previous["end"] > current["start"]:
+            raise ValueError(
+                f"edits[{previous['index']}] and edits[{current['index']}] overlap in {display_path}. "
+                "Merge them into one edit or target disjoint regions."
+            )
+    new_content = content
+    for item in reversed(matches):
+        new_content = new_content[: item["start"]] + item["new"] + new_content[item["end"] :]
+    if new_content == content:
+        raise ValueError(f"No changes made to {display_path}. The replacements produced identical content.")
+    return new_content
+
+
+def tool_edit(args):
+    raw_path = arg_string(args, "path", required=True)
+    edits = prepare_edits(args)
+    path = resolve_path(raw_path)
+    raw = path.read_text(encoding="utf-8")
+    bom, text = strip_bom(raw)
+    ending = detect_line_ending(text)
+    base = normalize_to_lf(text)
+    updated = apply_edits(base, edits, raw_path)
+    final = bom + restore_line_endings(updated, ending)
+    path.write_text(final, encoding="utf-8")
+    diff = "".join(
+        difflib.unified_diff(
+            base.splitlines(keepends=True),
+            updated.splitlines(keepends=True),
+            fromfile=raw_path,
+            tofile=raw_path,
+            n=4,
+        )
+    ).strip()
+    result = f"Successfully replaced {len(edits)} block(s) in {raw_path}."
+    if diff:
+        result += f"\n\n{diff}"
+    return result
+
+
+def kill_process(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except Exception:
+        try:
+            process.terminate()
+        except Exception:
+            return
+
+
+def tool_bash(args):
+    command = arg_string(args, "command", required=True)
+    timeout = arg_number(args, "timeout")
+    process = subprocess.Popen(
+        ["/usr/bin/env", "bash", "-lc", command],
+        cwd=str(Path.cwd()),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    timer = None
+    timed_out = False
+
+    def on_timeout():
+        nonlocal timed_out
+        timed_out = True
+        kill_process(process)
+
+    if timeout is not None and timeout > 0:
+        timer = threading.Timer(float(timeout), on_timeout)
+        timer.start()
+    try:
+        output, _ = process.communicate()
+    finally:
+        if timer:
+            timer.cancel()
+    output = output or ""
+    truncated, truncation = truncate_tail(output)
+    text = truncated if truncated else "(no output)"
+    if truncation:
+        start_line = truncation["total_lines"] - truncation["output_lines"] + 1
+        text += (
+            f"\n\n[Showing lines {start_line}-{truncation['total_lines']} of "
+            f"{truncation['total_lines']} ({format_size(MAX_BYTES)} or {MAX_LINES} line limit).]"
+        )
+    if timed_out:
+        raise RuntimeError(f"{text}\n\nCommand timed out after {timeout} seconds")
+    if process.returncode not in (0, None):
+        raise RuntimeError(f"{text}\n\nCommand exited with code {process.returncode}")
+    return text
+
+
+TOOLS = {
+    "bash": tool_bash,
+    "edit": tool_edit,
+    "read": tool_read,
+    "write": tool_write,
+}
+
+
+def main():
+    reader, writer = runtime_streams()
+    for line in reader:
+        if not line.strip():
+            continue
+        try:
+            frame = json.loads(line)
+            if frame.get("type") != "call":
+                raise ValueError("expected call frame")
+            name = frame.get("name")
+            args = frame.get("arguments") or {}
+            if not isinstance(args, dict):
+                raise ValueError("arguments must be an object")
+            tool = TOOLS.get(name)
+            if tool is None:
+                raise ValueError(f"unsupported tool: {name}")
+            emit_text(writer, tool(args))
+        except Exception as exc:
+            emit_error(writer, exc)
+
+
+if __name__ == "__main__":
+    main()

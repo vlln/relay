@@ -127,21 +127,20 @@ top of the plan.
      - Introduced new-session physical layout pieces from
        `04-session-and-trace.md`: root `session.json`, root `events.jsonl`,
        `private/`, and `shared/`.
-     - Kept compatibility with legacy `kernel/session-layout.json` and
-       `kernel/events.jsonl` sessions.
      - Updated session creation/resume checks and fork tests for root
        `events.jsonl`.
-     - Added workspace tests for new layout creation and legacy layout resume.
+     - Added workspace tests for the design layout.
      - Routed tool runtime kernel/runtime/artifact storage through
        `private/<component>/tools/<runtime>/...` using materialized component
-       provenance, with runtime-name fallback for legacy profiles.
+       provenance.
      - Added `RELAY_TOOL_COMPONENT_NAME` for tool runtime processes.
      - Added metadata-first profile binding for resumed v2 sessions:
-       `NewWorkspace("", sessionDir)` now reads `session.json.effectiveProfile`,
+       `NewWorkspace("", sessionDir)` now reads `session.json.effectiveProfileHash`,
        points runtime profile paths at that effective profile, and can resume
        without a `session/profile` symlink.
-     - Kept legacy `kernel/session-layout.json` + `session/profile` resume
-       compatibility, including legacy `kernel/events.jsonl`.
+     - Removed legacy `kernel/session-layout.json`, `kernel/events.jsonl`, and
+       `session/profile` resume paths. Sessions now resume only through
+       `session.json` plus the effective-profile hash cache.
      - Moved provider IPC diagnostics out of a session-root `provider/`
        runtime directory. Provider remains deployment infrastructure, not an
        agent component; its raw stream/retry diagnostics now live under the
@@ -149,7 +148,7 @@ top of the plan.
        trace output uses `kernel/provider.err.log`.
      - Moved `kernel.log` to the session root to match the documented physical
        layout, while retaining the internal `kernel/` directory only for
-       compatibility and discardable kernel diagnostics.
+       discardable kernel diagnostics.
      - Added a resident stdio IPC supervisor and changed `GatewayProvider` to
        start the provider gateway once during engine initialization, then reuse
        the same JSONL channel for `generate` and `model_metadata` calls.
@@ -158,9 +157,8 @@ top of the plan.
        an in-flight read is interrupted and the JSONL channel is not reused in
        an ambiguous state.
    - Mandatory gaps:
-     - None currently known. New sessions write only `effectiveProfileHash` in
-       `session.json`; `effectiveProfile` path is read only as an older-
-       metadata compatibility fallback. Provider calls are serialized on one
+     - None currently known. Sessions write only `effectiveProfileHash` in
+       `session.json`. Provider calls are serialized on one
        resident channel as required by the resident IPC contract.
 
 3. Execution loop
@@ -225,19 +223,15 @@ top of the plan.
      - Runtime model/configuration changes are projected from trajectory events
        before building provider requests, preserving model alias/options as
        agent-facing data.
-     - Tool definitions crossing the provider boundary are normalized to the
-       neutral `parameters` JSON Schema field. Legacy `input_schema` remains
-       accepted as an authoring/runtime compatibility input, but it is not
-       emitted in provider requests.
+     - Tool definitions crossing the provider boundary use only the neutral
+       `parameters` JSON Schema field. The old `input_schema` spelling has
+       been removed from contracts, runtime parsing, and provider requests.
      - Removed `sessionId` from agent-facing `ModelOptions` and README examples
-       so provider requests do not carry session identifiers. Legacy JSON
-       containing `sessionId` is ignored by unmarshalling rather than crossing
-       the provider boundary.
+       so provider requests do not carry session identifiers.
      - Removed `providerOptions` from agent-facing `ModelOptions` and
        compaction model options. Provider endpoint/credential/wire escape
        hatches now stay out of `model.json`, trajectory option events, and
-       neutral provider requests; legacy JSON containing `providerOptions` is
-       ignored by unmarshalling.
+       neutral provider requests.
      - Clarified provider stream constants and request/message comments as
        relay's neutral content-block stream grammar. The current wire strings
        remain stable for provider compatibility, but the contract wording no
@@ -275,10 +269,9 @@ top of the plan.
        frames instead of failing at the transport substrate.
      - Added IPC channel tests for large JSONL frame receipt and malformed
        frame rejection.
-     - Tool runtime declarations now normalize legacy `input_schema` into the
-       neutral `parameters` field at load time. The compatibility spelling is
-       still accepted for old profiles, but the kernel/provider-facing tool
-       capability surface uses the documented `parameters` shape.
+     - Tool runtime declarations now require the documented neutral
+       `parameters` JSON Schema field. The old `input_schema` spelling is no
+       longer accepted by kernel/tool/provider-facing contracts.
      - Fixed resident tool runtime fd handoff: `RELAY_TOOL_RUNTIME_FD` now
        points to the child's actual `ExtraFiles` descriptor (`3`) rather than
        the parent's socket fd number.
@@ -304,10 +297,9 @@ top of the plan.
        filtering by tool name, while rejecting matcher on other slots.
      - Added documented `hookSpecificOutput` handling for `PreToolUse`
        (`permissionDecision`, `permissionDecisionReason`, `updatedInput`) and
-       `PostToolUse` (`updatedToolResponse`, `isError`), with existing legacy
-       fields still accepted.
+       `PostToolUse` (`updatedToolResponse`, `isError`).
      - Added documented flat hook input fields for `PreToolUse` and
-       `PostToolUse` while retaining existing compatibility fields.
+       `PostToolUse`.
      - Added profile-materialization validation for `PreToolUse`/`PostToolUse`
        `matcher` declarations against compiled tool names, so references to
        unknown tools fail before runtime.
@@ -321,8 +313,8 @@ top of the plan.
        the current run's provider context without appending it to the event log;
        `SessionEnd` runs during engine close and ignores output.
      - Switched internal hook slot constants to documented-style names
-       (`PreToolUse`, `PostToolUse`, `Stop`, etc.) while retaining legacy
-       snake_case aliases when reading existing `hooks.json` files.
+       (`PreToolUse`, `PostToolUse`, `Stop`, etc.) and removed snake_case hook
+       slot aliases.
      - Removed the non-documented `PreProvider` runtime hook surface and added
        profile-materialization validation that rejects unsupported hook slots
        such as legacy `pre_provider`.
@@ -339,7 +331,7 @@ top of the plan.
        same-order `additionalContext` is concatenated by hook name.
      - Aligned the `Stop` hook input envelope with documented fields
        (`hook_event_name`, `cwd`, `stop_hook_active`,
-       `last_assistant_text`) while preserving legacy fields, and wired
+       `last_assistant_text`) and wired
        `decision:"block"` to force the loop to continue.
      - Removed the historical kernel-owned tool approval surface to align with
        `07-tool.md`: `approval` is no longer part of `ToolDefinition` or
@@ -483,8 +475,8 @@ top of the plan.
        stdin, emitting JSONL egress on stdout.
      - Began aligning the JSONL frame vocabulary with `11-kernel-io.md`:
        `prompt` is now the documented drive frame used by `cmd/relay`, `history`
-       is accepted as the documented query frame, and legacy `ingress`/`replay`
-       remain compatibility aliases.
+       is accepted as the documented query frame, and old `ingress`/`replay`
+       frame aliases have been removed.
      - Added `id` to `IngressEvent` and request-id echoing on prompt `result`,
        query/control `ready`, `history_batch`, `history_batch_end`, `tree`,
        `fork`, and error responses so caller-side correlation can start relying
@@ -493,8 +485,8 @@ top of the plan.
        existing definition-change event primitives by appending
        `model_change` when `model` is present and `model_options_change` when
        `options` is present, with request-id echoing on emitted events and
-       `ready`. Legacy `model_change` and `model_options_change` ingress frames
-       remain compatibility aliases.
+       `ready`. Old direct `model_change` and `model_options_change` ingress
+       frames have been removed.
      - Added the documented `steer` frame to the wire vocabulary and introduced
        `busy` egress events. Prompts received while a turn is already marked
        running are rejected with `busy`; `steer` against an idle kernel is
@@ -620,8 +612,8 @@ Completed in this slice:
   component directory during materialization.
 - Added compile-time duplicate detection for tool runtime names, hook names
   within a slot, and MCP server names.
-- Updated session runtime discovery to prefer root-level compiled `tools.json`
-  and `hooks.json`, with legacy component-directory fallback for old profiles.
+- Updated session runtime discovery to consume only root-level compiled
+  `tools.json` and `hooks.json`.
 - Added tests for component compilation, provenance recording, path
   normalization, duplicate declaration rejection, and root-level session
   consumption.
@@ -757,9 +749,11 @@ Slice 2 test results:
 - Final verification after deleting historical `docs/protocol.md`: `go test ./...` passed.
 - Final verification after deleting historical `docs/protocol.md`: `go build -o /tmp/relay ./cmd/relay && go build -o /tmp/relay-kernel ./cmd/relay-kernel` passed.
 - Final stale-reference search found no active README/design/code dependency on
-  `docs/protocol.md`. Remaining matches for historical names such as
-  `tool_approval`, `pre_provider`, `sessionId`, and `providerOptions` are
-  negative regression tests or this plan's audit record.
+  `docs/protocol.md`.
+- Removed compatibility and legacy runtime entrances that are not in the design
+  contract: old session layout resume, component-directory runtime discovery,
+  snake_case hook slots, old `ingress`/`replay`/direct model-change frames, and
+  `input_schema` tool schema parsing. Verification: `go test ./...` passed.
 - After active-turn steer injection slice: `go test ./...` passed.
 - After trajectory mirror request-id slice: `go test ./internal/session -run 'TestRunStdinWorkerLoopJSONSessionInfo|TestRunStdinWorkerLoopJSONTrajectoryMirrorIDsDoNotMutateEventLog|TestRunStdinWorkerLoopJSONConfigureUpdatesRuntimeState|TestRunStdinWorkerLoopJSONSteerAppendsMessageAndContinuesTurn|TestRunStdinWorkerLoopJSONRewindAndTree|TestRunStdinWorkerLoopJSONEditUserMessage'` passed.
 - After trajectory mirror request-id slice: `go test ./internal/session ./internal/storage ./cmd/relay-kernel ./internal/cli` passed.
