@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/ipc"
+	"relay/internal/contracts"
+	"relay/internal/ipc"
 )
 
 // Hook slot names.

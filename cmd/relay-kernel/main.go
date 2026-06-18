@@ -9,9 +9,9 @@ import (
 	"sort"
 	"strings"
 
-	"relay-go/internal/profile"
-	"relay-go/internal/runtime"
-	"relay-go/internal/session"
+	"relay/internal/profile"
+	"relay/internal/runtime"
+	"relay/internal/session"
 )
 
 func main() {

@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"relay-go/internal/cli"
+	"relay/internal/cli"
 )
 
 func main() {

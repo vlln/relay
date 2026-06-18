@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"relay-go/internal/runtime"
-	"relay-go/internal/storage"
+	"relay/internal/runtime"
+	"relay/internal/storage"
 )
 
 type ForkResult struct {

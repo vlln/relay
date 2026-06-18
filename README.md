@@ -1,9 +1,9 @@
-# relay-go
+# relay
 
-relay-go is a minimal agent kernel for running agents defined by files.
+relay is a minimal agent kernel for running agents defined by files.
 
 An agent is a directory that declares its model, system prompt, tools, hooks, MCP
-servers, skills, and runtime components. relay-go materializes that directory
+servers, skills, and runtime components. relay materializes that directory
 into an effective profile, drives the provider/tool loop, and records the
 session as an append-only trace.
 
@@ -13,7 +13,7 @@ hooks are external programs. The kernel is the stable loop between them.
 
 ## Status
 
-relay-go is experimental, but usable for local agent development and kernel
+relay is experimental, but usable for local agent development and kernel
 experiments. The current implementation includes the CLI caller, the single
 agent kernel, file-based agent profiles, an external provider gateway, external
 tool runtimes, hooks, skills, MCP wiring, session traces, branch/navigation
@@ -44,8 +44,8 @@ capabilities are data and process contracts, not embedded framework code.
 Build everything and run a local smoke test:
 
 ```bash
-git clone https://github.com/<owner>/relay-go.git
-cd relay-go
+git clone https://github.com/<owner>/relay.git
+cd relay
 make quickstart
 ```
 

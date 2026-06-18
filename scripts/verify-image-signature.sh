@@ -10,8 +10,8 @@ OIDC_ISSUER="${OIDC_ISSUER:-https://token.actions.githubusercontent.com}"
 usage() {
   cat >&2 <<'EOF'
 usage:
-  IMAGE_REF=ghcr.io/<owner>/relay-go:<tag> \
-  SIGNING_REPOSITORY=<owner>/relay-go \
+  IMAGE_REF=ghcr.io/<owner>/relay:<tag> \
+  SIGNING_REPOSITORY=<owner>/relay \
   ./scripts/verify-image-signature.sh
 
 optional:

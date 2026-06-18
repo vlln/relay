@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"relay-go/internal/contracts"
+	"relay/internal/contracts"
 )
 
 type contextRecordsProvider interface {

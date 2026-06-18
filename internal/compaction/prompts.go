@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"relay-go/internal/contracts"
+	"relay/internal/contracts"
 )
 
 const (

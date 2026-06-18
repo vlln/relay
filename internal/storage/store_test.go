@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"relay-go/internal/storage"
+	"relay/internal/storage"
 )
 
 func TestAtomicWriteAndRead(t *testing.T) {

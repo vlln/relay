@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/ipc"
-	"relay-go/internal/runtime"
-	"relay-go/internal/storage"
+	"relay/internal/contracts"
+	"relay/internal/ipc"
+	"relay/internal/runtime"
+	"relay/internal/storage"
 )
 
 const (
@@ -244,7 +244,7 @@ func (s *MCPStdioServer) initialize(ctx context.Context) error {
 		"protocolVersion": mcpProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
-			"name":    "relay-go",
+			"name":    "relay",
 			"version": "dev",
 		},
 	}, defaultMCPTimeout)
@@ -433,7 +433,7 @@ func (s *MCPHTTPServer) initialize(ctx context.Context) error {
 		"protocolVersion": mcpProtocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
-			"name":    "relay-go",
+			"name":    "relay",
 			"version": "dev",
 		},
 	}, defaultMCPTimeout)

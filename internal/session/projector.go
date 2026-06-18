@@ -5,9 +5,9 @@ import (
 	"os"
 	"strings"
 
-	relaycompaction "relay-go/internal/compaction"
-	"relay-go/internal/contracts"
-	"relay-go/internal/storage"
+	relaycompaction "relay/internal/compaction"
+	"relay/internal/contracts"
+	"relay/internal/storage"
 )
 
 const defaultProviderMaxTokens = 4096

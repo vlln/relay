@@ -10,11 +10,11 @@ import (
 	"sync"
 	"time"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/lifecycle"
-	"relay-go/internal/provider"
-	"relay-go/internal/runtime"
-	"relay-go/internal/storage"
+	"relay/internal/contracts"
+	"relay/internal/lifecycle"
+	"relay/internal/provider"
+	"relay/internal/runtime"
+	"relay/internal/storage"
 )
 
 // KernelEngine is the session bootstrap and runtime factory. It owns the workspace,

@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/storage"
+	"relay/internal/contracts"
+	"relay/internal/storage"
 )
 
 func TestContextProjectorAppliesRuntimeState(t *testing.T) {

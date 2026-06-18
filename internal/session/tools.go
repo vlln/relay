@@ -10,10 +10,10 @@ import (
 	"sort"
 	"time"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/ipc"
-	"relay-go/internal/runtime"
-	"relay-go/internal/storage"
+	"relay/internal/contracts"
+	"relay/internal/ipc"
+	"relay/internal/runtime"
+	"relay/internal/storage"
 )
 
 const defaultToolCallTimeout = 60 * time.Second

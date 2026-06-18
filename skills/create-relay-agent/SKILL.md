@@ -1,8 +1,8 @@
 ---
 name: create-relay-agent
-description: Create or revise relay-go agent profiles using the current file-contract schema, including model config, SYSTEM.d prompts, components, tools, MCP servers, hooks, skill references, and real validation runs.
+description: Create or revise relay agent profiles using the current file-contract schema, including model config, SYSTEM.d prompts, components, tools, MCP servers, hooks, skill references, and real validation runs.
 license: MIT
-compatibility: Requires a relay-go checkout and a runnable relay-kernel/relay binary for validation.
+compatibility: Requires a relay checkout and a runnable relay-kernel/relay binary for validation.
 metadata:
   skit:
     version: 0.1.0
@@ -16,11 +16,11 @@ metadata:
 
 ## When To Use
 
-Use this skill when asked to create, update, audit, or make runnable a relay-go agent profile. A relay agent is a directory profile under a discoverable agents root, usually `~/.relay/agents/<name>/` or `.relay/agents/<name>/`, and is defined by files rather than plugin code.
+Use this skill when asked to create, update, audit, or make runnable a relay agent profile. A relay agent is a directory profile under a discoverable agents root, usually `~/.relay/agents/<name>/` or `.relay/agents/<name>/`, and is defined by files rather than plugin code.
 
 ## Workflow
 
-1. Inspect the target profile root and the current relay-go docs before editing:
+1. Inspect the target profile root and the current relay docs before editing:
    - `docs/design/02-agent-profile.md`
    - `docs/design/07-tool.md` when tools or MCP are involved
    - `docs/design/08-hook.md` when hooks are involved

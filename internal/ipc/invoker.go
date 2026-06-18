@@ -11,8 +11,8 @@ import (
 	"os/exec"
 	"syscall"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/runtime"
+	"relay/internal/contracts"
+	"relay/internal/runtime"
 )
 
 // SubprocessInvoker is a stateless invoker for short-lived subprocesses.

@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	relaycompaction "relay-go/internal/compaction"
-	"relay-go/internal/contracts"
-	"relay-go/internal/runtime"
+	relaycompaction "relay/internal/compaction"
+	"relay/internal/contracts"
+	"relay/internal/runtime"
 )
 
 // KernelEventLog wraps kernel/events.jsonl, providing append-only access to the

@@ -1,4 +1,4 @@
-Base runnable coding profile for the current relay-go kernel.
+Base runnable coding profile for the current relay kernel.
 
 This directory is a runnable profile root using the current declarative schema:
 
@@ -13,7 +13,7 @@ It is intended for:
 - demonstrating a runnable profile closure with a real external provider and pi-style local coding tools
 
 `model.json` declares the model alias and agent-level model options. API channels and credentials live in the global Provider Gateway config.
-`components/pi-tools/tools.json` declares a resident JSONL runtime exposing four pi-aligned tools: `read`, `write`, `edit`, and `bash`. The runtime is an external process; the relay-go kernel only launches it through the file contract and JSONL IPC.
+`components/pi-tools/tools.json` declares a resident JSONL runtime exposing four pi-aligned tools: `read`, `write`, `edit`, and `bash`. The runtime is an external process; the relay kernel only launches it through the file contract and JSONL IPC.
 
 The system prompt is synthesized from `SYSTEM.d/` in sorted order. `SYSTEM.d/` is maintained directly by the profile as markdown fragments:
 

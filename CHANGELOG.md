@@ -1,10 +1,10 @@
 # Changelog
 
-All notable changes to relay-go are documented here.
+All notable changes to relay are documented here.
 
 ## v0.1.0-beta - 2026-06-18
 
-This is the first beta release of relay-go as a minimal single-agent kernel for
+This is the first beta release of relay as a minimal single-agent kernel for
 file-defined agents.
 
 The release establishes the core runtime shape: a thin CLI caller, a single

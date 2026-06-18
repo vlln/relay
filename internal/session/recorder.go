@@ -3,8 +3,8 @@ package session
 import (
 	"strings"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/storage"
+	"relay/internal/contracts"
+	"relay/internal/storage"
 )
 
 type TurnRecorder interface {

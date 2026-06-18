@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"relay-go/internal/contracts"
+	"relay/internal/contracts"
 )
 
 // NewUUID generates a random UUID v4 string for event identification.

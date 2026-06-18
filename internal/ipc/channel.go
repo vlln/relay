@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 
-	"relay-go/internal/contracts"
+	"relay/internal/contracts"
 )
 
 const MaxJSONLFrameBytes = 16 * 1024 * 1024

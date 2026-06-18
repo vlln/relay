@@ -1,4 +1,4 @@
-PTY-based runnable profile for the current relay-go kernel.
+PTY-based runnable profile for the current relay kernel.
 
 This directory is a runnable profile root using the current declarative schema:
 
@@ -13,7 +13,7 @@ It is intended for:
 - demonstrating the smallest runnable profile closure with a real external provider and a default privileged PTY
 
 `model.json` declares the model alias and agent-level model options. API channels and credentials live in the global Provider Gateway config.
-`components/pty/tools.json` declares the resident PTY runtime and the PTY tool schemas. The runtime is an external process; the relay-go kernel only launches it through the file contract and JSONL IPC.
+`components/pty/tools.json` declares the resident PTY runtime and the PTY tool schemas. The runtime is an external process; the relay kernel only launches it through the file contract and JSONL IPC.
 
 The system prompt is synthesized from `SYSTEM.d/` in sorted order. `SYSTEM.d/` is maintained directly by the profile as markdown fragments:
 

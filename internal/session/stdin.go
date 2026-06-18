@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"relay-go/internal/contracts"
+	"relay/internal/contracts"
 )
 
 // StdinIngressReader handles multi-line stdin input with continuation (trailing \) and

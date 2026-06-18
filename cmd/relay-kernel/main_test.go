@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"relay-go/internal/session"
-	"relay-go/internal/storage"
+	"relay/internal/session"
+	"relay/internal/storage"
 )
 
 func writeSmokeAgent(t *testing.T, relayHome string) {

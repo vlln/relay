@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/ipc"
-	"relay-go/internal/storage"
+	"relay/internal/contracts"
+	"relay/internal/ipc"
+	"relay/internal/storage"
 )
 
 const (

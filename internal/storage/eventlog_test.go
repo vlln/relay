@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"relay-go/internal/contracts"
+	"relay/internal/contracts"
 )
 
 func TestMessagesForContextAppliesLatestCompaction(t *testing.T) {

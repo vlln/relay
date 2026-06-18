@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"relay-go/internal/contracts"
-	"relay-go/internal/storage"
+	"relay/internal/contracts"
+	"relay/internal/storage"
 )
 
 type captureEgress struct {

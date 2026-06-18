@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"relay-go/internal/contracts"
+	"relay/internal/contracts"
 )
 
 const sessionLayoutVersion = 2

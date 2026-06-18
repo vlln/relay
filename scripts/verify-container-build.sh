@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMAGE_TAG="${IMAGE_TAG:-relay-go:local}"
+IMAGE_TAG="${IMAGE_TAG:-relay:local}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 
 if [ "$SKIP_BUILD" = "1" ]; then

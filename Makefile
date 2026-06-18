@@ -1,6 +1,6 @@
 .PHONY: test kernel-test gateway-test vet kernel-vet gateway-vet build kernel-build cli-build gateway-build quickstart verify-container-build verify-kernel-container-build verify-gateway-container-build verify-image-signature
 
-IMAGE_TAG ?= relay-go:local
+IMAGE_TAG ?= relay:local
 GATEWAY_IMAGE_TAG ?= relay-provider-gateway:local
 GATEWAY_SKIP_BUILD ?= 0
 
