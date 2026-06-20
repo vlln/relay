@@ -487,6 +487,9 @@ func (e *KernelEngine) RunIngressEventLoop(egress contracts.EgressSink, input <-
 			"is_error":    result.err != nil,
 		}))
 
+		if aborted {
+			return true
+		}
 		return result.shouldContinue
 	}
 

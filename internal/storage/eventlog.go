@@ -525,12 +525,27 @@ func (l *KernelEventLog) MessagesForContextWithHandoff(handoffTemplate string) (
 		if content == nil {
 			continue
 		}
+		if role == "assistant" && isEmptyAbortedAssistantMessage(msg, content) {
+			continue
+		}
 		msgs = append(msgs, contracts.ContextMessage{
 			Role:    role,
 			Content: content,
 		})
 	}
 	return msgs, nil
+}
+
+func isEmptyAbortedAssistantMessage(msg map[string]any, content any) bool {
+	if stopReason, _ := msg["stopReason"].(string); stopReason != "aborted" {
+		return false
+	}
+	switch blocks := content.(type) {
+	case []any:
+		return len(blocks) == 0
+	default:
+		return false
+	}
 }
 
 func handoffTemplateForCompaction(compaction map[string]any, fallback string) string {

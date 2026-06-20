@@ -573,6 +573,66 @@ func TestRunStdinWorkerLoopJSONAbortCancelsActiveTurn(t *testing.T) {
 	}
 }
 
+func TestRunStdinWorkerLoopJSONPromptAfterAbortDoesNotProjectEmptyAssistant(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.blockGenerate = make(chan struct{})
+	provider.generateStarted = make(chan struct{})
+	provider.blockOnce = true
+	egress := &captureEgress{}
+	input := make(chan IngressResult, 4)
+	done := make(chan struct{})
+
+	go func() {
+		engine.RunIngressEventLoop(egress, input)
+		close(done)
+	}()
+	input <- IngressResult{Event: &contracts.IngressEvent{ID: "turn-1", Type: contracts.IngressTypePrompt, Content: "start"}}
+	select {
+	case <-provider.generateStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider did not start")
+	}
+	input <- IngressResult{Event: &contracts.IngressEvent{ID: "abort-1", Type: contracts.IngressTypeAbort}}
+	waitForEvent(t, egress, "result", "turn-1", func(event map[string]any) bool {
+		return event["subtype"] == "aborted"
+	})
+	input <- IngressResult{Event: &contracts.IngressEvent{ID: "turn-2", Type: contracts.IngressTypePrompt, Content: "next"}}
+	close(input)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker loop did not finish")
+	}
+
+	requests := provider.requestSnapshot()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want aborted turn and next turn", len(requests))
+	}
+	for _, msg := range requests[1].Messages {
+		if msg.Role == "assistant" {
+			if blocks, ok := msg.Content.([]any); ok && len(blocks) == 0 {
+				t.Fatalf("next request projected empty aborted assistant: %#v", requests[1].Messages)
+			}
+		}
+	}
+}
+
+func waitForEvent(t *testing.T, egress *captureEgress, eventType, requestID string, predicate func(map[string]any) bool) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, event := range egress.snapshot() {
+			if event["type"] == eventType && event["id"] == requestID && (predicate == nil || predicate(event)) {
+				return event
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("missing event type=%s id=%s in %#v", eventType, requestID, egress.snapshot())
+	return nil
+}
+
 func TestSteerWithoutRunningTurnEmitsBusy(t *testing.T) {
 	engine := newTestEngine(t)
 	engine.StdinReader = &StdinIngressReader{
