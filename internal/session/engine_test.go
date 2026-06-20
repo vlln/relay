@@ -406,11 +406,12 @@ func TestProviderDiagnosticsPersistOnAssistantMessageAndTree(t *testing.T) {
 		t.Fatalf("diagnostics = %#v", diagnostics)
 	}
 	nodes := engine.EventLog.TreeNodes()
-	if len(nodes) != 2 || nodes[0]["type"] != "prompt" || nodes[1]["type"] != "slot" {
+	if len(nodes) != 2 || nodes[0]["type"] != contracts.KernelEventTypeMessage || nodes[1]["type"] != contracts.KernelEventTypeMessage {
 		t.Fatalf("tree nodes = %#v", nodes)
 	}
-	if _, ok := nodes[0]["metadata"]; ok {
-		t.Fatalf("prompt-only tree should not expose assistant metadata: %#v", nodes[0])
+	metadata := nodes[1]["metadata"].(map[string]any)
+	if metadata["responseId"] != "resp_123" {
+		t.Fatalf("tree metadata = %#v", metadata)
 	}
 }
 
@@ -1517,7 +1518,7 @@ func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 		t.Fatalf("missing tree event: %#v", egress.events)
 	}
 	nodes, _ := tree["nodes"].([]map[string]any)
-	if len(nodes) != 0 {
+	if len(nodes) != 1 || nodes[0]["type"] != contracts.KernelEventTypeSessionInfo {
 		t.Fatalf("tree nodes = %#v", tree["nodes"])
 	}
 }
