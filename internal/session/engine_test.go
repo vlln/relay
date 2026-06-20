@@ -1457,7 +1457,7 @@ func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
 	}
 	targetID := engine.EventLog.LeafID()
 	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte(fmt.Sprintf("{\"type\":\"fork\",\"targetId\":\"%s\",\"title\":\"Fork title\"}\n", targetID)),
+		rawBuffer: []byte("{\"type\":\"fork\"}\n"),
 		eof:       true,
 	}
 	egress := &captureEgress{}

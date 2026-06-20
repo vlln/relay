@@ -858,11 +858,7 @@ func (e *KernelEngine) handleEdit(evt *contracts.IngressEvent, egress contracts.
 }
 
 func (e *KernelEngine) handleFork(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) error {
-	targetID := strings.TrimSpace(evt.TargetID)
-	if targetID == "" {
-		targetID = strings.TrimSpace(evt.EntryID)
-	}
-	result, err := e.ForkSession(targetID)
+	result, err := e.ForkSession("")
 	if err != nil {
 		return err
 	}
@@ -874,9 +870,6 @@ func (e *KernelEngine) handleFork(evt *contracts.IngressEvent, egress contracts.
 		"sourceEntryId": result.SourceEntryID,
 		"activeLeafId":  result.ActiveLeafID,
 		"idMap":         result.IDMap,
-	}
-	if strings.TrimSpace(evt.Title) != "" {
-		event["title"] = strings.TrimSpace(evt.Title)
 	}
 	egress.OnEvent(withRequestID(evt, event))
 	return nil
