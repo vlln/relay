@@ -112,18 +112,8 @@ func TestSetLeafCreatesBranchAndContextUsesActivePath(t *testing.T) {
 		}
 	}
 
-	nodes := log.TreeNodes()
-	var sawFirstInactive bool
-	for _, node := range nodes {
-		if node["id"] == firstBranchID {
-			sawFirstInactive = true
-			if node["activePath"] == true {
-				t.Fatalf("inactive branch node marked active: %#v", node)
-			}
-		}
-	}
-	if !sawFirstInactive {
-		t.Fatalf("tree missing first branch node: %#v", nodes)
+	if firstBranchID == "" {
+		t.Fatalf("missing inactive branch id")
 	}
 }
 
@@ -148,18 +138,14 @@ func TestTreeNodesUsesStableSchema(t *testing.T) {
 	if len(nodes) != 2 {
 		t.Fatalf("nodes = %#v, want 2", nodes)
 	}
-	if nodes[0]["role"] != "user" || nodes[0]["preview"] != "hello world" {
+	if nodes[0]["type"] != "prompt" || nodes[0]["preview"] != "hello world" || nodes[0]["rewindable"] != true {
 		t.Fatalf("user node = %#v", nodes[0])
 	}
 	if _, ok := nodes[0]["message"]; ok {
 		t.Fatalf("tree node leaked raw message: %#v", nodes[0])
 	}
-	metadata, _ := nodes[1]["metadata"].(map[string]any)
-	if nodes[1]["role"] != "assistant" || nodes[1]["preview"] != "answer" || metadata["model"] != "model-a" {
-		t.Fatalf("assistant node = %#v", nodes[1])
-	}
-	if nodes[0]["rewindable"] != true || nodes[1]["rewindable"] != false {
-		t.Fatalf("rewindable flags = %#v %#v", nodes[0], nodes[1])
+	if nodes[1]["type"] != "slot" || nodes[1]["slot"] != "current" {
+		t.Fatalf("current slot = %#v", nodes[1])
 	}
 }
 
@@ -190,15 +176,130 @@ func TestTreeNodesOnlyUserAuthoredTextIsRewindable(t *testing.T) {
 		t.Fatalf("AppendMessage tool result: %v", err)
 	}
 	nodes := log.TreeNodes()
-	if len(nodes) != 3 {
+	if len(nodes) != 2 {
 		t.Fatalf("nodes = %#v", nodes)
 	}
-	if nodes[0]["rewindable"] != true {
+	if nodes[0]["type"] != "prompt" || nodes[0]["rewindable"] != true {
 		t.Fatalf("user text should be rewindable: %#v", nodes[0])
 	}
-	if nodes[1]["rewindable"] != false || nodes[2]["rewindable"] != false {
-		t.Fatalf("non-user-authored nodes should not be rewindable: %#v", nodes)
+	if nodes[1]["type"] != "slot" {
+		t.Fatalf("non-user-authored nodes should be omitted, got %#v", nodes)
 	}
+}
+
+func TestTreeNodesProjectsUserPromptBranchesAndSlots(t *testing.T) {
+	dir := t.TempDir()
+	log, err := NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	if err != nil {
+		t.Fatalf("NewKernelEventLog: %v", err)
+	}
+	appendTurn := func(text string) (userID string, assistantID string) {
+		t.Helper()
+		if err := log.AppendMessage(map[string]any{"role": "user", "content": text}); err != nil {
+			t.Fatalf("AppendMessage user %q: %v", text, err)
+		}
+		userID = log.LeafID()
+		if err := log.AppendMessage(map[string]any{"role": "assistant", "content": "answer " + text}); err != nil {
+			t.Fatalf("AppendMessage assistant %q: %v", text, err)
+		}
+		assistantID = log.LeafID()
+		return userID, assistantID
+	}
+	rows := func() []string {
+		t.Helper()
+		var out []string
+		for _, node := range log.TreeNodes() {
+			nodeType, _ := node["type"].(string)
+			parent, _ := node["parentId"].(string)
+			active := ""
+			if node["active"] == true || node["activePath"] == true {
+				active = "+"
+			}
+			switch nodeType {
+			case "prompt":
+				out = append(out, nodeType+":"+parent+":"+active+":"+node["preview"].(string))
+			case "slot":
+				out = append(out, nodeType+":"+parent+":"+active+":"+node["slot"].(string))
+			default:
+				out = append(out, nodeType+":"+parent+":"+active+":"+node["preview"].(string))
+			}
+		}
+		return out
+	}
+
+	u1, a1 := appendTurn("1")
+	u2, a2 := appendTurn("2")
+	if got := rows(); !equalStringSlices(got, []string{
+		"prompt::+:1",
+		"prompt::+:2",
+		"slot::+:current",
+	}) {
+		t.Fatalf("linear tree rows = %#v", got)
+	}
+
+	if _, err := log.SetLeaf(a1); err != nil {
+		t.Fatalf("SetLeaf a1: %v", err)
+	}
+	ua, _ := appendTurn("a")
+	_, ab := appendTurn("b")
+	if got := rows(); !equalStringSlices(got, []string{
+		"prompt::+:1",
+		"prompt:" + u1 + ":+:a",
+		"prompt:" + ua + ":+:b",
+		"slot:" + ua + ":+:current",
+		"prompt:" + u1 + "::2",
+		"slot:" + u1 + "::new",
+	}) {
+		t.Fatalf("rewind branch rows = %#v", got)
+	}
+
+	if _, err := log.SetLeaf(a2); err != nil {
+		t.Fatalf("SetLeaf outer new: %v", err)
+	}
+	u3, _ := appendTurn("3")
+	if got := rows(); !equalStringSlices(got, []string{
+		"prompt::+:1",
+		"prompt:" + u1 + "::a",
+		"prompt:" + ua + "::b",
+		"slot:" + ua + "::new",
+		"prompt:" + u1 + ":+:2",
+		"prompt:" + u2 + ":+:3",
+		"slot:" + u2 + ":+:current",
+		"slot:" + u1 + "::new",
+	}) {
+		t.Fatalf("outer new rows = %#v", got)
+	}
+
+	if _, err := log.SetLeaf(a1); err != nil {
+		t.Fatalf("SetLeaf second branch: %v", err)
+	}
+	uA, _ := appendTurn("A")
+	if got := rows(); !equalStringSlices(got, []string{
+		"prompt::+:1",
+		"prompt:" + u1 + "::a",
+		"prompt:" + ua + "::b",
+		"slot:" + ua + "::new",
+		"prompt:" + u1 + "::2",
+		"prompt:" + u2 + "::3",
+		"slot:" + u2 + "::new",
+		"prompt:" + u1 + ":+:A",
+		"slot:" + uA + ":+:current",
+		"slot:" + u1 + "::new",
+	}) {
+		t.Fatalf("second rewind branch rows = %#v (ab=%s u3=%s)", got, ab, u3)
+	}
+}
+
+func equalStringSlices(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func TestCopyPathToCopiesOnlyRequestedPathWithNewIDs(t *testing.T) {

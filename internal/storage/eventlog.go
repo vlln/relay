@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -201,21 +202,31 @@ func (l *KernelEventLog) pathToRootLocked(leafID string) []map[string]any {
 func (l *KernelEventLog) TreeNodes() []map[string]any {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	nodes := make([]map[string]any, 0, len(l.entries))
-	children := make(map[string][]string)
-	for _, entry := range l.entries {
-		t, _ := entry["type"].(string)
-		if t == contracts.KernelEventTypeLeaf {
-			continue
-		}
-		id, _ := entry["id"].(string)
-		if id == "" {
-			continue
-		}
-		parentID, _ := entry["parentId"].(string)
-		if parentID != "" {
-			children[parentID] = append(children[parentID], id)
-		}
+	return l.promptTreeNodesLocked()
+}
+
+type promptTreePrompt struct {
+	entry           map[string]any
+	id              string
+	contextParentID string
+	contextIndex    int
+	promptParentID  string
+	displayParentID string
+	leafID          string
+	branchRoot      bool
+	displayOrder    int
+}
+
+type promptTreeNode struct {
+	id       string
+	parentID string
+	order    int
+	node     map[string]any
+}
+
+func (l *KernelEventLog) promptTreeNodesLocked() []map[string]any {
+	if len(l.entries) == 0 {
+		return nil
 	}
 	activePath := make(map[string]bool)
 	for _, entry := range l.activePathLocked() {
@@ -223,38 +234,340 @@ func (l *KernelEventLog) TreeNodes() []map[string]any {
 			activePath[id] = true
 		}
 	}
+
+	var prompts []*promptTreePrompt
+	promptByID := make(map[string]*promptTreePrompt)
+	promptByLeafID := make(map[string]*promptTreePrompt)
+	contextCounts := make(map[string]int)
+	contextTotals := make(map[string]int)
 	for _, entry := range l.entries {
+		if t, _ := entry["type"].(string); t != contracts.KernelEventTypeMessage {
+			continue
+		}
+		msg, _ := entry["message"].(map[string]any)
+		if !isUserAuthoredTextMessage(msg) {
+			continue
+		}
+		contextParentID, _ := entry["parentId"].(string)
+		contextTotals[contextParentID]++
+	}
+	for i, entry := range l.entries {
 		t, _ := entry["type"].(string)
-		if t == contracts.KernelEventTypeLeaf {
+		if t != contracts.KernelEventTypeMessage {
 			continue
 		}
 		id, _ := entry["id"].(string)
 		if id == "" {
 			continue
 		}
-		node := map[string]any{
-			"id":         id,
-			"type":       t,
-			"parentId":   entry["parentId"],
-			"timestamp":  entry["timestamp"],
-			"children":   children[id],
-			"active":     id == l.activeLeafID,
-			"activePath": activePath[id],
-			"preview":    previewEntry(entry),
-			"metadata":   metadataEntry(entry),
+		msg, _ := entry["message"].(map[string]any)
+		if !isUserAuthoredTextMessage(msg) {
+			continue
 		}
-		if msg, ok := entry["message"].(map[string]any); ok {
-			if role, _ := msg["role"].(string); role != "" {
-				node["role"] = role
+		contextParentID, _ := entry["parentId"].(string)
+		contextIndex := contextCounts[contextParentID]
+		contextCounts[contextParentID] = contextIndex + 1
+		promptParentID := l.nearestUserPromptIDLocked(contextParentID)
+		displayParentID := ""
+		branchRoot := false
+		if promptParentID != "" && contextTotals[contextParentID] > 1 {
+			displayParentID = promptParentID
+			branchRoot = true
+		} else if promptParentID != "" {
+			parentPrompt := promptByID[promptParentID]
+			if parentPrompt != nil && parentPrompt.branchRoot {
+				displayParentID = promptParentID
+				branchRoot = true
+			} else if parentPrompt != nil {
+				displayParentID = parentPrompt.displayParentID
 			}
-			node["rewindable"] = isUserAuthoredTextMessage(msg)
 		}
-		if summary, ok := entry["summary"].(string); ok {
-			node["summary"] = summary
+		prompt := &promptTreePrompt{
+			entry:           entry,
+			id:              id,
+			contextParentID: contextParentID,
+			contextIndex:    contextIndex,
+			promptParentID:  promptParentID,
+			displayParentID: displayParentID,
+			leafID:          l.turnLeafIDAfterPromptLocked(id, i),
+			branchRoot:      branchRoot,
+			displayOrder:    i * 1000,
 		}
-		nodes = append(nodes, node)
+		if contextIndex > 0 {
+			if sourceLeafID := l.leafSourceForTargetBeforeLocked(contextParentID, i); sourceLeafID != "" {
+				if sourcePrompt := promptByLeafID[sourceLeafID]; sourcePrompt != nil {
+					prompt.displayOrder = replacementPromptOrder(prompt.displayParentID, sourcePrompt, promptByID, i)
+				}
+			}
+		}
+		prompts = append(prompts, prompt)
+		promptByID[id] = prompt
+		if prompt.leafID != "" {
+			promptByLeafID[prompt.leafID] = prompt
+		}
 	}
-	return nodes
+
+	treeNodes := make([]promptTreeNode, 0, len(prompts)+4)
+	for index, prompt := range prompts {
+		node := map[string]any{
+			"id":           prompt.id,
+			"type":         "prompt",
+			"promptId":     prompt.id,
+			"parentId":     nullableString(prompt.displayParentID),
+			"targetLeafId": prompt.contextParentID,
+			"leafId":       prompt.leafID,
+			"timestamp":    prompt.entry["timestamp"],
+			"active":       prompt.leafID != "" && prompt.leafID == l.activeLeafID,
+			"activePath":   activePath[prompt.id] || (prompt.leafID != "" && activePath[prompt.leafID]),
+			"preview":      previewEntry(prompt.entry),
+			"editorText":   previewEntry(prompt.entry),
+			"rewindable":   true,
+		}
+		if prompt.leafID != "" {
+			node["targetLeafId"] = prompt.contextParentID
+		}
+		treeNodes = append(treeNodes, promptTreeNode{id: prompt.id, parentID: prompt.displayParentID, order: prompt.displayOrder + index, node: node})
+	}
+
+	activePromptID := ""
+	for _, prompt := range prompts {
+		if prompt.leafID != "" && prompt.leafID == l.activeLeafID {
+			activePromptID = prompt.id
+			break
+		}
+	}
+	activeParentID := ""
+	if activePromptID != "" {
+		activePrompt := promptByID[activePromptID]
+		if activePrompt != nil && activePrompt.contextIndex > 0 && contextTotals[activePrompt.contextParentID] > 1 {
+			activeParentID = activePrompt.id
+		} else if activePrompt != nil {
+			activeParentID = activePrompt.displayParentID
+		}
+	} else if l.activeLeafID != "" {
+		activeParentID = l.displayParentForLeafLocked(l.activeLeafID, prompts)
+	}
+	if len(prompts) > 0 {
+		treeNodes = append(treeNodes, promptTreeNode{id: "slot:current", parentID: activeParentID, order: maxPromptTreeOrder(), node: map[string]any{
+			"id":           "slot:current",
+			"type":         "slot",
+			"slot":         "current",
+			"parentId":     nullableString(activeParentID),
+			"targetLeafId": nullableString(l.activeLeafID),
+			"active":       true,
+			"activePath":   true,
+			"preview":      "(current)",
+		}})
+	}
+	for _, parentID := range l.newSlotParentIDsLocked(prompts, activeParentID) {
+		id := "slot:new:" + parentID
+		treeNodes = append(treeNodes, promptTreeNode{id: id, parentID: parentID, order: maxPromptTreeOrder(), node: map[string]any{
+			"id":           id,
+			"type":         "slot",
+			"slot":         "new",
+			"parentId":     nullableString(parentID),
+			"targetLeafId": nullableString(l.leafForPromptIDLocked(parentID, prompts)),
+			"preview":      "(new)",
+		}})
+	}
+	return l.flattenPromptTreeNodesLocked(treeNodes)
+}
+
+func (l *KernelEventLog) flattenPromptTreeNodesLocked(nodes []promptTreeNode) []map[string]any {
+	children := make(map[string][]promptTreeNode)
+	for _, node := range nodes {
+		children[node.parentID] = append(children[node.parentID], node)
+	}
+	ordered := make([]map[string]any, 0, len(nodes))
+	var visit func(parentID string)
+	visit = func(parentID string) {
+		siblings := append([]promptTreeNode(nil), children[parentID]...)
+		sort.SliceStable(siblings, func(i, j int) bool {
+			return siblings[i].order < siblings[j].order
+		})
+		for _, node := range siblings {
+			ordered = append(ordered, node.node)
+			visit(node.id)
+		}
+	}
+	visit("")
+	return ordered
+}
+
+func (l *KernelEventLog) leafSourceForTargetBeforeLocked(targetID string, beforeIndex int) string {
+	for i := beforeIndex - 1; i >= 0; i-- {
+		entry := l.entries[i]
+		if t, _ := entry["type"].(string); t != contracts.KernelEventTypeLeaf {
+			continue
+		}
+		entryTargetID, _ := entry["targetId"].(string)
+		if entryTargetID != targetID {
+			continue
+		}
+		sourceLeafID, _ := entry["parentId"].(string)
+		return sourceLeafID
+	}
+	return ""
+}
+
+func replacementPromptOrder(parentID string, sourcePrompt *promptTreePrompt, promptByID map[string]*promptTreePrompt, fallbackIndex int) int {
+	if sourcePrompt == nil {
+		return fallbackIndex * 1000
+	}
+	if sourcePrompt.displayParentID == parentID {
+		return sourcePrompt.displayOrder - 500
+	}
+	groupRoot := sourcePrompt
+	for groupRoot != nil && groupRoot.displayParentID != parentID {
+		next := promptByID[groupRoot.displayParentID]
+		if next == nil {
+			break
+		}
+		groupRoot = next
+	}
+	if groupRoot != nil && groupRoot.displayParentID == parentID {
+		return groupRoot.displayOrder + 500
+	}
+	return fallbackIndex * 1000
+}
+
+func maxPromptTreeOrder() int {
+	return int(^uint(0) >> 1)
+}
+
+func (l *KernelEventLog) nearestUserPromptIDLocked(startID string) string {
+	currentID := startID
+	seen := make(map[string]bool)
+	for currentID != "" {
+		if seen[currentID] {
+			return ""
+		}
+		seen[currentID] = true
+		entry := l.byID[currentID]
+		if entry == nil {
+			return ""
+		}
+		if t, _ := entry["type"].(string); t == contracts.KernelEventTypeMessage {
+			msg, _ := entry["message"].(map[string]any)
+			if isUserAuthoredTextMessage(msg) {
+				id, _ := entry["id"].(string)
+				return id
+			}
+		}
+		parentID, _ := entry["parentId"].(string)
+		currentID = parentID
+	}
+	return ""
+}
+
+func (l *KernelEventLog) turnLeafIDAfterPromptLocked(promptID string, promptIndex int) string {
+	currentID := promptID
+	for i := promptIndex + 1; i < len(l.entries); i++ {
+		entry := l.entries[i]
+		t, _ := entry["type"].(string)
+		if t == contracts.KernelEventTypeLeaf {
+			break
+		}
+		parentID, _ := entry["parentId"].(string)
+		if parentID != currentID {
+			break
+		}
+		if t == contracts.KernelEventTypeMessage {
+			msg, _ := entry["message"].(map[string]any)
+			if isUserAuthoredTextMessage(msg) {
+				break
+			}
+		}
+		id, _ := entry["id"].(string)
+		if id == "" {
+			break
+		}
+		currentID = id
+	}
+	return currentID
+}
+
+func (l *KernelEventLog) displayParentForLeafLocked(leafID string, prompts []*promptTreePrompt) string {
+	for _, prompt := range prompts {
+		if prompt.leafID == leafID {
+			return prompt.id
+		}
+	}
+	return ""
+}
+
+func (l *KernelEventLog) newSlotParentIDsLocked(prompts []*promptTreePrompt, activeParentID string) []string {
+	counts := make(map[string]int)
+	order := make([]string, 0)
+	for _, prompt := range prompts {
+		parentID := prompt.displayParentID
+		if _, ok := counts[parentID]; !ok {
+			order = append(order, parentID)
+		}
+		counts[parentID]++
+	}
+	var parents []string
+	for _, parentID := range order {
+		if counts[parentID] > 1 && parentID != activeParentID {
+			parents = append(parents, parentID)
+		}
+	}
+	seen := make(map[string]bool, len(parents))
+	for _, parentID := range parents {
+		seen[parentID] = true
+	}
+	for _, entry := range l.entries {
+		if t, _ := entry["type"].(string); t != contracts.KernelEventTypeLeaf {
+			continue
+		}
+		sourceLeafID, _ := entry["parentId"].(string)
+		parentID := continuationParentForLeaf(sourceLeafID, prompts)
+		if parentID == "" || parentID == activeParentID || seen[parentID] {
+			continue
+		}
+		seen[parentID] = true
+		parents = append(parents, parentID)
+	}
+	return parents
+}
+
+func continuationParentForLeaf(leafID string, prompts []*promptTreePrompt) string {
+	var sourcePrompt *promptTreePrompt
+	hasChildren := make(map[string]bool)
+	for _, prompt := range prompts {
+		if prompt.displayParentID != "" {
+			hasChildren[prompt.displayParentID] = true
+		}
+		if prompt.leafID == leafID {
+			sourcePrompt = prompt
+		}
+	}
+	if sourcePrompt == nil {
+		return ""
+	}
+	if sourcePrompt.branchRoot || hasChildren[sourcePrompt.id] {
+		if !hasChildren[sourcePrompt.id] {
+			return sourcePrompt.displayParentID
+		}
+		return sourcePrompt.id
+	}
+	return sourcePrompt.displayParentID
+}
+
+func (l *KernelEventLog) leafForPromptIDLocked(promptID string, prompts []*promptTreePrompt) string {
+	for _, prompt := range prompts {
+		if prompt.id == promptID {
+			return prompt.leafID
+		}
+	}
+	return ""
+}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func isUserAuthoredTextMessage(msg map[string]any) bool {
