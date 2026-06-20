@@ -204,15 +204,11 @@ func (l *KernelEventLog) TreeNodes() []map[string]any {
 	nodes := make([]map[string]any, 0, len(l.entries))
 	children := make(map[string][]string)
 	for _, entry := range l.entries {
-		t, _ := entry["type"].(string)
-		if t == contracts.KernelEventTypeLeaf {
-			continue
-		}
 		id, _ := entry["id"].(string)
 		if id == "" {
 			continue
 		}
-		parentID, _ := entry["parentId"].(string)
+		parentID := treeParentID(entry)
 		if parentID != "" {
 			children[parentID] = append(children[parentID], id)
 		}
@@ -225,9 +221,6 @@ func (l *KernelEventLog) TreeNodes() []map[string]any {
 	}
 	for _, entry := range l.entries {
 		t, _ := entry["type"].(string)
-		if t == contracts.KernelEventTypeLeaf {
-			continue
-		}
 		id, _ := entry["id"].(string)
 		if id == "" {
 			continue
@@ -235,7 +228,7 @@ func (l *KernelEventLog) TreeNodes() []map[string]any {
 		node := map[string]any{
 			"id":         id,
 			"type":       t,
-			"parentId":   entry["parentId"],
+			"parentId":   treeParentID(entry),
 			"timestamp":  entry["timestamp"],
 			"children":   children[id],
 			"active":     id == l.activeLeafID,
@@ -252,9 +245,22 @@ func (l *KernelEventLog) TreeNodes() []map[string]any {
 		if summary, ok := entry["summary"].(string); ok {
 			node["summary"] = summary
 		}
+		if t == contracts.KernelEventTypeLeaf {
+			node["targetId"] = treeParentID(entry)
+		}
 		nodes = append(nodes, node)
 	}
 	return nodes
+}
+
+func treeParentID(entry map[string]any) string {
+	if t, _ := entry["type"].(string); t == contracts.KernelEventTypeLeaf {
+		if targetID, _ := entry["targetId"].(string); targetID != "" {
+			return targetID
+		}
+	}
+	parentID, _ := entry["parentId"].(string)
+	return parentID
 }
 
 func isUserAuthoredTextMessage(msg map[string]any) bool {
