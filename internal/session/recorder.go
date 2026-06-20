@@ -72,9 +72,13 @@ func (r *eventLogTurnRecorder) AppendFailure(stopReason, message string, diagnos
 	if strings.TrimSpace(message) == "" {
 		message = stopReason
 	}
+	content := []any{map[string]any{"type": "text", "text": message}}
+	if stopReason == "aborted" {
+		content = []any{}
+	}
 	msg := map[string]any{
 		"role":         "assistant",
-		"content":      []any{map[string]any{"type": "text", "text": message}},
+		"content":      content,
 		"stopReason":   stopReason,
 		"errorMessage": message,
 	}

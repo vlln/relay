@@ -548,17 +548,28 @@ func TestRunStdinWorkerLoopJSONAbortCancelsActiveTurn(t *testing.T) {
 	}
 	assertEventWithRequestID(t, events, contracts.EgressTypeReady, "abort-1")
 	assertEventWithRequestID(t, events, "result", "turn-1")
+	if egress.hasEvent("error", "turn-1") {
+		t.Fatalf("abort should not emit provider error: %#v", events)
+	}
+	var resultEvent map[string]any
+	for _, event := range events {
+		if event["type"] == "result" && event["id"] == "turn-1" {
+			resultEvent = event
+			break
+		}
+	}
+	if resultEvent == nil || resultEvent["subtype"] != "aborted" || resultEvent["is_error"] != true {
+		t.Fatalf("result event = %#v", resultEvent)
+	}
 
-	messages, err := engine.EventLog.MessagesForContext()
-	if err != nil {
-		t.Fatalf("MessagesForContext: %v", err)
+	entries := engine.EventLog.Entries()
+	if len(entries) < 2 {
+		t.Fatalf("entries = %#v", entries)
 	}
-	if len(messages) < 2 {
-		t.Fatalf("messages = %#v", messages)
-	}
-	last := messages[len(messages)-1]
-	if last.Role != "assistant" || !strings.Contains(fmt.Sprint(last.Content), "context canceled") {
-		t.Fatalf("last message = %#v", last)
+	lastMsg, _ := entries[len(entries)-1]["message"].(map[string]any)
+	content, _ := lastMsg["content"].([]any)
+	if lastMsg["role"] != "assistant" || lastMsg["stopReason"] != "aborted" || lastMsg["errorMessage"] != "Operation aborted" || len(content) != 0 {
+		t.Fatalf("last message = %#v", lastMsg)
 	}
 }
 

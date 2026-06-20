@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -460,7 +461,8 @@ func (e *KernelEngine) RunIngressEventLoop(egress contracts.EgressSink, input <-
 	}
 
 	finishTurn := func(result turnResult) bool {
-		if result.err != nil {
+		aborted := errors.Is(result.err, errTurnAborted)
+		if result.err != nil && !aborted {
 			egress.OnEvent(withRequestID(result.evt, map[string]any{
 				"type":       "error",
 				"uuid":       runtime.NewUUID(),
@@ -470,10 +472,14 @@ func (e *KernelEngine) RunIngressEventLoop(egress contracts.EgressSink, input <-
 				"is_error":   true,
 			}))
 		}
+		subtype := "success"
+		if aborted {
+			subtype = "aborted"
+		}
 
 		egress.OnEvent(withRequestID(result.evt, map[string]any{
 			"type":        "result",
-			"subtype":     "success",
+			"subtype":     subtype,
 			"uuid":        runtime.NewUUID(),
 			"session_id":  sessionID,
 			"result":      result.rendered,

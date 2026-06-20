@@ -2,11 +2,14 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"relay/internal/contracts"
 )
+
+var errTurnAborted = errors.New("turn aborted")
 
 type contextRecordsProvider interface {
 	Entries() []map[string]any
@@ -30,10 +33,10 @@ func (l *turnLoop) Run() (bool, error) {
 providerLoop:
 	for {
 		if err := l.ctx.Err(); err != nil {
-			if appendErr := l.recorder.AppendFailure("aborted", err.Error(), map[string]any{"source": "kernel"}); appendErr != nil {
+			if appendErr := l.recorder.AppendFailure("aborted", "Operation aborted", map[string]any{"source": "kernel", "cause": err.Error()}); appendErr != nil {
 				return false, fmt.Errorf("append aborted assistant message: %w", appendErr)
 			}
-			return false, err
+			return false, fmt.Errorf("%w: %v", errTurnAborted, err)
 		}
 		req, err := l.projector.BuildProviderRequest()
 		if err != nil {
@@ -57,8 +60,17 @@ providerLoop:
 			if l.ctx.Err() != nil {
 				stopReason = "aborted"
 			}
-			if appendErr := l.recorder.AppendFailure(stopReason, err.Error(), map[string]any{"source": "provider"}); appendErr != nil {
+			message := err.Error()
+			diagnostics := map[string]any{"source": "provider"}
+			if stopReason == "aborted" {
+				message = "Operation aborted"
+				diagnostics["cause"] = err.Error()
+			}
+			if appendErr := l.recorder.AppendFailure(stopReason, message, diagnostics); appendErr != nil {
 				return false, fmt.Errorf("append provider failure assistant message: %w", appendErr)
+			}
+			if stopReason == "aborted" {
+				return false, fmt.Errorf("%w: %v", errTurnAborted, err)
 			}
 			return false, contracts.NewProviderUnavailableError("%v", err)
 		}
