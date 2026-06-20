@@ -88,10 +88,11 @@ providerLoop:
 			return l.policy.AfterAssistantText(text, toolResults, l.contextRecords.Entries()), nil
 		}
 
+		toolResults := make([]RecordedToolResult, 0, len(toolCalls))
 		for _, tc := range toolCalls {
 			stepCtx, stepCancel := context.WithCancel(l.ctx)
 			l.setSteerCancel(stepCancel)
-			err := l.executeToolCall(stepCtx, tc)
+			result, err := l.executeToolCall(stepCtx, tc)
 			stepCancel()
 			l.setSteerCancel(nil)
 			if err != nil {
@@ -102,13 +103,17 @@ providerLoop:
 					default:
 					}
 				}
-				return false, fmt.Errorf("append tool result: %w", err)
+				return false, fmt.Errorf("execute tool call: %w", err)
 			}
+			toolResults = append(toolResults, result)
+		}
+		if err := l.recorder.AppendToolResults(toolResults); err != nil {
+			return false, fmt.Errorf("append tool results: %w", err)
 		}
 	}
 }
 
-func (l *turnLoop) executeToolCall(ctx context.Context, toolCall map[string]any) error {
+func (l *turnLoop) executeToolCall(ctx context.Context, toolCall map[string]any) (RecordedToolResult, error) {
 	preResult := l.policy.BeforeTool(toolCall)
 	if preResult.Blocked {
 		reason := preResult.Reason
@@ -116,7 +121,7 @@ func (l *turnLoop) executeToolCall(ctx context.Context, toolCall map[string]any)
 			reason = "blocked"
 		}
 		id, _ := toolCall["id"].(string)
-		return l.recorder.AppendToolResult(id, reason, true)
+		return RecordedToolResult{ToolCallID: id, Content: reason, IsError: true}, nil
 	}
 
 	call := toolCallFromRaw(toolCall)
@@ -132,5 +137,5 @@ func (l *turnLoop) executeToolCall(ctx context.Context, toolCall map[string]any)
 		}
 	}
 
-	return l.recorder.AppendToolResult(call.ID, patch.Content, patch.IsError)
+	return RecordedToolResult{ToolCallID: call.ID, Content: patch.Content, IsError: patch.IsError}, nil
 }

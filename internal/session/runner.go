@@ -255,12 +255,16 @@ func (t *TurnRunner) beginTurnContext() (context.Context, context.CancelFunc, <-
 
 func (t *TurnRunner) executeToolCall(ctx context.Context, toolCall map[string]any) error {
 	t.toolExecutor = &sessionToolExecutor{registry: t.tools, normalizeArgs: t.normalizeToolArgs}
-	return (&turnLoop{
+	result, err := (&turnLoop{
 		recorder:       t.recorder,
 		policy:         t.policy,
 		tools:          t.toolExecutor,
 		contextRecords: t.eventLog,
 	}).executeToolCall(ctx, toolCall)
+	if err != nil {
+		return err
+	}
+	return t.recorder.AppendToolResults([]RecordedToolResult{result})
 }
 
 // --- Main turn loop ---

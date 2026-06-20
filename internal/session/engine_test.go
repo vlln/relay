@@ -306,6 +306,65 @@ func TestCompactionCanRunAgainAfterNewMessages(t *testing.T) {
 	}
 }
 
+func TestMultipleToolCallsAppendSingleToolResultMessage(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.responses = []*contracts.ProviderResponse{
+		{
+			Content: []contracts.ContentBlock{
+				{Type: "tool_use", ID: "call_1", Name: "echo", Input: map[string]any{"text": "one"}},
+				{Type: "tool_use", ID: "call_2", Name: "echo", Input: map[string]any{"text": "two"}},
+			},
+			Model:      "fake-model",
+			StopReason: "tool_use",
+		},
+		{
+			Content:    []contracts.ContentBlock{{Type: "text", Text: "done"}},
+			Model:      "fake-model",
+			StopReason: "end_turn",
+		},
+	}
+	engine.Tools = &SessionToolRegistry{
+		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
+			return SessionToolResult{Raw: fmt.Sprintf("result:%s", args["text"])}
+		},
+	}
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools)
+	egress := &captureEgress{}
+
+	_, rendered, _, err := engine.runOneIngress("run tools", egress)
+	if err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	}
+	if rendered != "done" {
+		t.Fatalf("rendered = %q, want done", rendered)
+	}
+
+	messages, err := engine.EventLog.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) != 4 {
+		t.Fatalf("messages = %#v, want user + assistant tools + one tool result message + assistant text", messages)
+	}
+	toolResultMsg := messages[2]
+	if toolResultMsg.Role != "user" {
+		t.Fatalf("tool result role = %q", toolResultMsg.Role)
+	}
+	blocks, ok := toolResultMsg.Content.([]any)
+	if !ok || len(blocks) != 2 {
+		t.Fatalf("tool result content = %#v, want two blocks", toolResultMsg.Content)
+	}
+	first, _ := blocks[0].(map[string]any)
+	second, _ := blocks[1].(map[string]any)
+	if first["type"] != "tool_result" || first["tool_use_id"] != "call_1" || first["content"] != "result:one" {
+		t.Fatalf("first tool result = %#v", first)
+	}
+	if second["type"] != "tool_result" || second["tool_use_id"] != "call_2" || second["content"] != "result:two" {
+		t.Fatalf("second tool result = %#v", second)
+	}
+}
+
 func TestProviderFailurePersistsAssistantErrorMessage(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)

@@ -9,8 +9,14 @@ import (
 
 type TurnRecorder interface {
 	AppendAssistant(response *contracts.ProviderResponse) error
-	AppendToolResult(toolCallID string, content string, isError bool) error
+	AppendToolResults(results []RecordedToolResult) error
 	AppendFailure(stopReason, message string, diagnostics map[string]any) error
+}
+
+type RecordedToolResult struct {
+	ToolCallID string
+	Content    string
+	IsError    bool
 }
 
 type eventLogTurnRecorder struct {
@@ -43,17 +49,22 @@ func (r *eventLogTurnRecorder) AppendAssistant(response *contracts.ProviderRespo
 	return r.eventLog.AppendMessage(assistantMsg)
 }
 
-func (r *eventLogTurnRecorder) AppendToolResult(toolCallID string, content string, isError bool) error {
+func (r *eventLogTurnRecorder) AppendToolResults(results []RecordedToolResult) error {
+	if len(results) == 0 {
+		return nil
+	}
+	blocks := make([]any, 0, len(results))
+	for _, result := range results {
+		blocks = append(blocks, map[string]any{
+			"type":        "tool_result",
+			"tool_use_id": result.ToolCallID,
+			"content":     result.Content,
+			"is_error":    result.IsError,
+		})
+	}
 	return r.eventLog.AppendMessage(map[string]any{
-		"role": "user",
-		"content": []any{
-			map[string]any{
-				"type":        "tool_result",
-				"tool_use_id": toolCallID,
-				"content":     content,
-				"is_error":    isError,
-			},
-		},
+		"role":    "user",
+		"content": blocks,
 	})
 }
 

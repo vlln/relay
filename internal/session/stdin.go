@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,13 +13,14 @@ import (
 
 // StdinIngressReader reads JSONL ingress frames from stdin.
 type StdinIngressReader struct {
+	reader *bufio.Reader
 	rawBuffer []byte
 	eof       bool
 }
 
 // NewStdinIngressReader creates a reader for the process stdin.
 func NewStdinIngressReader() *StdinIngressReader {
-	return &StdinIngressReader{}
+	return &StdinIngressReader{reader: bufio.NewReader(os.Stdin)}
 }
 
 // NextJSONEvent reads the next complete NDJSON line from stdin and parses it as an
@@ -48,8 +50,23 @@ func (r *StdinIngressReader) NextJSONEvent() (*contracts.IngressEvent, error) {
 	}
 }
 
-// readLine reads a single raw line from the internal buffer without continuation logic.
+// readLine reads a single raw line. It must return as soon as a newline arrives;
+// JSONL rpc callers keep stdin open while waiting for egress.
 func (r *StdinIngressReader) readLine() (string, error) {
+	if r.reader == nil {
+		return r.readLineFromBuffer()
+	}
+	line, err := r.reader.ReadString('\n')
+	if err != nil {
+		if err == io.EOF && line != "" {
+			return line, nil
+		}
+		return "", err
+	}
+	return line, nil
+}
+
+func (r *StdinIngressReader) readLineFromBuffer() (string, error) {
 	for {
 		for i, b := range r.rawBuffer {
 			if b == '\n' {
@@ -66,12 +83,6 @@ func (r *StdinIngressReader) readLine() (string, error) {
 			}
 			return "", io.EOF
 		}
-		buf := make([]byte, 4096)
-		n, err := os.Stdin.Read(buf)
-		if n == 0 || err != nil {
-			r.eof = true
-			continue
-		}
-		r.rawBuffer = append(r.rawBuffer, buf[:n]...)
+		return "", io.EOF
 	}
 }
