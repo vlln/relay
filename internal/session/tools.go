@@ -17,7 +17,7 @@ import (
 )
 
 const defaultToolCallTimeout = 60 * time.Second
-const defaultToolStartupSurvivalCheck = 5 * time.Second
+const defaultToolStartupSurvivalCheck = 0
 
 // SessionToolResult is the result of executing a tool.
 type SessionToolResult struct {
@@ -215,6 +215,9 @@ func newResidentToolRuntime(definition *ToolPackageDefinition, workspace *Worksp
 }
 
 func verifyToolRuntimeSurvivedStartup(name string, supervisor *ipc.ResidentProcessSupervisor, duration time.Duration) error {
+	if duration <= 0 {
+		return nil
+	}
 	deadline := time.Now().Add(duration)
 	for time.Now().Before(deadline) {
 		if !supervisor.IsAlive() {

@@ -25,12 +25,10 @@ type turnLoop struct {
 	tools          ToolExecutor
 	contextRecords contextRecordsProvider
 	ctx            context.Context
-	steerCh        <-chan struct{}
-	setSteerCancel func(context.CancelFunc)
+	drainSteering  func() []string
 }
 
 func (l *turnLoop) Run() (bool, error) {
-providerLoop:
 	for {
 		if err := l.ctx.Err(); err != nil {
 			if appendErr := l.recorder.AppendFailure("aborted", "Operation aborted", map[string]any{"source": "kernel", "cause": err.Error()}); appendErr != nil {
@@ -38,24 +36,20 @@ providerLoop:
 			}
 			return false, fmt.Errorf("%w: %v", errTurnAborted, err)
 		}
+		if l.drainSteering != nil {
+			for _, message := range l.drainSteering() {
+				if err := l.recorder.AppendUser(message); err != nil {
+					return false, fmt.Errorf("append steered user message: %w", err)
+				}
+			}
+		}
 		req, err := l.projector.BuildProviderRequest()
 		if err != nil {
 			return false, fmt.Errorf("build request: %w", err)
 		}
 
-		stepCtx, stepCancel := context.WithCancel(l.ctx)
-		l.setSteerCancel(stepCancel)
-		response, err := l.provider.Generate(stepCtx, req)
-		stepCancel()
-		l.setSteerCancel(nil)
+		response, err := l.provider.Generate(l.ctx, req)
 		if err != nil {
-			if stepCtx.Err() != nil && l.ctx.Err() == nil {
-				select {
-				case <-l.steerCh:
-					continue
-				default:
-				}
-			}
 			stopReason := "error"
 			if l.ctx.Err() != nil {
 				stopReason = "aborted"
@@ -102,19 +96,8 @@ providerLoop:
 
 		toolResults := make([]RecordedToolResult, 0, len(toolCalls))
 		for _, tc := range toolCalls {
-			stepCtx, stepCancel := context.WithCancel(l.ctx)
-			l.setSteerCancel(stepCancel)
-			result, err := l.executeToolCall(stepCtx, tc)
-			stepCancel()
-			l.setSteerCancel(nil)
+			result, err := l.executeToolCall(l.ctx, tc)
 			if err != nil {
-				if stepCtx.Err() != nil && l.ctx.Err() == nil {
-					select {
-					case <-l.steerCh:
-						continue providerLoop
-					default:
-					}
-				}
 				return false, fmt.Errorf("execute tool call: %w", err)
 			}
 			toolResults = append(toolResults, result)

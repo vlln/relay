@@ -8,6 +8,7 @@ import (
 )
 
 type TurnRecorder interface {
+	AppendUser(content any) error
 	AppendAssistant(response *contracts.ProviderResponse) error
 	AppendToolResults(results []RecordedToolResult) error
 	AppendFailure(stopReason, message string, diagnostics map[string]any) error
@@ -21,6 +22,73 @@ type RecordedToolResult struct {
 
 type eventLogTurnRecorder struct {
 	eventLog *storage.KernelEventLog
+}
+
+type emittingTurnRecorder struct {
+	inner    TurnRecorder
+	eventLog *storage.KernelEventLog
+	egress   contracts.EgressSink
+}
+
+func newEmittingTurnRecorder(inner TurnRecorder, eventLog *storage.KernelEventLog, egress contracts.EgressSink) *emittingTurnRecorder {
+	return &emittingTurnRecorder{
+		inner:    inner,
+		eventLog: eventLog,
+		egress:   egress,
+	}
+}
+
+func (r *emittingTurnRecorder) emitAppended(start int) {
+	entries := r.eventLog.Entries()
+	if start < 0 {
+		start = 0
+	}
+	for i := start; i < len(entries); i++ {
+		r.egress.OnEvent(entries[i])
+	}
+}
+
+func (r *emittingTurnRecorder) AppendAssistant(response *contracts.ProviderResponse) error {
+	start := len(r.eventLog.Entries())
+	if err := r.inner.AppendAssistant(response); err != nil {
+		return err
+	}
+	r.emitAppended(start)
+	return nil
+}
+
+func (r *emittingTurnRecorder) AppendUser(content any) error {
+	start := len(r.eventLog.Entries())
+	if err := r.inner.AppendUser(content); err != nil {
+		return err
+	}
+	r.emitAppended(start)
+	return nil
+}
+
+func (r *emittingTurnRecorder) AppendToolResults(results []RecordedToolResult) error {
+	start := len(r.eventLog.Entries())
+	if err := r.inner.AppendToolResults(results); err != nil {
+		return err
+	}
+	r.emitAppended(start)
+	return nil
+}
+
+func (r *emittingTurnRecorder) AppendFailure(stopReason, message string, diagnostics map[string]any) error {
+	start := len(r.eventLog.Entries())
+	if err := r.inner.AppendFailure(stopReason, message, diagnostics); err != nil {
+		return err
+	}
+	r.emitAppended(start)
+	return nil
+}
+
+func (r *eventLogTurnRecorder) AppendUser(content any) error {
+	return r.eventLog.AppendMessage(map[string]any{
+		"role":    "user",
+		"content": content,
+	})
 }
 
 func (r *eventLogTurnRecorder) AppendAssistant(response *contracts.ProviderResponse) error {

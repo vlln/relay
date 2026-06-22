@@ -345,7 +345,6 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 	// Emit the user message entry
 	entries := e.EventLog.Entries()
 	egress.OnEvent(entries[len(entries)-1])
-	emitFrom := contextStart + 1
 
 	compactor := NewCompactionManager(e.EventLog, e.Provider, e.Provider.ModelConfig(), e.Workspace.ProfileDir, e.traceKernelEvent)
 	if e.Runner != nil {
@@ -356,7 +355,6 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 	} else if compacted {
 		entries = e.EventLog.Entries()
 		egress.OnEvent(entries[len(entries)-1])
-		emitFrom = len(entries)
 	}
 
 	var streamCallback func(map[string]any)
@@ -371,6 +369,14 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 	e.Provider.SetStreamEventCallback(streamCallback)
 	defer e.Provider.SetStreamEventCallback(nil)
 
+	if e.Runner != nil {
+		previousRecorder := e.Runner.recorder
+		e.Runner.recorder = newEmittingTurnRecorder(previousRecorder, e.EventLog, egress)
+		defer func() {
+			e.Runner.recorder = previousRecorder
+		}()
+	}
+
 	shouldContinue, err := e.Runner.ExecuteTurn()
 	if err != nil && !hasAssistantMessageAfter(e.EventLog.Entries(), contextStart) {
 		if appendErr := e.EventLog.AppendMessage(map[string]any{
@@ -381,11 +387,10 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 			"diagnostics":  map[string]any{"source": "kernel"},
 		}); appendErr != nil {
 			err = fmt.Errorf("%v; additionally failed to append assistant error message: %w", err, appendErr)
+		} else {
+			entries := e.EventLog.Entries()
+			egress.OnEvent(entries[len(entries)-1])
 		}
-	}
-	entries = e.EventLog.Entries()
-	for i := emitFrom; i < len(entries); i++ {
-		egress.OnEvent(entries[i])
 	}
 
 	return shouldContinue, e.renderAssistantDelta(contextStart), contextStart, err
@@ -644,12 +649,11 @@ loop:
 					egress.OnEvent(readyEvent(evt, sessionID))
 					continue
 				}
-				var entry map[string]any
 				var steered bool
 				var err error
 				deadline := time.Now().Add(250 * time.Millisecond)
 				for {
-					entry, steered, err = e.Runner.Steer(evt.Content)
+					steered, err = e.Runner.Steer(evt.Content)
 					if err != nil || steered || turnDone == nil || time.Now().After(deadline) {
 						break
 					}
@@ -671,7 +675,6 @@ loop:
 					egress.OnEvent(readyEvent(evt, sessionID))
 					continue
 				}
-				egress.OnEvent(trajectoryEgressEvent(evt, entry))
 				egress.OnEvent(readyEvent(evt, sessionID))
 
 			case contracts.IngressTypeConfigure:

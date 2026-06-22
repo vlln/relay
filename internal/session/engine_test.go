@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"relay/internal/contracts"
+	"relay/internal/runtime"
 	"relay/internal/storage"
 )
 
@@ -43,21 +44,22 @@ func (c *captureEgress) hasEvent(eventType, requestID string) bool {
 }
 
 type fakeStreamProvider struct {
-	mu               sync.Mutex
-	callback         func(map[string]any)
-	eventLog         *storage.KernelEventLog
-	texts            []string
-	calls            int
-	config           contracts.ModelConfig
-	metadata         map[string]contracts.ModelMetadata
-	requests         []*contracts.ProviderRequest
-	response         *contracts.ProviderResponse
-	responses        []*contracts.ProviderResponse
-	runContext       []contracts.ContextMessage
-	failGenerateCall int
-	blockGenerate    chan struct{}
-	generateStarted  chan struct{}
-	blockOnce        bool
+	mu                 sync.Mutex
+	callback           func(map[string]any)
+	eventLog           *storage.KernelEventLog
+	texts              []string
+	calls              int
+	config             contracts.ModelConfig
+	metadata           map[string]contracts.ModelMetadata
+	requests           []*contracts.ProviderRequest
+	response           *contracts.ProviderResponse
+	responses          []*contracts.ProviderResponse
+	runContext         []contracts.ContextMessage
+	failGenerateCall   int
+	blockGenerate      chan struct{}
+	generateStarted    chan struct{}
+	blockOnce          bool
+	emitResponseStream bool
 }
 
 func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.ProviderRequest) (*contracts.ProviderResponse, error) {
@@ -102,7 +104,12 @@ func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.Pr
 	if p.calls < len(p.responses) {
 		resp := p.responses[p.calls]
 		p.calls++
+		cb := p.callback
+		emitResponseStream := p.emitResponseStream
 		p.mu.Unlock()
+		if emitResponseStream && cb != nil {
+			emitProviderResponseStream(cb, resp)
+		}
 		return resp, nil
 	}
 	text := "hi"
@@ -127,6 +134,34 @@ func (p *fakeStreamProvider) Generate(ctx context.Context, payload *contracts.Pr
 		Usage:      &contracts.Usage{Input: 1, Output: 1, TotalTokens: 2},
 		StopReason: "end_turn",
 	}, nil
+}
+
+func emitProviderResponseStream(cb func(map[string]any), resp *contracts.ProviderResponse) {
+	cb(map[string]any{
+		"type":    "message_start",
+		"message": map[string]any{"id": runtime.NewUUID(), "role": "assistant", "content": []any{}},
+	})
+	for index, block := range resp.Content {
+		contentBlock := map[string]any{"type": block.Type}
+		switch block.Type {
+		case "text":
+			contentBlock["text"] = ""
+			cb(map[string]any{"type": contracts.EventContentBlockStart, "index": index, "content_block": contentBlock})
+			cb(map[string]any{
+				"type":  contracts.EventContentBlockDelta,
+				"index": index,
+				"delta": map[string]any{"type": "text_delta", "text": block.Text},
+			})
+		case "tool_use":
+			contentBlock["id"] = block.ID
+			contentBlock["name"] = block.Name
+			contentBlock["input"] = map[string]any{}
+			cb(map[string]any{"type": contracts.EventContentBlockStart, "index": index, "content_block": contentBlock})
+		}
+		cb(map[string]any{"type": contracts.EventContentBlockStop, "index": index})
+	}
+	cb(map[string]any{"type": contracts.EventMessageDelta, "delta": map[string]any{"stop_reason": resp.StopReason}})
+	cb(map[string]any{"type": "message_stop"})
 }
 
 func (p *fakeStreamProvider) ModelMetadata(model string) (contracts.ModelMetadata, error) {
@@ -365,6 +400,73 @@ func TestMultipleToolCallsAppendSingleToolResultMessage(t *testing.T) {
 	}
 }
 
+func TestToolResultEgressBeforeFollowupAssistantStream(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	provider.emitResponseStream = true
+	provider.responses = []*contracts.ProviderResponse{
+		{
+			Content: []contracts.ContentBlock{
+				{Type: "tool_use", ID: "call_1", Name: "echo", Input: map[string]any{"text": "one"}},
+			},
+			Model:      "fake-model",
+			StopReason: "tool_use",
+		},
+		{
+			Content:    []contracts.ContentBlock{{Type: "text", Text: "done"}},
+			Model:      "fake-model",
+			StopReason: "end_turn",
+		},
+	}
+	engine.Tools = &SessionToolRegistry{
+		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
+			return SessionToolResult{Raw: fmt.Sprintf("result:%s", args["text"])}
+		},
+	}
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools)
+	egress := &captureEgress{}
+
+	_, _, _, err := engine.runOneIngress("run tool", egress)
+	if err != nil {
+		t.Fatalf("runOneIngress: %v", err)
+	}
+
+	var toolResultIndex = -1
+	var followupTextStreamIndex = -1
+	for index, event := range egress.snapshot() {
+		if event["type"] == contracts.KernelEventTypeMessage {
+			msg, _ := event["message"].(map[string]any)
+			blocks, _ := msg["content"].([]any)
+			for _, block := range blocks {
+				bm, _ := block.(map[string]any)
+				if bm["type"] == "tool_result" && bm["tool_use_id"] == "call_1" {
+					toolResultIndex = index
+				}
+			}
+		}
+		if event["type"] == "stream_event" {
+			inner, _ := event["event"].(map[string]any)
+			if inner["type"] != contracts.EventContentBlockStart {
+				continue
+			}
+			block, _ := inner["content_block"].(map[string]any)
+			if block["type"] == "text" {
+				followupTextStreamIndex = index
+			}
+		}
+	}
+
+	if toolResultIndex < 0 {
+		t.Fatalf("tool result message not emitted: %#v", egress.snapshot())
+	}
+	if followupTextStreamIndex < 0 {
+		t.Fatalf("followup text stream not emitted: %#v", egress.snapshot())
+	}
+	if toolResultIndex > followupTextStreamIndex {
+		t.Fatalf("tool result emitted after followup assistant stream: tool=%d stream=%d events=%#v", toolResultIndex, followupTextStreamIndex, egress.snapshot())
+	}
+}
+
 func TestProviderFailurePersistsAssistantErrorMessage(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
@@ -505,7 +607,8 @@ func TestAbortIngressEmitsAbortEvent(t *testing.T) {
 func TestRunStdinWorkerLoopJSONAbortCancelsActiveTurn(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
-	provider.blockGenerate = make(chan struct{})
+	blockGenerate := make(chan struct{})
+	provider.blockGenerate = blockGenerate
 	provider.generateStarted = make(chan struct{})
 	engine.StdinReader = &StdinIngressReader{
 		rawBuffer: []byte(strings.Join([]string{
@@ -576,7 +679,8 @@ func TestRunStdinWorkerLoopJSONAbortCancelsActiveTurn(t *testing.T) {
 func TestRunStdinWorkerLoopJSONPromptAfterAbortDoesNotProjectEmptyAssistant(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
-	provider.blockGenerate = make(chan struct{})
+	blockGenerate := make(chan struct{})
+	provider.blockGenerate = blockGenerate
 	provider.generateStarted = make(chan struct{})
 	provider.blockOnce = true
 	egress := &captureEgress{}
@@ -657,7 +761,7 @@ func TestSteerWithoutRunningTurnEmitsBusy(t *testing.T) {
 
 func TestPromptWhileRunnerIsRunningEmitsBusy(t *testing.T) {
 	engine := newTestEngine(t)
-	_, endTurn, _, _ := engine.Runner.beginTurnContext()
+	_, endTurn := engine.Runner.beginTurnContext()
 	defer endTurn()
 	engine.StdinReader = &StdinIngressReader{
 		rawBuffer: []byte(`{"id":"prompt-while-busy","type":"prompt","content":"hello"}` + "\n"),
@@ -1762,27 +1866,55 @@ func TestRunStdinWorkerLoopJSONRespondsToHistoryWhileTurnRuns(t *testing.T) {
 	}
 }
 
-func TestRunStdinWorkerLoopJSONSteerAppendsMessageAndContinuesTurn(t *testing.T) {
+func TestRunIngressEventLoopSteerAppendsMessageAfterToolResultsAndContinuesTurn(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Provider.(*fakeStreamProvider)
-	provider.blockGenerate = make(chan struct{})
-	provider.blockOnce = true
-	provider.generateStarted = make(chan struct{})
-	engine.StdinReader = &StdinIngressReader{
-		rawBuffer: []byte(strings.Join([]string{
-			`{"id":"turn-1","type":"prompt","content":"start"}`,
-			`{"id":"steer-1","type":"steer","content":"adjust course"}`,
-			"",
-		}, "\n")),
-		eof: true,
+	toolStarted := make(chan struct{})
+	releaseTool := make(chan struct{})
+	provider.responses = []*contracts.ProviderResponse{
+		{
+			Content: []contracts.ContentBlock{
+				{Type: "tool_use", ID: "call_1", Name: "echo", Input: map[string]any{"text": "one"}},
+			},
+			Model:      "fake-model",
+			StopReason: "tool_use",
+		},
+		{
+			Content:    []contracts.ContentBlock{{Type: "text", Text: "done"}},
+			Model:      "fake-model",
+			StopReason: "end_turn",
+		},
 	}
+	engine.Tools = &SessionToolRegistry{
+		executeFunc: func(ctx context.Context, name string, args map[string]any) SessionToolResult {
+			close(toolStarted)
+			select {
+			case <-releaseTool:
+			case <-ctx.Done():
+				return SessionToolResult{Raw: ctx.Err().Error(), IsError: true}
+			}
+			return SessionToolResult{Raw: fmt.Sprintf("result:%s", args["text"])}
+		},
+	}
+	engine.Runner = NewTurnRunner(engine.Workspace, engine.EventLog, provider, engine.Tools)
 	egress := &captureEgress{}
+	input := make(chan IngressResult, 2)
 
 	done := make(chan struct{})
 	go func() {
-		engine.RunStdinWorkerLoopJSON(egress)
+		engine.RunIngressEventLoop(egress, input)
 		close(done)
 	}()
+	input <- IngressResult{Event: &contracts.IngressEvent{ID: "turn-1", Type: contracts.IngressTypePrompt, Content: "start"}}
+
+	select {
+	case <-toolStarted:
+	case <-time.After(time.Second):
+		t.Fatal("tool execution did not start")
+	}
+	input <- IngressResult{Event: &contracts.IngressEvent{ID: "steer-1", Type: contracts.IngressTypeSteer, Content: "adjust course"}}
+	close(releaseTool)
+	close(input)
 
 	select {
 	case <-done:
@@ -1792,11 +1924,21 @@ func TestRunStdinWorkerLoopJSONSteerAppendsMessageAndContinuesTurn(t *testing.T)
 
 	assertEventWithRequestID(t, egress.snapshot(), contracts.EgressTypeReady, "steer-1")
 	events := egress.snapshot()
+	toolResultIndex := -1
 	steerIndex := -1
 	resultIndex := -1
 	for i, event := range events {
 		if event["type"] == contracts.KernelEventTypeMessage {
 			msg, _ := event["message"].(map[string]any)
+			if msg["role"] == "user" {
+				blocks, _ := msg["content"].([]any)
+				for _, block := range blocks {
+					bm, _ := block.(map[string]any)
+					if bm["type"] == "tool_result" && bm["tool_use_id"] == "call_1" {
+						toolResultIndex = i
+					}
+				}
+			}
 			if msg["role"] == "user" && msg["content"] == "adjust course" {
 				steerIndex = i
 			}
@@ -1808,8 +1950,14 @@ func TestRunStdinWorkerLoopJSONSteerAppendsMessageAndContinuesTurn(t *testing.T)
 	if steerIndex < 0 {
 		t.Fatalf("missing steered user message event: %#v", events)
 	}
+	if toolResultIndex < 0 {
+		t.Fatalf("missing tool result event: %#v", events)
+	}
 	if resultIndex < 0 {
 		t.Fatalf("missing turn result: %#v", events)
+	}
+	if toolResultIndex > steerIndex {
+		t.Fatalf("steer event emitted before tool result: %#v", events)
 	}
 	if steerIndex > resultIndex {
 		t.Fatalf("steer event emitted after result: %#v", events)
@@ -1826,6 +1974,51 @@ func TestRunStdinWorkerLoopJSONSteerAppendsMessageAndContinuesTurn(t *testing.T)
 	last := second.Messages[len(second.Messages)-1]
 	if last.Role != "user" || last.Content != "adjust course" {
 		t.Fatalf("last provider message = %#v", last)
+	}
+}
+
+func TestRunIngressEventLoopAbortDropsQueuedSteer(t *testing.T) {
+	engine := newTestEngine(t)
+	provider := engine.Provider.(*fakeStreamProvider)
+	blockGenerate := make(chan struct{})
+	provider.blockGenerate = blockGenerate
+	provider.blockOnce = true
+	provider.generateStarted = make(chan struct{})
+	egress := &captureEgress{}
+	input := make(chan IngressResult, 3)
+
+	done := make(chan struct{})
+	go func() {
+		engine.RunIngressEventLoop(egress, input)
+		close(done)
+	}()
+	input <- IngressResult{Event: &contracts.IngressEvent{ID: "turn-1", Type: contracts.IngressTypePrompt, Content: "start"}}
+
+	select {
+	case <-provider.generateStarted:
+	case <-time.After(time.Second):
+		t.Fatal("provider generate did not start")
+	}
+	input <- IngressResult{Event: &contracts.IngressEvent{ID: "steer-1", Type: contracts.IngressTypeSteer, Content: "adjust course"}}
+	input <- IngressResult{Event: &contracts.IngressEvent{ID: "abort-1", Type: contracts.IngressTypeAbort}}
+	close(blockGenerate)
+	close(input)
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("worker loop did not finish")
+	}
+
+	assertEventWithRequestID(t, egress.snapshot(), contracts.EgressTypeReady, "steer-1")
+	for _, event := range egress.snapshot() {
+		if event["type"] != contracts.KernelEventTypeMessage {
+			continue
+		}
+		msg, _ := event["message"].(map[string]any)
+		if msg["role"] == "user" && msg["content"] == "adjust course" {
+			t.Fatalf("queued steer should be dropped on abort, events=%#v", egress.snapshot())
+		}
 	}
 }
 

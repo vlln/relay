@@ -28,8 +28,7 @@ type TurnRunner struct {
 	hookError     func(error)
 	mu            sync.Mutex
 	cancelCurrent context.CancelFunc
-	steerCurrent  context.CancelFunc
-	steerCh       chan struct{}
+	steeringQueue []string
 	turnSeq       uint64
 }
 
@@ -188,35 +187,19 @@ func (t *TurnRunner) Abort() bool {
 	return true
 }
 
-func (t *TurnRunner) Steer(content string) (map[string]any, bool, error) {
+func (t *TurnRunner) Steer(content string) (bool, error) {
 	content = strings.TrimSpace(content)
 	if content == "" {
-		return nil, false, fmt.Errorf("steer content is empty")
+		return false, fmt.Errorf("steer content is empty")
 	}
 
 	t.mu.Lock()
-	steerCancel := t.steerCurrent
-	steerCh := t.steerCh
 	running := t.cancelCurrent != nil
+	if running {
+		t.steeringQueue = append(t.steeringQueue, content)
+	}
 	t.mu.Unlock()
-	if !running || steerCancel == nil || steerCh == nil {
-		return nil, false, nil
-	}
-
-	if err := t.eventLog.AppendMessage(map[string]any{
-		"role":    "user",
-		"content": content,
-	}); err != nil {
-		return nil, true, err
-	}
-	entries := t.eventLog.Entries()
-	entry := entries[len(entries)-1]
-	steerCancel()
-	select {
-	case steerCh <- struct{}{}:
-	default:
-	}
-	return entry, true, nil
+	return running, nil
 }
 
 func (t *TurnRunner) IsRunning() bool {
@@ -225,32 +208,39 @@ func (t *TurnRunner) IsRunning() bool {
 	return t.cancelCurrent != nil
 }
 
-func (t *TurnRunner) beginTurnContext() (context.Context, context.CancelFunc, <-chan struct{}, func(context.CancelFunc)) {
+func (t *TurnRunner) drainSteeringQueue() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.steeringQueue) == 0 {
+		return nil
+	}
+	messages := append([]string(nil), t.steeringQueue...)
+	t.steeringQueue = nil
+	return messages
+}
+
+func (t *TurnRunner) clearSteeringQueue() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.steeringQueue = nil
+}
+
+func (t *TurnRunner) beginTurnContext() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
-	steerCh := make(chan struct{}, 1)
 	t.mu.Lock()
 	t.turnSeq++
 	turnID := t.turnSeq
 	t.cancelCurrent = cancel
-	t.steerCh = steerCh
 	t.mu.Unlock()
-	setSteerCancel := func(cancel context.CancelFunc) {
-		t.mu.Lock()
-		if t.turnSeq == turnID {
-			t.steerCurrent = cancel
-		}
-		t.mu.Unlock()
-	}
 	return ctx, func() {
 		cancel()
 		t.mu.Lock()
 		if t.turnSeq == turnID {
 			t.cancelCurrent = nil
-			t.steerCurrent = nil
-			t.steerCh = nil
+			t.steeringQueue = nil
 		}
 		t.mu.Unlock()
-	}, steerCh, setSteerCancel
+	}
 }
 
 func (t *TurnRunner) executeToolCall(ctx context.Context, toolCall map[string]any) error {
@@ -272,7 +262,7 @@ func (t *TurnRunner) executeToolCall(ctx context.Context, toolCall map[string]an
 // ExecuteTurn runs one full turn: provider call, tool dispatch loop, refresh/exit check.
 // Returns true if the session should continue, false to stop.
 func (t *TurnRunner) ExecuteTurn() (bool, error) {
-	ctx, endTurn, steerCh, setSteerCancel := t.beginTurnContext()
+	ctx, endTurn := t.beginTurnContext()
 	defer endTurn()
 
 	return (&turnLoop{
@@ -283,8 +273,7 @@ func (t *TurnRunner) ExecuteTurn() (bool, error) {
 		tools:          t.toolExecutor,
 		contextRecords: t.eventLog,
 		ctx:            ctx,
-		steerCh:        steerCh,
-		setSteerCancel: setSteerCancel,
+		drainSteering:  t.drainSteeringQueue,
 	}).Run()
 }
 
