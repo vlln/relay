@@ -1,17 +1,14 @@
 package session
 
 import (
-	"strings"
-
 	"relay/internal/contracts"
 	"relay/internal/storage"
 )
 
 type TurnRecorder interface {
 	AppendUser(content any) error
-	AppendAssistant(response *contracts.ProviderResponse) error
+	AppendAssistant(response *contracts.ModelResponse) error
 	AppendToolResults(results []RecordedToolResult) error
-	AppendFailure(stopReason, message string, diagnostics map[string]any) error
 }
 
 type RecordedToolResult struct {
@@ -48,7 +45,7 @@ func (r *emittingTurnRecorder) emitAppended(start int) {
 	}
 }
 
-func (r *emittingTurnRecorder) AppendAssistant(response *contracts.ProviderResponse) error {
+func (r *emittingTurnRecorder) AppendAssistant(response *contracts.ModelResponse) error {
 	start := len(r.eventLog.Entries())
 	if err := r.inner.AppendAssistant(response); err != nil {
 		return err
@@ -75,14 +72,6 @@ func (r *emittingTurnRecorder) AppendToolResults(results []RecordedToolResult) e
 	return nil
 }
 
-func (r *emittingTurnRecorder) AppendFailure(stopReason, message string, diagnostics map[string]any) error {
-	start := len(r.eventLog.Entries())
-	if err := r.inner.AppendFailure(stopReason, message, diagnostics); err != nil {
-		return err
-	}
-	r.emitAppended(start)
-	return nil
-}
 
 func (r *eventLogTurnRecorder) AppendUser(content any) error {
 	return r.eventLog.AppendMessage(map[string]any{
@@ -91,7 +80,7 @@ func (r *eventLogTurnRecorder) AppendUser(content any) error {
 	})
 }
 
-func (r *eventLogTurnRecorder) AppendAssistant(response *contracts.ProviderResponse) error {
+func (r *eventLogTurnRecorder) AppendAssistant(response *contracts.ModelResponse) error {
 	assistantMsg := map[string]any{
 		"role":    "assistant",
 		"content": contentBlocksToRaw(response.Content),
@@ -136,22 +125,3 @@ func (r *eventLogTurnRecorder) AppendToolResults(results []RecordedToolResult) e
 	})
 }
 
-func (r *eventLogTurnRecorder) AppendFailure(stopReason, message string, diagnostics map[string]any) error {
-	if strings.TrimSpace(message) == "" {
-		message = stopReason
-	}
-	content := []any{map[string]any{"type": "text", "text": message}}
-	if stopReason == "aborted" {
-		content = []any{}
-	}
-	msg := map[string]any{
-		"role":         "assistant",
-		"content":      content,
-		"stopReason":   stopReason,
-		"errorMessage": message,
-	}
-	if len(diagnostics) > 0 {
-		msg["diagnostics"] = diagnostics
-	}
-	return r.eventLog.AppendMessage(msg)
-}

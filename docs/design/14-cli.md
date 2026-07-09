@@ -11,7 +11,7 @@ title: "CLI"
 
 ## 1. CLI 的定位
 
-基础 CLI 不定义 agent 逻辑,不拥有 provider wire format,也不承载复杂交互策略。agent 加载、profile 解析、会话和 provider/tool/hook 调用都在 `relay` runtime 内。基础 CLI 只做三件事:
+基础 CLI 不定义 agent 逻辑,不拥有模型路由策略,也不承载复杂交互策略。agent 加载、profile 解析、会话、模型调用与 tool/hook 调用都在 `relay` runtime 内。基础 CLI 只做三件事:
 
 - 解析 flags,决定 agent 与会话。
 - 按所选模式,把用户输入序列化为内核 ingress。

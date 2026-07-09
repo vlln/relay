@@ -481,6 +481,8 @@ func (reg *SessionToolRegistry) Execute(ctx context.Context, name string, argume
 }
 
 // receiveWithContext performs a channel receive with a deadline and cancellation.
+// When the context is cancelled or the timeout fires, the underlying channel is
+// closed to unblock the receive goroutine.
 func receiveWithContext(ctx context.Context, channel *ipc.JsonlChannel, timeout time.Duration) (map[string]any, error) {
 	type result struct {
 		msg map[string]any
@@ -491,6 +493,9 @@ func receiveWithContext(ctx context.Context, channel *ipc.JsonlChannel, timeout 
 		msg, err := channel.Receive()
 		ch <- result{msg, err}
 	}()
+	// When cancelled or we give up, close the channel so the goroutine unblocks.
+	cleanup := context.AfterFunc(ctx, func() { channel.Close() })
+	defer cleanup()
 	select {
 	case res := <-ch:
 		return res.msg, res.err

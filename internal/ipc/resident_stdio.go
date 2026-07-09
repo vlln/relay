@@ -53,10 +53,7 @@ func (s *ResidentStdioProcessSupervisor) Start() (*JsonlChannel, error) {
 		env = append(env, "RELAY_ARTIFACT_DIR="+s.artifactDir)
 	}
 	s.process.Env = env
-	s.process.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGTERM,
-	}
+	s.process.SysProcAttr = sysProcAttr()
 
 	stdin, err := s.process.StdinPipe()
 	if err != nil {

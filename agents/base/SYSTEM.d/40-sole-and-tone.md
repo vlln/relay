@@ -1,7 +1,7 @@
 Relay documentation:
 
 - Current relay design documents live under `docs/design/` in the relay repository.
-- When the user asks about relay itself, agent profiles, tools, hooks, skills, compaction, provider configuration, kernel I/O, or the CLI, read the relevant relay docs before answering or implementing.
+- When the user asks about relay itself, agent profiles, model runtime configuration, tools, hooks, skills, compaction, kernel I/O, or the CLI, read the relevant relay docs before answering or implementing.
 - For agent profile work, start with `docs/design/02-agent-profile.md`.
 - For native tools, read `docs/design/07-tool.md`.
 - For hooks, read `docs/design/08-hook.md`.

@@ -1,28 +1,24 @@
 package session
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
-	"time"
 
 	"relay/internal/contracts"
-	"relay/internal/provider"
+	"relay/internal/llm"
 	"relay/internal/runtime"
 	"relay/internal/storage"
 )
 
 // KernelEngine is the session bootstrap and runtime factory. It owns the workspace,
-// event log, tool registry, provider, and turn runner for a single session.
+// event log, tool registry, model runtime, and turn runner for a single session.
 type KernelEngine struct {
 	Workspace      *Workspace
 	EventLog       *storage.KernelEventLog
-	Provider       streamProvider
+	Model          streamModelRuntime
 	Tools          *SessionToolRegistry
 	Runner         *TurnRunner
 	StdinReader    *StdinIngressReader
@@ -30,13 +26,13 @@ type KernelEngine struct {
 	sessionEnded   bool
 }
 
-type streamProvider interface {
-	contracts.ProviderProtocol
+type streamModelRuntime interface {
+	contracts.ModelRuntime
 	SetStreamEventCallback(func(map[string]any))
 	ModelConfig() contracts.ModelConfig
 }
 
-type runContextProvider interface {
+type runContextModel interface {
 	SetRunContext([]contracts.ContextMessage)
 }
 
@@ -78,7 +74,7 @@ func NewKernelEngine(profilePath, sessionPath string) (*KernelEngine, error) {
 	}, nil
 }
 
-// Init starts tool runtimes and creates the provider and turn runner.
+// Init starts tool runtimes and creates the model runtime and turn runner.
 func (e *KernelEngine) Init() error {
 	tools, err := NewSessionToolRegistry(e.Workspace)
 	if err != nil {
@@ -86,27 +82,26 @@ func (e *KernelEngine) Init() error {
 	}
 	e.Tools = tools
 
-	streamStore, err := storage.NewAppendOnlyRecordStore(e.Workspace.KernelProviderStreamFile)
+	streamStore, err := storage.NewAppendOnlyRecordStore(e.Workspace.KernelModelStreamFile)
 	if err != nil {
 		tools.Close()
 		return fmt.Errorf("create stream store: %w", err)
 	}
 
-	p, err := provider.NewGatewayProvider(
+	p, err := llm.NewClient(
 		e.Workspace.ModelConfigFile,
 		streamStore,
-		e.Workspace.KernelProviderLogFile,
 	)
 	if err != nil {
 		tools.Close()
-		return fmt.Errorf("init provider: %w", err)
+		return fmt.Errorf("init model runtime: %w", err)
 	}
-	e.Provider = p
+	e.Model = p
 
 	e.Runner = NewTurnRunner(
 		e.Workspace,
 		e.EventLog,
-		e.Provider,
+		e.Model,
 		e.Tools,
 	)
 	e.Runner.SetHookErrorRecorder(func(err error) {
@@ -118,11 +113,11 @@ func (e *KernelEngine) Init() error {
 // Close shuts down tool runtimes.
 func (e *KernelEngine) Close() {
 	e.invokeSessionEnd("close")
-	if e.Provider != nil {
-		if closer, ok := e.Provider.(interface{ Close() error }); ok {
+	if e.Model != nil {
+		if closer, ok := e.Model.(interface{ Close() error }); ok {
 			_ = closer.Close()
 		}
-		e.Provider = nil
+		e.Model = nil
 	}
 	if e.Tools != nil {
 		e.Tools.Close()
@@ -131,7 +126,7 @@ func (e *KernelEngine) Close() {
 }
 
 func (e *KernelEngine) invokeSessionStart(source string) {
-	if e.sessionStarted || e.Runner == nil || e.Provider == nil {
+	if e.sessionStarted || e.Runner == nil || e.Model == nil {
 		return
 	}
 	e.sessionStarted = true
@@ -158,7 +153,7 @@ func (e *KernelEngine) invokeSessionStart(source string) {
 	if strings.TrimSpace(additional) == "" {
 		return
 	}
-	if runner, ok := any(e.Runner).(runContextProvider); ok {
+	if runner, ok := any(e.Runner).(runContextModel); ok {
 		runner.SetRunContext([]contracts.ContextMessage{sessionStartRunContextMessage(additional)})
 	}
 }
@@ -166,11 +161,11 @@ func (e *KernelEngine) invokeSessionStart(source string) {
 func sessionStartRunContextMessage(content string) contracts.ContextMessage {
 	return contracts.ContextMessage{
 		Role: "user",
-		Content: []map[string]any{{
+		Content: marshalContent([]map[string]any{{
 			"type":    "run_context",
 			"source":  HookSessionStart,
 			"content": content,
-		}},
+		}}),
 	}
 }
 
@@ -275,7 +270,7 @@ func (e *KernelEngine) renderAssistantDelta(startIndex int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (e *KernelEngine) providerMetadata(startIndex int) map[string]any {
+func (e *KernelEngine) modelMetadata(startIndex int) map[string]any {
 	entries := e.EventLog.Entries()
 	metadata := make(map[string]any)
 	for i := startIndex; i < len(entries); i++ {
@@ -346,7 +341,7 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 	entries := e.EventLog.Entries()
 	egress.OnEvent(entries[len(entries)-1])
 
-	compactor := NewCompactionManager(e.EventLog, e.Provider, e.Provider.ModelConfig(), e.Workspace.ProfileDir, e.traceKernelEvent)
+	compactor := NewCompactionManager(e.EventLog, e.Model, e.Model.ModelConfig(), e.Workspace.ProfileDir, e.traceKernelEvent)
 	if e.Runner != nil {
 		compactor.WithHooks(e.Runner.hookScripts[HookPreCompact])
 	}
@@ -366,8 +361,8 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 			"event":      event,
 		})
 	}
-	e.Provider.SetStreamEventCallback(streamCallback)
-	defer e.Provider.SetStreamEventCallback(nil)
+	e.Model.SetStreamEventCallback(streamCallback)
+	defer e.Model.SetStreamEventCallback(nil)
 
 	if e.Runner != nil {
 		previousRecorder := e.Runner.recorder
@@ -378,41 +373,19 @@ func (e *KernelEngine) runOneIngress(ingress string, egress contracts.EgressSink
 	}
 
 	shouldContinue, err := e.Runner.ExecuteTurn()
-	if err != nil && !hasAssistantMessageAfter(e.EventLog.Entries(), contextStart) {
-		if appendErr := e.EventLog.AppendMessage(map[string]any{
-			"role":         "assistant",
-			"content":      []any{map[string]any{"type": "text", "text": err.Error()}},
-			"stopReason":   "error",
-			"errorMessage": err.Error(),
-			"diagnostics":  map[string]any{"source": "kernel"},
-		}); appendErr != nil {
-			err = fmt.Errorf("%v; additionally failed to append assistant error message: %w", err, appendErr)
-		} else {
-			entries := e.EventLog.Entries()
-			egress.OnEvent(entries[len(entries)-1])
+
+	// Overflow recovery: if the model rejected the context as too large,
+	// compact once and retry the turn.
+	if err != nil && isContextOverflow(err) {
+		e.traceKernelEvent("overflow detected, attempting compact-and-retry")
+		if compacted, compErr := compactor.CompactNow(); compErr == nil && compacted {
+			shouldContinue, err = e.Runner.ExecuteTurn()
+		} else if compErr != nil {
+			e.traceKernelEvent("overflow compaction failed: " + compErr.Error())
 		}
 	}
 
 	return shouldContinue, e.renderAssistantDelta(contextStart), contextStart, err
-}
-
-func hasAssistantMessageAfter(entries []map[string]any, start int) bool {
-	if start < 0 {
-		start = 0
-	}
-	for i := start; i < len(entries); i++ {
-		if entries[i]["type"] != contracts.KernelEventTypeMessage {
-			continue
-		}
-		msg, _ := entries[i]["message"].(map[string]any)
-		if msg == nil {
-			continue
-		}
-		if role, _ := msg["role"].(string); role == "assistant" {
-			return true
-		}
-	}
-	return false
 }
 
 type IngressResult struct {
@@ -420,583 +393,15 @@ type IngressResult struct {
 	Err   error
 }
 
-// RunIngressEventLoop runs the long-lived structured ingress loop. History is
-// not emitted on startup; callers request it with a history event.
-func (e *KernelEngine) RunIngressEventLoop(egress contracts.EgressSink, input <-chan IngressResult) {
-	turnCtx := runtime.Begin()
-	defer turnCtx.End()
-
-	sessionID := filepath.Base(e.Workspace.SessionDir)
-	egress = &lockedEgressSink{sink: egress}
-	e.invokeSessionStart(e.sessionStartSource())
-
-	// Emit session header
-	egress.OnEvent(e.EventLog.Header())
-
-	// Signal readiness
-	egress.OnEvent(map[string]any{
-		"type":       contracts.EgressTypeReady,
-		"uuid":       runtime.NewUUID(),
-		"session_id": sessionID,
-	})
-
-	type turnResult struct {
-		evt            *contracts.IngressEvent
-		shouldContinue bool
-		rendered       string
-		err            error
-		durationMs     int64
-	}
-
-	var turnDone <-chan turnResult
-	startTurn := func(evt *contracts.IngressEvent) {
-		done := make(chan turnResult, 1)
-		turnDone = done
-		go func() {
-			startedAt := time.Now()
-			shouldContinue, rendered, _, err := e.runOneIngress(evt.Content, egress)
-			done <- turnResult{
-				evt:            evt,
-				shouldContinue: shouldContinue,
-				rendered:       rendered,
-				err:            err,
-				durationMs:     max(0, time.Since(startedAt).Milliseconds()),
-			}
-		}()
-	}
-
-	finishTurn := func(result turnResult) bool {
-		aborted := errors.Is(result.err, errTurnAborted)
-		if result.err != nil && !aborted {
-			egress.OnEvent(withRequestID(result.evt, map[string]any{
-				"type":       "error",
-				"uuid":       runtime.NewUUID(),
-				"session_id": sessionID,
-				"subtype":    "provider_error",
-				"message":    result.err.Error(),
-				"is_error":   true,
-			}))
-		}
-		subtype := "success"
-		if aborted {
-			subtype = "aborted"
-		}
-
-		egress.OnEvent(withRequestID(result.evt, map[string]any{
-			"type":        "result",
-			"subtype":     subtype,
-			"uuid":        runtime.NewUUID(),
-			"session_id":  sessionID,
-			"result":      result.rendered,
-			"duration_ms": result.durationMs,
-			"is_error":    result.err != nil,
-		}))
-
-		if aborted {
-			return true
-		}
-		return result.shouldContinue
-	}
-
-loop:
-	for {
-		select {
-		case result := <-turnDone:
-			turnDone = nil
-			if !finishTurn(result) {
-				break loop
-			}
-			continue
-		case in, ok := <-input:
-			if !ok {
-				if turnDone != nil {
-					result := <-turnDone
-					turnDone = nil
-					if !finishTurn(result) {
-						break loop
-					}
-				}
-				break loop
-			}
-			if in.Err != nil {
-				egress.OnEvent(map[string]any{
-					"type":       "error",
-					"uuid":       runtime.NewUUID(),
-					"session_id": sessionID,
-					"subtype":    "ingress_parse_error",
-					"message":    in.Err.Error(),
-					"is_error":   true,
-				})
-				continue
-			}
-			evt := in.Event
-			if evt == nil {
-				continue
-			}
-
-			switch evt.Type {
-			case contracts.IngressTypePrompt:
-				if strings.TrimSpace(evt.Content) == "" {
-					continue
-				}
-				if turnDone != nil || (e.Runner != nil && e.Runner.IsRunning()) {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				startTurn(evt)
-
-			case contracts.IngressTypeHistory:
-				limit := evt.Limit
-				if limit <= 0 {
-					limit = 50
-				}
-				e.emitHistoryBatch(evt, egress, sessionID, evt.Offset, limit)
-
-			case contracts.IngressTypeTree:
-				e.emitTreeForRequest(evt, egress, sessionID)
-
-			case contracts.IngressTypeRewind:
-				if turnDone != nil {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				if err := e.handleRewind(evt, egress, sessionID); err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "rewind_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			case contracts.IngressTypeNavigate:
-				if turnDone != nil {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				if err := e.handleNavigate(evt, egress, sessionID); err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "navigate_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			case contracts.IngressTypeEdit:
-				if turnDone != nil {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				if err := e.handleEdit(evt, egress, sessionID); err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "edit_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			case contracts.IngressTypeFork:
-				if turnDone != nil {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				if err := e.handleFork(evt, egress, sessionID); err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "fork_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			case contracts.IngressTypeAbort:
-				aborted := false
-				if e.Runner != nil {
-					deadline := time.Now().Add(250 * time.Millisecond)
-					for {
-						aborted = e.Runner.Abort()
-						if aborted || turnDone == nil || time.Now().After(deadline) {
-							break
-						}
-						time.Sleep(time.Millisecond)
-					}
-				}
-				egress.OnEvent(withRequestID(evt, map[string]any{
-					"type":       "abort",
-					"uuid":       runtime.NewUUID(),
-					"session_id": sessionID,
-					"aborted":    aborted,
-				}))
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			case contracts.IngressTypeSteer:
-				if turnDone == nil && (e.Runner == nil || !e.Runner.IsRunning()) {
-					egress.OnEvent(busyEvent(evt, sessionID, "no running turn to steer"))
-					egress.OnEvent(readyEvent(evt, sessionID))
-					continue
-				}
-				var steered bool
-				var err error
-				deadline := time.Now().Add(250 * time.Millisecond)
-				for {
-					steered, err = e.Runner.Steer(evt.Content)
-					if err != nil || steered || turnDone == nil || time.Now().After(deadline) {
-						break
-					}
-					time.Sleep(time.Millisecond)
-				}
-				if err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "steer_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-					continue
-				}
-				if !steered {
-					egress.OnEvent(busyEvent(evt, sessionID, "no running turn to steer"))
-					egress.OnEvent(readyEvent(evt, sessionID))
-					continue
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			case contracts.IngressTypeConfigure:
-				if turnDone != nil {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				if err := e.handleConfigure(evt, egress); err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "configure_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			case contracts.IngressTypeSessionInfo:
-				if turnDone != nil {
-					egress.OnEvent(busyEvent(evt, sessionID, "turn already running"))
-					continue
-				}
-				if err := e.handleSessionInfo(evt, egress); err != nil {
-					egress.OnEvent(withRequestID(evt, map[string]any{
-						"type":       "error",
-						"uuid":       runtime.NewUUID(),
-						"session_id": sessionID,
-						"subtype":    "session_info_error",
-						"message":    err.Error(),
-						"is_error":   true,
-					}))
-				}
-				egress.OnEvent(readyEvent(evt, sessionID))
-
-			default:
-				egress.OnEvent(withRequestID(evt, map[string]any{
-					"type":       "error",
-					"uuid":       runtime.NewUUID(),
-					"session_id": sessionID,
-					"subtype":    "unknown_ingress_type",
-					"message":    fmt.Sprintf("unknown input frame type: %s", evt.Type),
-					"is_error":   true,
-				}))
-			}
-		}
-	}
-
-	egress.Flush()
-}
-
-// RunStdinWorkerLoopJSON runs the long-lived JSONL worker loop.
-// Ingress is JSONL: {"type":"prompt","content":"..."} or {"type":"history","offset":0,"limit":50}.
-func (e *KernelEngine) RunStdinWorkerLoopJSON(egress contracts.EgressSink) {
-	input := make(chan IngressResult, 16)
-	go func() {
-		defer close(input)
-		for {
-			evt, err := e.StdinReader.NextJSONEvent()
-			if err != nil {
-				if err == io.EOF {
-					return
-				}
-				input <- IngressResult{Err: err}
-				continue
-			}
-			input <- IngressResult{Event: evt}
-		}
-	}()
-	e.RunIngressEventLoop(egress, input)
-}
-
-func withRequestID(evt *contracts.IngressEvent, event map[string]any) map[string]any {
-	if evt != nil && strings.TrimSpace(evt.ID) != "" {
-		event["id"] = strings.TrimSpace(evt.ID)
-	}
-	return event
-}
-
-func trajectoryEgressEvent(evt *contracts.IngressEvent, entry map[string]any) map[string]any {
-	cloned := make(map[string]any, len(entry))
-	for key, value := range entry {
-		cloned[key] = value
-	}
-	return withRequestID(evt, cloned)
-}
-
-func readyEvent(evt *contracts.IngressEvent, sessionID string) map[string]any {
-	return withRequestID(evt, map[string]any{
-		"type":       contracts.EgressTypeReady,
-		"uuid":       runtime.NewUUID(),
-		"session_id": sessionID,
-	})
-}
-
-func busyEvent(evt *contracts.IngressEvent, sessionID string, message string) map[string]any {
-	return withRequestID(evt, map[string]any{
-		"type":       contracts.EgressTypeBusy,
-		"uuid":       runtime.NewUUID(),
-		"session_id": sessionID,
-		"message":    message,
-		"is_error":   true,
-	})
-}
-
-func (e *KernelEngine) handleRewind(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) error {
-	targetID := strings.TrimSpace(evt.TargetID)
-	if targetID == "" {
-		targetID = strings.TrimSpace(evt.EntryID)
-	}
-	leafTargetID, err := e.EventLog.RewindLeafForUserMessage(targetID)
-	if err != nil {
-		return err
-	}
-	oldLeafID := e.EventLog.ActiveLeafID()
-	if evt.Summarize && oldLeafID != "" && oldLeafID != leafTargetID {
-		compactor := NewCompactionManager(e.EventLog, e.Provider, e.Provider.ModelConfig(), e.Workspace.ProfileDir, e.traceKernelEvent)
-		if e.Runner != nil {
-			compactor.WithHooks(e.Runner.hookScripts[HookPreCompact])
-		}
-		if summary, details, err := compactor.SummarizeBranch(oldLeafID, leafTargetID); err != nil {
-			e.traceKernelEvent("branch summary skipped: " + err.Error())
-		} else if strings.TrimSpace(summary) != "" {
-			if _, err := e.EventLog.SetLeaf(leafTargetID); err != nil {
-				return err
-			}
-			leafEntry := e.EventLog.Entries()[len(e.EventLog.Entries())-1]
-			egress.OnEvent(trajectoryEgressEvent(evt, leafEntry))
-			if err := e.EventLog.AppendBranchSummary(summary, oldLeafID, details); err != nil {
-				return err
-			}
-			egress.OnEvent(trajectoryEgressEvent(evt, e.EventLog.Entries()[len(e.EventLog.Entries())-1]))
-			e.emitTreeForRequest(evt, egress, sessionID)
-			return nil
-		}
-	}
-	entry, err := e.EventLog.SetLeaf(leafTargetID)
-	if err != nil {
-		return err
-	}
-	egress.OnEvent(trajectoryEgressEvent(evt, entry))
-	e.emitTreeForRequest(evt, egress, sessionID)
-	return nil
-}
-
-func (e *KernelEngine) handleNavigate(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) error {
-	targetID := strings.TrimSpace(evt.TargetID)
-	if targetID == "" {
-		targetID = strings.TrimSpace(evt.EntryID)
-	}
-	entry, err := e.EventLog.SetLeaf(targetID)
-	if err != nil {
-		return err
-	}
-	egress.OnEvent(trajectoryEgressEvent(evt, entry))
-	e.emitTreeForRequest(evt, egress, sessionID)
-	return nil
-}
-
-func (e *KernelEngine) handleEdit(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) error {
-	targetID := strings.TrimSpace(evt.TargetID)
-	if targetID == "" {
-		targetID = strings.TrimSpace(evt.EntryID)
-	}
-	entry := e.EventLog.EntryByID(targetID)
-	if entry == nil {
-		return fmt.Errorf("entry %s not found", targetID)
-	}
-	msg, _ := entry["message"].(map[string]any)
-	if msg == nil {
-		return fmt.Errorf("entry %s is not a message", targetID)
-	}
-	if role, _ := msg["role"].(string); role != "user" {
-		return fmt.Errorf("entry %s is not a user message", targetID)
-	}
-	parentID, _ := entry["parentId"].(string)
-	leafEntry, err := e.EventLog.SetLeaf(parentID)
-	if err != nil {
-		return err
-	}
-	egress.OnEvent(trajectoryEgressEvent(evt, leafEntry))
-	egress.OnEvent(withRequestID(evt, map[string]any{
-		"type":       contracts.EgressTypeEdit,
-		"uuid":       runtime.NewUUID(),
-		"session_id": sessionID,
-		"entryId":    targetID,
-		"parentId":   parentID,
-		"content":    msg["content"],
-	}))
-	e.emitTreeForRequest(evt, egress, sessionID)
-	return nil
-}
-
-func (e *KernelEngine) handleFork(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) error {
-	result, err := e.ForkSession("")
-	if err != nil {
-		return err
-	}
-	event := map[string]any{
-		"type":          contracts.EgressTypeFork,
-		"uuid":          runtime.NewUUID(),
-		"session_id":    sessionID,
-		"newSessionId":  result.NewSessionID,
-		"sourceEntryId": result.SourceEntryID,
-		"activeLeafId":  result.ActiveLeafID,
-		"idMap":         result.IDMap,
-	}
-	egress.OnEvent(withRequestID(evt, event))
-	return nil
-}
-
-func (e *KernelEngine) handleConfigure(evt *contracts.IngressEvent, egress contracts.EgressSink) error {
-	if strings.TrimSpace(evt.Model) == "" && isZeroModelOptions(evt.Options) {
-		return fmt.Errorf("configure requires at least one configurable field")
-	}
-	if strings.TrimSpace(evt.Model) != "" {
-		if _, err := e.handleModelChange(evt, egress, evt); err != nil {
-			return err
-		}
-	}
-	if !isZeroModelOptions(evt.Options) {
-		if _, err := e.handleModelOptionsChange(evt, egress, evt); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func isZeroModelOptions(options contracts.ModelOptions) bool {
-	return reflect.DeepEqual(options, contracts.ModelOptions{})
-}
-
-func (e *KernelEngine) handleModelChange(evt *contracts.IngressEvent, egress contracts.EgressSink, request *contracts.IngressEvent) (map[string]any, error) {
-	if err := e.EventLog.AppendModelChange(evt.Model, e.modelContextWindow(evt.Model)); err != nil {
-		return nil, err
-	}
-	entries := e.EventLog.Entries()
-	event := trajectoryEgressEvent(request, entries[len(entries)-1])
-	egress.OnEvent(event)
-	return event, nil
-}
-
 func (e *KernelEngine) modelContextWindow(model string) int {
-	if e.Provider != nil {
-		if metadata, err := e.Provider.ModelMetadata(model); err == nil && metadata.ContextWindow > 0 {
+	if e.Model != nil {
+		if metadata, err := e.Model.ModelMetadata(model); err == nil && metadata.ContextWindow > 0 {
 			return metadata.ContextWindow
 		}
-		cfg := e.Provider.ModelConfig()
+		cfg := e.Model.ModelConfig()
 		if cfg.Compaction.ContextWindow > 0 {
 			return cfg.Compaction.ContextWindow
 		}
 	}
 	return 0
-}
-
-func (e *KernelEngine) handleModelOptionsChange(evt *contracts.IngressEvent, egress contracts.EgressSink, request *contracts.IngressEvent) (map[string]any, error) {
-	if err := e.EventLog.AppendModelOptionsChange(evt.Options); err != nil {
-		return nil, err
-	}
-	entries := e.EventLog.Entries()
-	event := trajectoryEgressEvent(request, entries[len(entries)-1])
-	egress.OnEvent(event)
-	return event, nil
-}
-
-func (e *KernelEngine) handleSessionInfo(evt *contracts.IngressEvent, egress contracts.EgressSink) error {
-	if err := e.EventLog.AppendSessionInfo(evt.Name); err != nil {
-		return err
-	}
-	entries := e.EventLog.Entries()
-	egress.OnEvent(trajectoryEgressEvent(evt, entries[len(entries)-1]))
-	return nil
-}
-
-func (e *KernelEngine) emitTree(egress contracts.EgressSink, sessionID string) {
-	e.emitTreeForRequest(nil, egress, sessionID)
-}
-
-func (e *KernelEngine) emitTreeForRequest(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string) {
-	egress.OnEvent(withRequestID(evt, map[string]any{
-		"type":         contracts.EgressTypeTree,
-		"uuid":         runtime.NewUUID(),
-		"session_id":   sessionID,
-		"activeLeafId": e.EventLog.ActiveLeafID(),
-		"nodes":        e.EventLog.TreeNodes(),
-	}))
-}
-
-func (e *KernelEngine) historyRangeCounts(offset, limit int) (total int, shown int) {
-	entries := e.EventLog.Entries()
-	total = len(entries)
-	start := offset
-	if start < 0 {
-		start = 0
-	}
-	if start > total {
-		start = total
-	}
-	end := start + limit
-	if end > total {
-		end = total
-	}
-	return total, end - start
-}
-
-func (e *KernelEngine) emitHistoryBatch(evt *contracts.IngressEvent, egress contracts.EgressSink, sessionID string, offset, limit int) {
-	total, shown := e.historyRangeCounts(offset, limit)
-	egress.OnEvent(withRequestID(evt, map[string]any{
-		"type":       contracts.EgressTypeHistoryBatch,
-		"uuid":       runtime.NewUUID(),
-		"session_id": sessionID,
-		"offset":     offset,
-		"limit":      limit,
-		"total":      total,
-		"shown":      shown,
-	}))
-	e.EmitHistoryRange(egress, offset, limit)
-	egress.OnEvent(withRequestID(evt, map[string]any{
-		"type":       contracts.EgressTypeHistoryBatchEnd,
-		"uuid":       runtime.NewUUID(),
-		"session_id": sessionID,
-	}))
-	egress.OnEvent(readyEvent(evt, sessionID))
 }

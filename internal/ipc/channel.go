@@ -73,3 +73,12 @@ func (c *JsonlChannel) Receive() (map[string]any, error) {
 	}
 	return payload, nil
 }
+
+// Close closes the underlying io.ReadWriter if it implements io.Closer.
+// This unblocks any pending Receive() calls with an error.
+func (c *JsonlChannel) Close() error {
+	if closer, ok := c.rw.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}

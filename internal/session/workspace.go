@@ -23,18 +23,18 @@ type Workspace struct {
 	SourceProfileDir string
 	SessionDir       string
 
-	ProfileDir               string
-	KernelDir                string
-	KernelLogFile            string
-	KernelEventsFile         string
-	KernelProviderStreamFile string
-	KernelProviderLogFile    string
-	SessionMetadataFile      string
-	PrivateDir               string
-	SharedDir                string
-	SystemFile               string
-	ModelConfigFile          string
-	ProfileComponentsDir     string
+	ProfileDir            string
+	KernelDir             string
+	KernelLogFile         string
+	KernelEventsFile      string
+	KernelModelStreamFile string
+	KernelModelLogFile    string
+	SessionMetadataFile   string
+	PrivateDir            string
+	SharedDir             string
+	SystemFile            string
+	ModelConfigFile       string
+	ProfileComponentsDir  string
 }
 
 // NewWorkspace creates and initializes a session workspace on disk.
@@ -49,20 +49,20 @@ func NewWorkspace(profileDir, sessionDir string) (*Workspace, error) {
 	}
 
 	w := &Workspace{
-		SourceProfileDir:         resolvedProfile,
-		SessionDir:               sessionDir,
-		ProfileDir:               filepath.Join(sessionDir, "profile"),
-		KernelDir:                filepath.Join(sessionDir, "kernel"),
-		KernelLogFile:            filepath.Join(sessionDir, "kernel.log"),
-		KernelEventsFile:         filepath.Join(sessionDir, "events.jsonl"),
-		KernelProviderStreamFile: filepath.Join(sessionDir, "kernel", "provider-stream.jsonl"),
-		KernelProviderLogFile:    filepath.Join(sessionDir, "kernel", "provider.err.log"),
-		SessionMetadataFile:      filepath.Join(sessionDir, "session.json"),
-		PrivateDir:               filepath.Join(sessionDir, "private"),
-		SharedDir:                filepath.Join(sessionDir, "shared"),
-		SystemFile:               filepath.Join(sessionDir, "profile", "system.md"),
-		ModelConfigFile:          filepath.Join(sessionDir, "profile", "model.json"),
-		ProfileComponentsDir:     filepath.Join(sessionDir, "profile", "components"),
+		SourceProfileDir:      resolvedProfile,
+		SessionDir:            sessionDir,
+		ProfileDir:            filepath.Join(sessionDir, "profile"),
+		KernelDir:             filepath.Join(sessionDir, "kernel"),
+		KernelLogFile:         filepath.Join(sessionDir, "kernel.log"),
+		KernelEventsFile:      filepath.Join(sessionDir, "events.jsonl"),
+		KernelModelStreamFile: filepath.Join(sessionDir, "kernel", "model-stream.jsonl"),
+		KernelModelLogFile:    filepath.Join(sessionDir, "kernel", "model.err.log"),
+		SessionMetadataFile:   filepath.Join(sessionDir, "session.json"),
+		PrivateDir:            filepath.Join(sessionDir, "private"),
+		SharedDir:             filepath.Join(sessionDir, "shared"),
+		SystemFile:            filepath.Join(sessionDir, "profile", "system.md"),
+		ModelConfigFile:       filepath.Join(sessionDir, "profile", "model.json"),
+		ProfileComponentsDir:  filepath.Join(sessionDir, "profile", "components"),
 	}
 
 	if err := os.MkdirAll(w.SessionDir, 0755); err != nil {
@@ -162,7 +162,7 @@ func (w *Workspace) ensureLayout() error {
 	// Ensure discardable kernel diagnostics exist.
 	for _, path := range []string{
 		w.KernelLogFile,
-		w.KernelProviderStreamFile,
+		w.KernelModelStreamFile,
 	} {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0644)
 		if err != nil {

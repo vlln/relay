@@ -18,7 +18,7 @@ func writeSmokeAgent(t *testing.T, relayHome string) {
 	if err := os.MkdirAll(filepath.Join(agentDir, "SYSTEM.d"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agentDir, "model.json"), []byte(`{"model":"missing-gateway-model"}`), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(agentDir, "model.json"), []byte(`{"model":"missing-model"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(agentDir, "SYSTEM.d", "10-base.md"), []byte("Smoke.\n"), 0644); err != nil {
@@ -32,7 +32,7 @@ func writeEffectiveSmokeProfile(t *testing.T, relayHome string) string {
 	if err := os.MkdirAll(profileDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(profileDir, "model.json"), []byte(`{"model":"missing-gateway-model"}`), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(profileDir, "model.json"), []byte(`{"model":"missing-model"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(profileDir, "system.md"), []byte("Smoke.\n"), 0644); err != nil {
@@ -84,7 +84,7 @@ func TestSessionIDCreatesMissingSessionWhenAgentProvided(t *testing.T) {
 	writeSmokeAgent(t, relayHome)
 
 	t.Setenv("RELAY_HOME", relayHome)
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
+	t.Setenv("RELAY_MODEL_REGISTRY", filepath.Join(tmp, "missing-model-registry.json"))
 
 	code, stderr := captureRun(t, []string{
 		"relay",
@@ -98,8 +98,8 @@ func TestSessionIDCreatesMissingSessionWhenAgentProvided(t *testing.T) {
 	if strings.Contains(stderr, "session profile link") {
 		t.Fatalf("unexpected resume failure: %s", stderr)
 	}
-	if !strings.Contains(stderr, "cannot read gateway config") {
-		t.Fatalf("stderr = %s, want provider config failure after session creation", stderr)
+	if !strings.Contains(stderr, "missing-model-registry.json") {
+		t.Fatalf("stderr = %s, want model registry failure after session creation", stderr)
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "home", "sessions", "new-session", "session.json")); err != nil {
 		t.Fatalf("expected new session metadata: %v", err)
@@ -115,7 +115,7 @@ func TestSessionAliasCreatesMissingSessionWhenAgentProvided(t *testing.T) {
 	writeSmokeAgent(t, relayHome)
 
 	t.Setenv("RELAY_HOME", relayHome)
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
+	t.Setenv("RELAY_MODEL_REGISTRY", filepath.Join(tmp, "missing-model-registry.json"))
 
 	code, stderr := captureRun(t, []string{
 		"relay",
@@ -126,8 +126,8 @@ func TestSessionAliasCreatesMissingSessionWhenAgentProvided(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("run exit code = %d, want 1", code)
 	}
-	if !strings.Contains(stderr, "cannot read gateway config") {
-		t.Fatalf("stderr = %s, want provider config failure after session creation", stderr)
+	if !strings.Contains(stderr, "missing-model-registry.json") {
+		t.Fatalf("stderr = %s, want model registry failure after session creation", stderr)
 	}
 	if _, err := os.Stat(filepath.Join(tmp, "home", "sessions", "new-session", "session.json")); err != nil {
 		t.Fatalf("expected new session metadata: %v", err)
@@ -240,12 +240,12 @@ func TestResolveSessionIDKeepsMissingSelectorForCreation(t *testing.T) {
 	}
 }
 
-func TestForkFlagCreatesForkedSessionBeforeProviderInit(t *testing.T) {
+func TestForkFlagCreatesForkedSessionBeforeModelInit(t *testing.T) {
 	tmp := t.TempDir()
 	relayHome := filepath.Join(tmp, "home")
 	profileDir := writeEffectiveSmokeProfile(t, relayHome)
 	t.Setenv("RELAY_HOME", relayHome)
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
+	t.Setenv("RELAY_MODEL_REGISTRY", filepath.Join(tmp, "missing-model-registry.json"))
 	sourceSessionDir := filepath.Join(relayHome, "sessions", "source")
 	ws, err := session.NewWorkspace(profileDir, sourceSessionDir)
 	if err != nil {
@@ -266,8 +266,8 @@ func TestForkFlagCreatesForkedSessionBeforeProviderInit(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("run exit code = %d, want 1", code)
 	}
-	if !strings.Contains(stderr, "cannot read gateway config") {
-		t.Fatalf("stderr = %s, want provider config failure after fork creation", stderr)
+	if !strings.Contains(stderr, "missing-model-registry.json") {
+		t.Fatalf("stderr = %s, want model registry failure after fork creation", stderr)
 	}
 
 	entries, err := os.ReadDir(filepath.Join(relayHome, "sessions"))
@@ -298,7 +298,7 @@ func TestNoSessionUsesTemporarySessionDirectory(t *testing.T) {
 	relayHome := filepath.Join(tmp, "home")
 	writeSmokeAgent(t, relayHome)
 	t.Setenv("RELAY_HOME", relayHome)
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
+	t.Setenv("RELAY_MODEL_REGISTRY", filepath.Join(tmp, "missing-model-registry.json"))
 
 	code, stderr := captureRun(t, []string{
 		"relay",
@@ -308,8 +308,8 @@ func TestNoSessionUsesTemporarySessionDirectory(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("run exit code = %d, want 1", code)
 	}
-	if !strings.Contains(stderr, "cannot read gateway config") {
-		t.Fatalf("stderr = %s, want provider config failure after temporary session creation", stderr)
+	if !strings.Contains(stderr, "missing-model-registry.json") {
+		t.Fatalf("stderr = %s, want model registry failure after temporary session creation", stderr)
 	}
 	if entries, err := os.ReadDir(filepath.Join(relayHome, "sessions")); err == nil && len(entries) > 0 {
 		t.Fatalf("persistent sessions created despite --no-session: %#v", entries)
@@ -348,7 +348,7 @@ func assertLatestSessionFlag(t *testing.T, flagName string) {
 	relayHome := filepath.Join(tmp, "home")
 	profileDir := writeEffectiveSmokeProfile(t, relayHome)
 	t.Setenv("RELAY_HOME", relayHome)
-	t.Setenv("RELAY_PROVIDER_GATEWAY_CONFIG", filepath.Join(tmp, "missing-provider-config.json"))
+	t.Setenv("RELAY_MODEL_REGISTRY", filepath.Join(tmp, "missing-model-registry.json"))
 
 	oldSession := filepath.Join(relayHome, "sessions", "old")
 	newSession := filepath.Join(relayHome, "sessions", "new")
@@ -373,7 +373,7 @@ func assertLatestSessionFlag(t *testing.T, flagName string) {
 	if code != 1 {
 		t.Fatalf("run exit code = %d, want 1", code)
 	}
-	if !strings.Contains(stderr, "cannot read gateway config") {
+	if !strings.Contains(stderr, "missing-model-registry.json") {
 		t.Fatalf("stderr = %s", stderr)
 	}
 	latest, err := latestSessionID(filepath.Join(relayHome, "sessions"))

@@ -116,9 +116,9 @@ JSON 输出与 exit 2 是两条通道:hook 二选一,不混用。
 
 - **决策类**(permissionDecision、Stop 的 decision、continue)—— 按严格度归约:`deny > ask > allow`。任一 `deny` 即短路终结,后续 hook 不再执行,与到达顺序无关。
 - **上下文注入类**(additionalContext)—— 按 hook 名排序拼接,结果确定。
-- **数据改写类**(updatedInput、updatedToolResponse、updatedPrompt)—— 同一序号内同一字段至多一个 hook 改写。两个并行 hook 改写同一字段即冲突,内核报错中止;改写不同字段则各自生效。
+- **数据改写类**(updatedInput、updatedToolResponse、updatedPrompt)—— 同一序号内同一字段至多一个 hook 改写。两个并行 hook 改写同一字段时,第一个写入者生效,后续写入被记录为 advisory 错误并跳过;改写不同字段则各自生效。
 
-数据改写冲突只能在运行期检测——hook 是不透明进程,内核无法静态预知它改哪个字段(见 [03-loading-and-materialization](./03-loading-and-materialization.md) 第 5 节)。
+数据改写冲突只能在运行期检测——hook 是不透明进程,内核无法静态预知它改哪个字段(见 [03-loading-and-materialization](./03-loading-and-materialization.md) 第 5 节)。冲突不中止操作,而是记录 advisory 错误,保留第一个写入的值。
 
 relay 在此与 CC 不同:CC 同事件并行(其 hook 多为旁路副作用)。relay 用序号分层,使「过滤→审计→改写」这类有依赖的上下文变换能按序叠加,同时允许无依赖者并行。
 

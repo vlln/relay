@@ -35,3 +35,13 @@ func toInt(v any) (int, bool) {
 	}
 	return 0, false
 }
+
+func jsonString(s string) json.RawMessage {
+	data, _ := json.Marshal(s)
+	return json.RawMessage(data)
+}
+
+func marshalContent(v any) json.RawMessage {
+	data, _ := json.Marshal(v)
+	return json.RawMessage(data)
+}

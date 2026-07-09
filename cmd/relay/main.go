@@ -34,7 +34,7 @@ func run() int {
 	forkSession := flags.String("fork", "", "Fork the specified session and continue the new session")
 	noSession := flags.Bool("no-session", false, "Use a temporary session directory and delete it on exit")
 	sessionName := flags.String("name", "", "Human-readable session name")
-	includePartial := flags.Bool("include-partial-messages", false, "Include partial provider messages in stream-json output")
+	includePartial := flags.Bool("include-partial-messages", false, "Include partial model messages in stream-json output")
 	printMode := flags.Bool("p", false, "Single-turn print mode")
 
 	flags.Usage = func() {

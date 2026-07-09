@@ -1,4 +1,4 @@
-package drivers
+package llm
 
 import (
 	"bufio"
@@ -10,129 +10,93 @@ import (
 	"net/http"
 	"strings"
 
-	"relay-provider-gateway/internal/config"
-	"relay-provider-gateway/internal/protocol"
+	"relay/internal/contracts"
 )
 
-type OpenAIResponses struct{}
-
-func (OpenAIResponses) Generate(ctx context.Context, resolved config.Resolved, req protocol.Request) ([]protocol.Event, error) {
-	return OpenAIResponses{}.generate(ctx, resolved, req, nil)
-}
-
-func (OpenAIResponses) GenerateStream(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error) {
-	return OpenAIResponses{}.generate(ctx, resolved, req, emit)
-}
-
-func (OpenAIResponses) generate(ctx context.Context, resolved config.Resolved, req protocol.Request, emit EventSink) ([]protocol.Event, error) {
-	baseURL := strings.TrimRight(resolved.Channel.BaseURL, "/")
-	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
-	}
-	apiKey, err := channelAPIKey(resolved)
-	if err != nil {
-		return nil, err
-	}
-	payload := buildOpenAIResponsesPayload(resolved, req)
+func generateOpenAIResponses(ctx context.Context, target ModelTarget, apiKey string, req *contracts.ModelRequest, emit EventSink) ([]map[string]any, error) {
+	payload := buildOpenAIResponsesPayload(target, req)
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-
-	timeout := requestTimeout(resolved, req.Options)
-	httpClient := &http.Client{Timeout: timeout}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/responses", bytes.NewReader(data))
+	httpReq, err := newHTTPRequest(ctx, target, http.MethodPost, "/responses", apiKey, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
-
-	resp, err := httpClient.Do(httpReq)
+	resp, err := httpClientFor(target, req).Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, wrapHTTPDoError("openai responses", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("openai responses API error %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, classifyHTTPError("openai responses", resp)
 	}
-	return readOpenAIResponsesSSEStream(resp.Body, resolved.ProviderModel, emit)
+	return readOpenAIResponsesSSEStream(resp.Body, target.Model, emit)
 }
 
-func buildOpenAIResponsesPayload(resolved config.Resolved, req protocol.Request) map[string]any {
-	maxTokens := req.Options.MaxTokens
-	if maxTokens == 0 {
-		maxTokens = resolved.Defaults.MaxTokens
-	}
-	if maxTokens == 0 {
-		maxTokens = 4096
-	}
+func buildOpenAIResponsesPayload(target ModelTarget, req *contracts.ModelRequest) map[string]any {
+	options := mergeOptions(req, target)
 	payload := map[string]any{
-		"model":             resolved.ProviderModel,
+		"model":             target.Model,
 		"input":             normalizeOpenAIResponsesInput(req.Messages),
 		"stream":            true,
-		"max_output_tokens": maxTokens,
+		"max_output_tokens": effectiveMaxTokens(target, req),
 	}
 	if req.System != "" {
 		payload["instructions"] = req.System
 	}
-	if req.Options.Sampling.Temperature != nil {
-		payload["temperature"] = *req.Options.Sampling.Temperature
+	if options.Sampling.Temperature != nil {
+		payload["temperature"] = *options.Sampling.Temperature
 	}
-	if req.Options.Sampling.TopP != nil {
-		payload["top_p"] = *req.Options.Sampling.TopP
+	if options.Sampling.TopP != nil {
+		payload["top_p"] = *options.Sampling.TopP
 	}
-	if len(req.Options.Sampling.StopSequences) > 0 {
-		payload["stop"] = req.Options.Sampling.StopSequences
+	if len(options.Sampling.StopSequences) > 0 {
+		payload["stop"] = options.Sampling.StopSequences
 	}
-	if len(req.Tools) > 0 {
-		payload["tools"] = normalizeOpenAIResponsesTools(req.Tools)
+	if len(req.Tools) > 0 && target.Capabilities.Tools {
+		payload["tools"] = normalizeOpenAITools(req.Tools, true)
 	}
-	if len(req.Options.ToolChoice) > 0 {
-		payload["tool_choice"] = req.Options.ToolChoice
+	if len(options.ToolChoice) > 0 {
+		payload["tool_choice"] = options.ToolChoice
 	}
-	if req.Options.ResponseFormat != nil {
-		payload["text"] = map[string]any{"format": req.Options.ResponseFormat}
+	if options.ResponseFormat != nil {
+		payload["text"] = map[string]any{"format": options.ResponseFormat}
 	}
-	if req.Options.SessionID != "" {
-		payload["user"] = req.Options.SessionID
-	}
-	for key, value := range req.Options.ProviderOptions {
-		payload[key] = value
-	}
-	if req.Options.Reasoning.Effort != "" || req.Options.Reasoning.Enabled != nil {
+	if target.Capabilities.Reasoning && (options.Reasoning.Effort != "" || options.Reasoning.Enabled != nil) {
 		reasoning := map[string]any{}
-		if req.Options.Reasoning.Effort != "" {
-			reasoning["effort"] = req.Options.Reasoning.Effort
+		if options.Reasoning.Effort != "" {
+			reasoning["effort"] = options.Reasoning.Effort
 		}
-		if req.Options.Reasoning.Display != "" {
-			reasoning["summary"] = req.Options.Reasoning.Display
+		if options.Reasoning.Display != "" {
+			reasoning["summary"] = options.Reasoning.Display
 		}
 		payload["reasoning"] = reasoning
 	}
 	return payload
 }
 
-func normalizeOpenAIResponsesInput(messages []protocol.ContextMessage) []map[string]any {
+func normalizeOpenAIResponsesInput(messages []contracts.ContextMessage) []map[string]any {
 	result := make([]map[string]any, 0, len(messages))
 	for _, msg := range messages {
 		switch msg.Role {
 		case "user":
-			if blocks, ok := msg.Content.([]any); ok {
+			if blocks, err := msg.ContentBlocks(); err == nil && len(blocks) > 0 {
 				for _, block := range blocks {
-					bm, _ := block.(map[string]any)
-					if bm == nil {
+					if block.Type != "tool_result" {
 						continue
 					}
-					if bm["type"] == "tool_result" {
-						result = append(result, map[string]any{
-							"type":    "function_call_output",
-							"call_id": bm["tool_use_id"],
-							"output":  stringifyContent(bm["content"]),
-						})
+					output := ""
+					if block.Input != nil {
+						if s, ok := block.Input["content"].(string); ok {
+							output = s
+						}
 					}
+					result = append(result, map[string]any{
+						"type":    "function_call_output",
+						"call_id": block.Input["tool_use_id"],
+						"output":  output,
+					})
 				}
 				if len(blocks) > 0 {
 					continue
@@ -146,8 +110,8 @@ func normalizeOpenAIResponsesInput(messages []protocol.ContextMessage) []map[str
 	return result
 }
 
-func normalizeOpenAIResponsesAssistant(content any) []map[string]any {
-	blocks, ok := content.([]any)
+func normalizeOpenAIResponsesAssistant(content json.RawMessage) []map[string]any {
+	blocks, ok := assistantBlocks(content)
 	if !ok {
 		return []map[string]any{{"role": "assistant", "content": stringifyContent(content)}}
 	}
@@ -157,14 +121,10 @@ func normalizeOpenAIResponsesAssistant(content any) []map[string]any {
 		if len(textParts) == 0 {
 			return
 		}
-		result = append(result, map[string]any{"role": "assistant", "content": strings.Join(textParts, "")})
+		result = append(result, map[string]any{"role": "assistant", "content": joinTextParts(textParts)})
 		textParts = nil
 	}
-	for _, block := range blocks {
-		bm, _ := block.(map[string]any)
-		if bm == nil {
-			continue
-		}
+	for _, bm := range blocks {
 		switch bm["type"] {
 		case "text":
 			if text, ok := bm["text"].(string); ok {
@@ -185,26 +145,6 @@ func normalizeOpenAIResponsesAssistant(content any) []map[string]any {
 	return result
 }
 
-func normalizeOpenAIResponsesTools(tools []protocol.ToolDefinition) []map[string]any {
-	result := make([]map[string]any, 0, len(tools))
-	for _, tool := range tools {
-		schema := tool.Parameters
-		if schema == nil {
-			schema = tool.InputSchema
-		}
-		if schema == nil {
-			schema = map[string]any{"type": "object", "properties": map[string]any{}}
-		}
-		result = append(result, map[string]any{
-			"type":        "function",
-			"name":        tool.Name,
-			"description": tool.Description,
-			"parameters":  schema,
-		})
-	}
-	return result
-}
-
 type openAIResponsesAccumulator struct {
 	model             string
 	textStarted       bool
@@ -220,7 +160,7 @@ type openAIResponsesAccumulator struct {
 	responseID        string
 	cacheUsage        map[string]any
 	diagnostics       map[string]any
-	normalizedEvents  []protocol.Event
+	normalizedEvents  []map[string]any
 }
 
 type openAIResponsesToolCallAccum struct {
@@ -231,11 +171,7 @@ type openAIResponsesToolCallAccum struct {
 	arguments strings.Builder
 }
 
-func readOpenAIResponsesSSE(r io.Reader, fallbackModel string) ([]protocol.Event, error) {
-	return readOpenAIResponsesSSEStream(r, fallbackModel, nil)
-}
-
-func readOpenAIResponsesSSEStream(r io.Reader, fallbackModel string, emit EventSink) ([]protocol.Event, error) {
+func readOpenAIResponsesSSEStream(r io.Reader, fallbackModel string, emit EventSink) ([]map[string]any, error) {
 	acc := &openAIResponsesAccumulator{
 		model:             fallbackModel,
 		textIndex:         -1,
@@ -243,7 +179,7 @@ func readOpenAIResponsesSSEStream(r io.Reader, fallbackModel string, emit EventS
 		toolCallsByItemID: make(map[string]*openAIResponsesToolCallAccum),
 		toolCallsByOutput: make(map[int]*openAIResponsesToolCallAccum),
 	}
-	acc.normalizedEvents = append(acc.normalizedEvents, protocol.Event{
+	acc.normalizedEvents = append(acc.normalizedEvents, map[string]any{
 		"type": "message_start",
 		"message": map[string]any{
 			"model":   fallbackModel,
@@ -251,9 +187,7 @@ func readOpenAIResponsesSSEStream(r io.Reader, fallbackModel string, emit EventS
 			"content": []any{},
 		},
 	})
-	emitted := 0
-	var err error
-	emitted, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
+	emitted, err := emitNewEvents(acc.normalizedEvents, 0, emit)
 	if err != nil {
 		return acc.normalizedEvents, err
 	}
@@ -285,7 +219,7 @@ func readOpenAIResponsesSSEStream(r io.Reader, fallbackModel string, emit EventS
 		return nil, err
 	}
 	acc.finish()
-	emitted, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
+	_, err = emitNewEvents(acc.normalizedEvents, emitted, emit)
 	if err != nil {
 		return acc.normalizedEvents, err
 	}
@@ -311,6 +245,8 @@ func (a *openAIResponsesAccumulator) consume(raw map[string]any) {
 		a.consumeFunctionCallArguments(raw, false)
 	case "response.function_call_arguments.done":
 		a.consumeFunctionCallArguments(raw, true)
+	case "error":
+		a.normalizedEvents = append(a.normalizedEvents, map[string]any{"type": "error", "error": raw["error"]})
 	}
 }
 
@@ -389,7 +325,7 @@ func (a *openAIResponsesAccumulator) consumeFunctionCallArguments(raw map[string
 
 func (a *openAIResponsesAccumulator) toolCallForItem(item map[string]any, outputIndex int) *openAIResponsesToolCallAccum {
 	itemID, _ := item["id"].(string)
-	call := (*openAIResponsesToolCallAccum)(nil)
+	var call *openAIResponsesToolCallAccum
 	if itemID != "" {
 		call = a.toolCallsByItemID[itemID]
 	}
@@ -428,22 +364,21 @@ func (a *openAIResponsesAccumulator) updateMessageStartModel(model string) {
 		return
 	}
 	msg, _ := a.normalizedEvents[0]["message"].(map[string]any)
-	if msg == nil {
-		return
+	if msg != nil {
+		msg["model"] = model
 	}
-	msg["model"] = model
 }
 
 func (a *openAIResponsesAccumulator) emitText(text string) {
 	if !a.textStarted {
 		a.textStarted = true
 		a.textIndex = a.nextContentBlockIndex()
-		a.normalizedEvents = append(a.normalizedEvents, protocol.Event{
+		a.normalizedEvents = append(a.normalizedEvents, map[string]any{
 			"type": "content_block_start", "index": a.textIndex,
 			"content_block": map[string]any{"type": "text", "text": ""},
 		})
 	}
-	a.normalizedEvents = append(a.normalizedEvents, protocol.Event{
+	a.normalizedEvents = append(a.normalizedEvents, map[string]any{
 		"type": "content_block_delta", "index": a.textIndex,
 		"delta": map[string]any{"type": "text_delta", "text": text},
 	})
@@ -453,12 +388,12 @@ func (a *openAIResponsesAccumulator) emitThinking(text string) {
 	if !a.thinkingStarted {
 		a.thinkingStarted = true
 		a.thinkingIndex = a.nextContentBlockIndex()
-		a.normalizedEvents = append(a.normalizedEvents, protocol.Event{
+		a.normalizedEvents = append(a.normalizedEvents, map[string]any{
 			"type": "content_block_start", "index": a.thinkingIndex,
 			"content_block": map[string]any{"type": "thinking", "thinking": ""},
 		})
 	}
-	a.normalizedEvents = append(a.normalizedEvents, protocol.Event{
+	a.normalizedEvents = append(a.normalizedEvents, map[string]any{
 		"type": "content_block_delta", "index": a.thinkingIndex,
 		"delta": map[string]any{"type": "thinking_delta", "thinking": text},
 	})
@@ -472,10 +407,10 @@ func (a *openAIResponsesAccumulator) nextContentBlockIndex() int {
 
 func (a *openAIResponsesAccumulator) finish() {
 	if a.thinkingStarted {
-		a.normalizedEvents = append(a.normalizedEvents, protocol.Event{"type": "content_block_stop", "index": a.thinkingIndex})
+		a.normalizedEvents = append(a.normalizedEvents, map[string]any{"type": "content_block_stop", "index": a.thinkingIndex})
 	}
 	if a.textStarted {
-		a.normalizedEvents = append(a.normalizedEvents, protocol.Event{"type": "content_block_stop", "index": a.textIndex})
+		a.normalizedEvents = append(a.normalizedEvents, map[string]any{"type": "content_block_stop", "index": a.textIndex})
 	}
 	a.emitToolCalls()
 	if a.stopReason == "" {
@@ -486,7 +421,7 @@ func (a *openAIResponsesAccumulator) finish() {
 		}
 	}
 	a.normalizedEvents = append(a.normalizedEvents,
-		protocol.Event{
+		map[string]any{
 			"type":        "message_delta",
 			"delta":       map[string]any{"stop_reason": a.stopReason},
 			"usage":       a.usage,
@@ -494,7 +429,7 @@ func (a *openAIResponsesAccumulator) finish() {
 			"cache_usage": a.cacheUsage,
 			"diagnostics": a.diagnostics,
 		},
-		protocol.Event{"type": "message_stop"},
+		map[string]any{"type": "message_stop"},
 	)
 }
 
@@ -508,15 +443,15 @@ func (a *openAIResponsesAccumulator) emitToolCalls() {
 		}
 		index := a.nextContentBlockIndex()
 		a.normalizedEvents = append(a.normalizedEvents,
-			protocol.Event{
+			map[string]any{
 				"type": "content_block_start", "index": index,
 				"content_block": map[string]any{"type": "tool_use", "id": call.callID, "name": call.name, "input": map[string]any{}},
 			},
-			protocol.Event{
+			map[string]any{
 				"type": "content_block_delta", "index": index,
 				"delta": map[string]any{"type": "input_json_delta", "partial_json": call.arguments.String()},
 			},
-			protocol.Event{"type": "content_block_stop", "index": index},
+			map[string]any{"type": "content_block_stop", "index": index},
 		)
 	}
 }

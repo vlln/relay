@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// ProcessSpec is the shared subprocess launch shape used by providers, tools,
+// ProcessSpec is the shared subprocess launch shape used by tools,
 // hooks, and MCP servers. It intentionally matches Claude Code's MCP stdio form.
 type ProcessSpec struct {
 	Type    string            `json:"type,omitempty"`

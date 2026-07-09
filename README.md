@@ -4,20 +4,20 @@ relay is a minimal agent kernel for running agents defined by files.
 
 An agent is a directory that declares its model, system prompt, tools, hooks, MCP
 servers, skills, and runtime components. relay materializes that directory
-into an effective profile, drives the provider/tool loop, and records the
+into an effective profile, drives the model/tool loop, and records the
 session as an append-only trace.
 
 Relay is intentionally small. It does not load plugin code into the kernel and
-does not try to be a general agent framework. Providers, tools, and lifecycle
-hooks are external programs. The kernel is the stable loop between them.
+does not try to be a general agent framework. The kernel owns the stable loop,
+standard HTTP model protocols, and the process contracts for tools and hooks.
 
 ## Status
 
 relay is experimental, but usable for local agent development and kernel
 experiments. The current implementation includes the single `relay` runtime,
-file-based agent profiles, an external provider gateway, external tool
-runtimes, hooks, skills, MCP wiring, session traces, branch/navigation events,
-a basic command-line surface, and container images.
+file-based agent profiles, standard HTTP model protocol adapters, external
+tool runtimes, hooks, skills, MCP wiring, session traces, branch/navigation
+events, a basic command-line surface, and container images.
 
 The project is still moving quickly. The design intent is more stable than the
 surface syntax, so agent profile details should be checked against
@@ -34,7 +34,7 @@ That choice keeps the kernel closer to an operating-system kernel than an
 application framework. The kernel knows how to load a contract, call a model,
 run tools, apply hooks, compact context, and persist the trace. It does not need
 to know whether a tool is written in Go, Python, Bash, or Node, and it does not
-own provider credentials or provider-native API shapes.
+own provider routing, credentials, or broad provider-native API ecosystems.
 
 This makes Relay useful when you want a small, inspectable runtime where agent
 capabilities are data and process contracts, not embedded framework code.
@@ -49,13 +49,14 @@ cd relay
 make quickstart
 ```
 
-`make quickstart` uses a temporary `RELAY_HOME` and the built-in fake provider,
-installs the profiles from `./agents`, and runs the `base` agent. It does not
-require an API key. You should see `You said: hello relay`.
+`make quickstart` uses a temporary `RELAY_HOME`, installs the profiles from
+`./agents`, and runs the `base` agent with a development model target. It does
+not require an API key. You should see `You said: hello relay`.
 
-For a real model, configure the provider gateway, then run an agent from your
-`$RELAY_HOME/agents` directory. Provider setup is documented in
-[provider-gateway/README.md](provider-gateway/README.md).
+For a real model, configure `$RELAY_HOME/models/registry.json` or point
+`RELAY_MODEL_REGISTRY` at a registry file, then run an agent from your
+`$RELAY_HOME/agents` directory. The model runtime contract is documented in
+[Model Runtime](docs/design/06-model-runtime.md).
 
 ## Running Agents
 
@@ -114,16 +115,17 @@ agent how to create or update Relay agent profiles.
 The runtime has four main boundaries.
 
 `relay` is the runtime process. It runs one agent, loads the profile, owns the
-session trace, projects context, invokes the provider, executes tools, applies
+session trace, projects context, invokes the runtime model, executes tools, applies
 hooks, and decides when to continue or stop a turn.
 
 `relay` also exposes a basic command-line surface for local use and an `rpc` /
 `stream-json` surface for external frontends such as TUI clients, brokers, or
 other agents.
 
-The provider gateway is a separate process. It maps model aliases to real
-provider channels, credentials, drivers, endpoints, retries, and normalized
-streaming events. The kernel only asks for a model alias.
+Model aliases resolve through the runtime model registry. Each alias maps to a
+single HTTP target using one supported protocol: OpenAI Chat Completions,
+OpenAI Responses, or Anthropic Messages. Complex provider routing, key pools,
+fallback, and quota policy belong in an external LLM gateway.
 
 Tool and hook runtimes are external processes. They communicate with the kernel
 through JSONL contracts and keep implementation details outside the kernel.
@@ -139,15 +141,12 @@ The design documents are the source of truth for behavior and contracts:
 | Profile loading | [Loading and Materialization](docs/design/03-loading-and-materialization.md) |
 | Sessions | [Session and Trace](docs/design/04-session-and-trace.md) |
 | Core loop | [Execution Loop](docs/design/05-execution-loop.md) |
-| Providers | [Provider](docs/design/06-provider.md) |
+| Model runtime | [Model Runtime](docs/design/06-model-runtime.md) |
 | Tools | [Tool](docs/design/07-tool.md) |
 | Hooks | [Hook](docs/design/08-hook.md) |
 | Skills | [Skill](docs/design/09-skill.md) |
 | IPC | [IPC](docs/design/10-ipc.md) |
 | CLI | [CLI](docs/design/14-cli.md) |
-
-The provider gateway has its own module and documentation in
-[provider-gateway/](provider-gateway/README.md).
 
 ## Development
 
@@ -160,13 +159,12 @@ make build
 make verify-container-build
 ```
 
-The root module contains the relay runtime. `provider-gateway/` is a separate
-Go module so it can be tested, built, containerized, and released independently.
+The root module contains the relay runtime and standard HTTP model protocol
+adapters.
 
-CI runs tests, vet, builds, provider gateway validation, and container smoke
-tests on pull requests and pushes to `main`. Tag pushes matching `v*` publish
-container images to GHCR and build release archives for Linux, macOS, and
-Windows.
+CI runs tests, vet, builds, and container smoke tests on pull requests and
+pushes to `main`. Tag pushes matching `v*` publish container images to GHCR and
+build release archives for Linux, macOS, and Windows.
 
 ## Project Boundary
 
@@ -175,5 +173,5 @@ services, TUIs, and product-specific policies should drive the kernel as
 callers, not become kernel responsibilities.
 
 The kernel boundary is deliberately narrow: file-defined agent in, session trace
-out, provider/tool loop in the middle. That constraint is what keeps the project
+out, model/tool loop in the middle. That constraint is what keeps the project
 small enough to understand and strict enough to evolve.

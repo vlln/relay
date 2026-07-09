@@ -9,14 +9,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"syscall"
 
 	"relay/internal/contracts"
 	"relay/internal/runtime"
 )
 
 // SubprocessInvoker is a stateless invoker for short-lived subprocesses.
-// Used for Provider and capability single-request execution.
+// Used for capability single-request execution.
 type SubprocessInvoker struct{}
 
 // Invoke runs a command, sends a JSON payload via stdin, and returns the parsed JSON response.
@@ -260,12 +259,4 @@ func writeTrace(traceLog string, data []byte) {
 	}
 	defer f.Close()
 	f.Write(data)
-}
-
-// sysProcAttr returns process attributes with PDEATHSIG and new session.
-func sysProcAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGTERM,
-	}
 }

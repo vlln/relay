@@ -18,7 +18,7 @@ import (
 type TurnRunner struct {
 	workspace     *Workspace
 	eventLog      *storage.KernelEventLog
-	provider      contracts.ProviderProtocol
+	model         contracts.ModelRuntime
 	projector     *ContextProjector
 	recorder      TurnRecorder
 	policy        TurnPolicy
@@ -36,22 +36,22 @@ type runnerContextProjector struct {
 	runner *TurnRunner
 }
 
-func (p *runnerContextProjector) BuildProviderRequest() (*contracts.ProviderRequest, error) {
-	return p.runner.buildProviderRequest()
+func (p *runnerContextProjector) BuildModelRequest() (*contracts.ModelRequest, error) {
+	return p.runner.buildModelRequest()
 }
 
 // NewTurnRunner creates a turn runner with discovered hook scripts.
 func NewTurnRunner(
 	workspace *Workspace,
 	eventLog *storage.KernelEventLog,
-	provider contracts.ProviderProtocol,
+	model contracts.ModelRuntime,
 	tools *SessionToolRegistry,
 ) *TurnRunner {
 	t := &TurnRunner{
 		workspace:   workspace,
 		eventLog:    eventLog,
-		provider:    provider,
-		projector:   newContextProjector(workspace, eventLog, provider, tools),
+		model:       model,
+		projector:   newContextProjector(workspace, eventLog, model, tools),
 		recorder:    &eventLogTurnRecorder{eventLog: eventLog},
 		tools:       tools,
 		hookScripts: make(map[string][]HookEntry),
@@ -84,15 +84,15 @@ func (t *TurnRunner) newHookTurnPolicy() TurnPolicy {
 func newContextProjector(
 	workspace *Workspace,
 	eventLog *storage.KernelEventLog,
-	provider contracts.ProviderProtocol,
+	model contracts.ModelRuntime,
 	tools *SessionToolRegistry,
 ) *ContextProjector {
 	if workspace == nil || eventLog == nil {
 		return nil
 	}
 	var modelConfig contracts.ModelConfig
-	if modelProvider, ok := provider.(interface{ ModelConfig() contracts.ModelConfig }); ok {
-		modelConfig = modelProvider.ModelConfig()
+	if modelModel, ok := model.(interface{ ModelConfig() contracts.ModelConfig }); ok {
+		modelConfig = modelModel.ModelConfig()
 	}
 	var toolDefs []contracts.ToolDefinition
 	if tools != nil {
@@ -114,17 +114,17 @@ func (t *TurnRunner) SetRunContext(messages []contracts.ContextMessage) {
 	t.projector.RunContext = append([]contracts.ContextMessage(nil), messages...)
 }
 
-func (t *TurnRunner) buildProviderRequest() (*contracts.ProviderRequest, error) {
+func (t *TurnRunner) buildModelRequest() (*contracts.ModelRequest, error) {
 	if t.projector == nil {
 		return nil, fmt.Errorf("context projector is not initialized")
 	}
-	if modelProvider, ok := t.provider.(interface{ ModelConfig() contracts.ModelConfig }); ok {
-		t.projector.ModelConfig = modelProvider.ModelConfig()
+	if modelModel, ok := t.model.(interface{ ModelConfig() contracts.ModelConfig }); ok {
+		t.projector.ModelConfig = modelModel.ModelConfig()
 	}
 	if t.tools != nil {
 		t.projector.Tools = t.tools.Definitions
 	}
-	return t.projector.BuildProviderRequest()
+	return t.projector.BuildModelRequest()
 }
 
 // SessionID returns the session identifier (the session directory name).
@@ -243,6 +243,9 @@ func (t *TurnRunner) beginTurnContext() (context.Context, context.CancelFunc) {
 	}
 }
 
+// executeToolCall exercises the full tool execution pipeline (pre-tool hooks →
+// tool execution → post-tool hooks → result recording) without a model provider.
+// This is only used by tests; the production path goes through turnLoop.Run().
 func (t *TurnRunner) executeToolCall(ctx context.Context, toolCall map[string]any) error {
 	t.toolExecutor = &sessionToolExecutor{registry: t.tools, normalizeArgs: t.normalizeToolArgs}
 	result, err := (&turnLoop{
@@ -259,7 +262,7 @@ func (t *TurnRunner) executeToolCall(ctx context.Context, toolCall map[string]an
 
 // --- Main turn loop ---
 
-// ExecuteTurn runs one full turn: provider call, tool dispatch loop, refresh/exit check.
+// ExecuteTurn runs one full turn: model call, tool dispatch loop, refresh/exit check.
 // Returns true if the session should continue, false to stop.
 func (t *TurnRunner) ExecuteTurn() (bool, error) {
 	ctx, endTurn := t.beginTurnContext()
@@ -267,7 +270,7 @@ func (t *TurnRunner) ExecuteTurn() (bool, error) {
 
 	return (&turnLoop{
 		projector:      &runnerContextProjector{runner: t},
-		provider:       t.provider,
+		model:          t.model,
 		recorder:       t.recorder,
 		policy:         t.policy,
 		tools:          t.toolExecutor,
@@ -302,16 +305,16 @@ func contentBlocksToRaw(blocks []contracts.ContentBlock) []any {
 	return raw
 }
 
-func requestToMap(req *contracts.ProviderRequest) map[string]any {
+func requestToMap(req *contracts.ModelRequest) map[string]any {
 	data, _ := json.Marshal(req)
 	var result map[string]any
 	json.Unmarshal(data, &result)
 	return result
 }
 
-func mapToRequest(m map[string]any) *contracts.ProviderRequest {
+func mapToRequest(m map[string]any) *contracts.ModelRequest {
 	data, _ := json.Marshal(m)
-	var req contracts.ProviderRequest
+	var req contracts.ModelRequest
 	json.Unmarshal(data, &req)
 	return &req
 }

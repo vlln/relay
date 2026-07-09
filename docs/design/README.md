@@ -11,7 +11,7 @@ title: "relay 设计文档"
 - [03-loading-and-materialization.md](./design/03-loading-and-materialization.md) — 内核如何把 profile 解析成可运行的 agent
 - [04-session-and-trace.md](./design/04-session-and-trace.md) — 会话运行后的状态:事件树、活跃路径、分支、投影
 - [05-execution-loop.md](./design/05-execution-loop.md) — 驱动 agent 的核心循环;Worker 与 Operator
-- [06-provider.md](./design/06-provider.md) — 推理作为可换的外部进程接入
+- [06-model-runtime.md](./design/06-model-runtime.md) — 模型 alias、运行时注册表与标准 HTTP 协议边界
 - [07-tool.md](./design/07-tool.md) — 工具作为外部进程接入与执行
 - [08-hook.md](./design/08-hook.md) — 循环各阶段的声明式干预
 - [09-skill.md](./design/09-skill.md) — 技能作为系统注入源,声明引用 + 中央存储

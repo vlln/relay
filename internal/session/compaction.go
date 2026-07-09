@@ -21,15 +21,15 @@ const (
 
 type CompactionManager struct {
 	eventLog    *storage.KernelEventLog
-	provider    contracts.ProviderProtocol
+	model       contracts.ModelRuntime
 	config      contracts.ModelConfig
 	profileRoot string
 	hooks       []HookEntry
 	trace       func(string)
 }
 
-func NewCompactionManager(eventLog *storage.KernelEventLog, provider contracts.ProviderProtocol, cfg contracts.ModelConfig, profileRoot string, trace func(string)) *CompactionManager {
-	return &CompactionManager{eventLog: eventLog, provider: provider, config: cfg, profileRoot: profileRoot, trace: trace}
+func NewCompactionManager(eventLog *storage.KernelEventLog, model contracts.ModelRuntime, cfg contracts.ModelConfig, profileRoot string, trace func(string)) *CompactionManager {
+	return &CompactionManager{eventLog: eventLog, model: model, config: cfg, profileRoot: profileRoot, trace: trace}
 }
 
 func (m *CompactionManager) WithHooks(hooks []HookEntry) *CompactionManager {
@@ -92,13 +92,24 @@ func (m *CompactionManager) invokePreCompactHook(messages []map[string]any, firs
 }
 
 func (m *CompactionManager) CompactIfNeeded() (bool, error) {
+	return m.compact(false)
+}
+
+// CompactNow forces compaction regardless of the threshold check.
+// Used for overflow recovery — when the model has already rejected the
+// context as too large, there's no point in checking the threshold.
+func (m *CompactionManager) CompactNow() (bool, error) {
+	return m.compact(true)
+}
+
+func (m *CompactionManager) compact(force bool) (bool, error) {
 	cfg := normalizeCompactionConfig(m.config)
 	if !cfg.Enabled {
 		return false, nil
 	}
 	entries := m.eventLog.ActivePath()
 	latestCompaction := m.eventLog.LatestCompaction()
-	if latestCompaction != nil && !hasMessagesAfterLatestCompaction(entries) {
+	if !force && latestCompaction != nil && !hasMessagesAfterLatestCompaction(entries) {
 		return false, nil
 	}
 	messageEntries := activeMessageEntries(entries, latestCompaction)
@@ -129,26 +140,28 @@ func (m *CompactionManager) CompactIfNeeded() (bool, error) {
 	}
 	priorSummary, _ := latestCompaction["summary"].(string)
 	hookResult := m.invokePreCompactHook(toSummarize, firstKeptID, contextTokens, priorSummary, prompts.Summary)
-	if hookResult.ReserveTokens > 0 {
-		cfg.ReserveTokens = hookResult.ReserveTokens
-	}
-	if contextTokens <= mainMetadata.ContextWindow-cfg.ReserveTokens {
-		return false, nil
-	}
-	if hookResult.KeepRecentTokens > 0 && hookResult.KeepRecentTokens != cfg.KeepRecentTokens {
-		cfg.KeepRecentTokens = hookResult.KeepRecentTokens
-		cutIndex = firstKeptIndexByTokens(messageEntries, cfg.KeepRecentTokens)
-		if cutIndex <= 0 || cutIndex >= len(messageEntries) {
+	if !force {
+		if hookResult.ReserveTokens > 0 {
+			cfg.ReserveTokens = hookResult.ReserveTokens
+		}
+		if contextTokens <= mainMetadata.ContextWindow-cfg.ReserveTokens {
 			return false, nil
 		}
-		firstKeptID, _ = messageEntries[cutIndex]["id"].(string)
-		if firstKeptID == "" {
-			return false, nil
-		}
-		toSummarize = messageEntries[:cutIndex]
-		serialized, truncated = serializeConversationForCompaction(toSummarize, relaycompaction.DefaultToolResultMaxChars)
-		if strings.TrimSpace(serialized) == "" {
-			return false, nil
+		if hookResult.KeepRecentTokens > 0 && hookResult.KeepRecentTokens != cfg.KeepRecentTokens {
+			cfg.KeepRecentTokens = hookResult.KeepRecentTokens
+			cutIndex = firstKeptIndexByTokens(messageEntries, cfg.KeepRecentTokens)
+			if cutIndex <= 0 || cutIndex >= len(messageEntries) {
+				return false, nil
+			}
+			firstKeptID, _ = messageEntries[cutIndex]["id"].(string)
+			if firstKeptID == "" {
+				return false, nil
+			}
+			toSummarize = messageEntries[:cutIndex]
+			serialized, truncated = serializeConversationForCompaction(toSummarize, relaycompaction.DefaultToolResultMaxChars)
+			if strings.TrimSpace(serialized) == "" {
+				return false, nil
+			}
 		}
 	}
 	if hookResult.SummaryPrompt != "" {
@@ -179,23 +192,23 @@ func (m *CompactionManager) CompactIfNeeded() (bool, error) {
 	responseModel := summaryModel
 	summary := strings.TrimSpace(hookResult.Summary)
 	if summary == "" {
-		req := &contracts.ProviderRequest{
+		req := &contracts.ModelRequest{
 			Model:  summaryModel,
 			System: relaycompaction.DefaultSummarySystemPrompt,
 			Messages: []contracts.ContextMessage{
-				{Role: "user", Content: prompt},
+				{Role: "user", Content: jsonString(prompt)},
 			},
 			MaxTokens: cfg.MaxTokens,
 			Options:   compactionOptions(cfg),
 		}
-		response, err := m.provider.Generate(context.Background(), req)
+		response, err := m.model.Generate(context.Background(), req)
 		if err != nil {
 			return false, err
 		}
 		responseModel = response.Model
 		summary = strings.TrimSpace(textFromResponse(response))
 		if summary == "" {
-			return false, fmt.Errorf("summary provider returned empty summary")
+			return false, fmt.Errorf("summary model returned empty summary")
 		}
 	}
 	details := map[string]any{
@@ -209,7 +222,11 @@ func (m *CompactionManager) CompactIfNeeded() (bool, error) {
 	if err := m.eventLog.AppendCompaction(summary, firstKeptID, responseModel, contextTokens, len(messageEntries), details); err != nil {
 		return false, err
 	}
-	m.tracef("compaction appended: firstKeptEntryId=%s messages=%d approxTokens=%d inputTokens=%d", firstKeptID, len(messageEntries), contextTokens, inputTokens)
+	label := "compaction appended"
+	if force {
+		label = "compaction appended (forced)"
+	}
+	m.tracef("%s: firstKeptEntryId=%s messages=%d approxTokens=%d inputTokens=%d", label, firstKeptID, len(messageEntries), contextTokens, inputTokens)
 	return true, nil
 }
 
@@ -289,7 +306,7 @@ func (m *CompactionManager) summarizeEntriesWithBudget(entries []map[string]any,
 		chunkSummaries = append(chunkSummaries, summary)
 	}
 	if len(chunkSummaries) == 0 {
-		return "", "", totalInputTokens, truncated, len(chunks), fmt.Errorf("summary provider returned empty branch summary")
+		return "", "", totalInputTokens, truncated, len(chunks), fmt.Errorf("summary model returned empty branch summary")
 	}
 	if len(chunkSummaries) == 1 {
 		return chunkSummaries[0], responseModel, totalInputTokens, truncated, len(chunks), nil
@@ -311,22 +328,22 @@ func (m *CompactionManager) summarizeEntriesWithBudget(entries []map[string]any,
 }
 
 func (m *CompactionManager) generateSummary(prompt, summaryModel string, cfg contracts.CompactionConfig) (string, string, error) {
-	req := &contracts.ProviderRequest{
+	req := &contracts.ModelRequest{
 		Model:  summaryModel,
 		System: relaycompaction.DefaultSummarySystemPrompt,
 		Messages: []contracts.ContextMessage{
-			{Role: "user", Content: prompt},
+			{Role: "user", Content: jsonString(prompt)},
 		},
 		MaxTokens: cfg.MaxTokens,
 		Options:   compactionOptions(cfg),
 	}
-	response, err := m.provider.Generate(context.Background(), req)
+	response, err := m.model.Generate(context.Background(), req)
 	if err != nil {
 		return "", "", err
 	}
 	summary := strings.TrimSpace(textFromResponse(response))
 	if summary == "" {
-		return "", response.Model, fmt.Errorf("summary provider returned empty branch summary")
+		return "", response.Model, fmt.Errorf("summary model returned empty branch summary")
 	}
 	return summary, response.Model, nil
 }
@@ -378,7 +395,7 @@ func commonAncestor(fromPath, targetPath []map[string]any) (string, int) {
 }
 
 func (m *CompactionManager) modelMetadata(model string, fallbackContextWindow int) (contracts.ModelMetadata, error) {
-	metadata, err := m.provider.ModelMetadata(model)
+	metadata, err := m.model.ModelMetadata(model)
 	if err != nil {
 		return contracts.ModelMetadata{Model: model, ContextWindow: fallbackContextWindow}, err
 	}
@@ -692,13 +709,13 @@ func truncateString(text string, maxChars int) (string, bool) {
 	return fmt.Sprintf("%s\n\n[... %d more characters truncated]", text[:maxChars], omitted), true
 }
 
-func textFromResponse(resp *contracts.ProviderResponse) string {
+func textFromResponse(resp *contracts.ModelResponse) string {
 	if resp == nil {
 		return ""
 	}
 	var parts []string
 	for _, block := range resp.Content {
-		if block.Type == "text" && block.Text != "" {
+		if block.IsText() && block.Text != "" {
 			parts = append(parts, block.Text)
 		}
 	}

@@ -46,8 +46,8 @@ Use this skill when asked to create, update, audit, or make runnable a relay age
      "skills": ["create-relay-agent"]
    }
    ```
-   `extends` and `skills` are optional. Do not put provider credentials or runtime behavior in `agent.json`.
-5. Write `model.json` with a provider-gateway model alias, not a raw provider model name unless the gateway is configured that way:
+   `extends` and `skills` are optional. Do not put model credentials, endpoints, or runtime behavior in `agent.json`.
+5. Write `model.json` with a runtime model alias, not a raw upstream model name unless the runtime registry maps that alias directly:
    ```json
    {
      "model": "reasoning-large",
@@ -121,8 +121,8 @@ Use this skill when asked to create, update, audit, or make runnable a relay age
 
 ## Rules
 
-- Keep the profile declarative. Execution logic belongs in external tool, hook, MCP, or provider processes.
-- Keep provider credentials, endpoints, channels, and driver mappings in Provider Gateway config, not in the agent profile.
+- Keep the profile declarative. Execution logic belongs in external tool, hook, MCP, or model services.
+- Keep model credentials, endpoints, and protocol mappings in `$RELAY_HOME/models/registry.json` or `RELAY_MODEL_REGISTRY`, not in the agent profile.
 - Do not copy skill directories into an agent profile. Profiles reference skills; relay materialization writes `registry/skills.json` and appends the available skill list to `system.md`.
 - Do not rely on old ingress names such as `ingress`, `replay`, `model_change`, or `model_options_change`. Current caller/kernel frames are `prompt`, `history`, and `configure`.
 - Do not add approval UI assumptions to the profile. Use hooks for policy and blocking.
@@ -137,4 +137,4 @@ When finished, report:
 - files created or changed
 - model alias and declared capabilities
 - exact validation commands and results
-- any external prerequisites that remain, such as missing provider aliases, tool binaries, MCP credentials, or environment variables
+- any external prerequisites that remain, such as missing model aliases, tool binaries, MCP credentials, or environment variables

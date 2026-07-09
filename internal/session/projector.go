@@ -10,10 +10,9 @@ import (
 	"relay/internal/storage"
 )
 
-const defaultProviderMaxTokens = 4096
+const defaultModelMaxTokens = 4096
 
-// ContextProjector builds the neutral provider request from kernel-owned session
-// state. Provider adapters should only execute already-built requests.
+// ContextProjector builds the neutral model request from kernel-owned session state.
 type ContextProjector struct {
 	EventLog    *storage.KernelEventLog
 	SystemFile  string
@@ -23,7 +22,7 @@ type ContextProjector struct {
 	RunContext  []contracts.ContextMessage
 }
 
-func (p *ContextProjector) BuildProviderRequest() (*contracts.ProviderRequest, error) {
+func (p *ContextProjector) BuildModelRequest() (*contracts.ModelRequest, error) {
 	systemPrompt, err := readSessionSystemFile(p.SystemFile)
 	if err != nil {
 		return nil, fmt.Errorf("read system file: %w", err)
@@ -43,12 +42,12 @@ func (p *ContextProjector) BuildProviderRequest() (*contracts.ProviderRequest, e
 	options := runtimeConfig.Options
 	maxTokens := options.MaxTokens
 	if maxTokens == 0 {
-		maxTokens = defaultProviderMaxTokens
+		maxTokens = defaultModelMaxTokens
 	}
-	return &contracts.ProviderRequest{
+	return &contracts.ModelRequest{
 		System:    systemPrompt,
 		Messages:  messages,
-		Tools:     normalizeProviderTools(p.Tools),
+		Tools:     normalizeModelTools(p.Tools),
 		Model:     runtimeConfig.Model,
 		MaxTokens: maxTokens,
 		Options:   options,
@@ -77,7 +76,7 @@ func readSessionSystemFile(path string) (string, error) {
 	return strings.TrimRight(string(data), "\n"), nil
 }
 
-func normalizeProviderTools(tools []contracts.ToolDefinition) []contracts.ToolDefinition {
+func normalizeModelTools(tools []contracts.ToolDefinition) []contracts.ToolDefinition {
 	if len(tools) == 0 {
 		return nil
 	}

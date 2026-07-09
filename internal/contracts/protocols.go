@@ -2,14 +2,13 @@ package contracts
 
 import "context"
 
-// ProviderProtocol is the dependency-inversion boundary for LLM provider backends.
-// Concrete implementations include GatewayProvider (calls the global provider gateway).
-type ProviderProtocol interface {
-	// Generate sends a caller-constructed payload to the provider without reading
+// ModelRuntime is the dependency-inversion boundary for LLM model runtimes.
+type ModelRuntime interface {
+	// Generate sends a caller-constructed payload to the model runtime without reading
 	// or mutating session context.
-	Generate(ctx context.Context, payload *ProviderRequest) (*ProviderResponse, error)
+	Generate(ctx context.Context, payload *ModelRequest) (*ModelResponse, error)
 
-	// ModelMetadata returns model-facing metadata from the provider gateway.
+	// ModelMetadata returns model-facing metadata from the model runtime.
 	ModelMetadata(model string) (ModelMetadata, error)
 }
 

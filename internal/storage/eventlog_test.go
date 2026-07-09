@@ -34,13 +34,19 @@ func TestMessagesForContextAppliesLatestCompaction(t *testing.T) {
 	if len(messages) != 3 {
 		t.Fatalf("messages = %#v, want 3", messages)
 	}
-	if messages[0].Role != "user" || messages[0].Content != "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary\n</summary>" {
+	if messages[0].Role != "user" {
+			t.Fatalf("summary message role = %q", messages[0].Role)
+		}
+		if text, _ := messages[0].TextContent(); text != "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary\n</summary>" {
 		t.Fatalf("summary message = %#v", messages[0])
 	}
 	if messages[1].Role != "assistant" {
 		t.Fatalf("kept message = %#v", messages[1])
 	}
-	if messages[2].Role != "user" || messages[2].Content != "new" {
+	if messages[2].Role != "user" {
+			t.Fatalf("new message role = %q", messages[2].Role)
+		}
+		if text, _ := messages[2].TextContent(); text != "new" {
 		t.Fatalf("new message = %#v", messages[2])
 	}
 }
@@ -66,7 +72,7 @@ func TestMessagesForContextUsesPersistedCompactionHandoffTemplate(t *testing.T) 
 	if len(messages) != 2 {
 		t.Fatalf("messages = %#v, want 2", messages)
 	}
-	if messages[0].Content != "HOOK HANDOFF summary" {
+	if text, _ := messages[0].TextContent(); text != "HOOK HANDOFF summary" {
 		t.Fatalf("handoff = %#v", messages[0].Content)
 	}
 }
@@ -103,11 +109,14 @@ func TestSetLeafCreatesBranchAndContextUsesActivePath(t *testing.T) {
 	if len(messages) != 2 {
 		t.Fatalf("messages = %#v, want root + second branch", messages)
 	}
-	if messages[0].Content != "root" || messages[1].Content != "second branch" {
+	if text, _ := messages[0].TextContent(); text != "root" {
+			t.Fatalf("messages[0] = %q", text)
+		}
+		if text, _ := messages[1].TextContent(); text != "second branch" {
 		t.Fatalf("messages = %#v", messages)
 	}
 	for _, msg := range messages {
-		if msg.Content == "first branch" {
+		if text, _ := msg.TextContent(); text == "first branch" {
 			t.Fatalf("inactive branch leaked into context: %#v", messages)
 		}
 	}

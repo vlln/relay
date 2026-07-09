@@ -13,7 +13,7 @@ import (
 
 // StdinIngressReader reads JSONL ingress frames from stdin.
 type StdinIngressReader struct {
-	reader *bufio.Reader
+	reader    *bufio.Reader
 	rawBuffer []byte
 	eof       bool
 }

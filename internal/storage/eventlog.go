@@ -469,7 +469,7 @@ func (l *KernelEventLog) appendEntryLocked(entry map[string]any) error {
 }
 
 // MessagesForContext filters entries with type="message" and returns
-// ContextMessage suitable for session-side provider request projection.
+// ContextMessage suitable for session-side model request projection.
 func (l *KernelEventLog) MessagesForContext() ([]contracts.ContextMessage, error) {
 	return l.MessagesForContextWithHandoff(relaycompaction.DefaultHandoffTemplate)
 }
@@ -486,7 +486,7 @@ func (l *KernelEventLog) MessagesForContextWithHandoff(handoffTemplate string) (
 			template := handoffTemplateForCompaction(compaction, handoffTemplate)
 			msgs = append(msgs, contracts.ContextMessage{
 				Role:    "user",
-				Content: relaycompaction.RenderHandoff(template, summary),
+				Content: jsonString(relaycompaction.RenderHandoff(template, summary)),
 			})
 		}
 		if firstKeptID != "" {
@@ -505,7 +505,7 @@ func (l *KernelEventLog) MessagesForContextWithHandoff(handoffTemplate string) (
 			if summary, _ := e["summary"].(string); strings.TrimSpace(summary) != "" {
 				msgs = append(msgs, contracts.ContextMessage{
 					Role:    "user",
-					Content: "The following is a summary of a branch that this conversation came back from:\n\n<summary>\n" + strings.TrimSpace(summary) + "\n</summary>",
+					Content: jsonString("The following is a summary of a branch that this conversation came back from:\n\n<summary>\n" + strings.TrimSpace(summary) + "\n</summary>"),
 				})
 			}
 			continue
@@ -530,7 +530,7 @@ func (l *KernelEventLog) MessagesForContextWithHandoff(handoffTemplate string) (
 		}
 		msgs = append(msgs, contracts.ContextMessage{
 			Role:    role,
-			Content: content,
+			Content: marshalContent(content),
 		})
 	}
 	return msgs, nil
@@ -827,4 +827,14 @@ func latestCompaction(entries []map[string]any) map[string]any {
 		}
 	}
 	return nil
+}
+
+func jsonString(s string) json.RawMessage {
+	data, _ := json.Marshal(s)
+	return json.RawMessage(data)
+}
+
+func marshalContent(v any) json.RawMessage {
+	data, _ := json.Marshal(v)
+	return json.RawMessage(data)
 }

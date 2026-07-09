@@ -5,25 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"relay/internal/contracts"
 )
 
 var errTurnAborted = errors.New("turn aborted")
 
-type contextRecordsProvider interface {
+type contextRecordsModel interface {
 	Entries() []map[string]any
 }
 
 type turnLoop struct {
 	projector interface {
-		BuildProviderRequest() (*contracts.ProviderRequest, error)
+		BuildModelRequest() (*contracts.ModelRequest, error)
 	}
-	provider       contracts.ProviderProtocol
+	model          contracts.ModelRuntime
 	recorder       TurnRecorder
 	policy         TurnPolicy
 	tools          ToolExecutor
-	contextRecords contextRecordsProvider
+	contextRecords contextRecordsModel
 	ctx            context.Context
 	drainSteering  func() []string
 }
@@ -31,9 +32,6 @@ type turnLoop struct {
 func (l *turnLoop) Run() (bool, error) {
 	for {
 		if err := l.ctx.Err(); err != nil {
-			if appendErr := l.recorder.AppendFailure("aborted", "Operation aborted", map[string]any{"source": "kernel", "cause": err.Error()}); appendErr != nil {
-				return false, fmt.Errorf("append aborted assistant message: %w", appendErr)
-			}
 			return false, fmt.Errorf("%w: %v", errTurnAborted, err)
 		}
 		if l.drainSteering != nil {
@@ -43,30 +41,17 @@ func (l *turnLoop) Run() (bool, error) {
 				}
 			}
 		}
-		req, err := l.projector.BuildProviderRequest()
+		req, err := l.projector.BuildModelRequest()
 		if err != nil {
 			return false, fmt.Errorf("build request: %w", err)
 		}
 
-		response, err := l.provider.Generate(l.ctx, req)
+		response, err := l.model.Generate(l.ctx, req)
 		if err != nil {
-			stopReason := "error"
 			if l.ctx.Err() != nil {
-				stopReason = "aborted"
-			}
-			message := err.Error()
-			diagnostics := map[string]any{"source": "provider"}
-			if stopReason == "aborted" {
-				message = "Operation aborted"
-				diagnostics["cause"] = err.Error()
-			}
-			if appendErr := l.recorder.AppendFailure(stopReason, message, diagnostics); appendErr != nil {
-				return false, fmt.Errorf("append provider failure assistant message: %w", appendErr)
-			}
-			if stopReason == "aborted" {
 				return false, fmt.Errorf("%w: %v", errTurnAborted, err)
 			}
-			return false, contracts.NewProviderUnavailableError("%v", err)
+			return false, contracts.NewModelUnavailableError("%v", err)
 		}
 
 		if err := l.recorder.AppendAssistant(response); err != nil {
@@ -96,10 +81,7 @@ func (l *turnLoop) Run() (bool, error) {
 
 		toolResults := make([]RecordedToolResult, 0, len(toolCalls))
 		for _, tc := range toolCalls {
-			result, err := l.executeToolCall(l.ctx, tc)
-			if err != nil {
-				return false, fmt.Errorf("execute tool call: %w", err)
-			}
+				result, _ := l.executeToolCall(l.ctx, tc)
 			toolResults = append(toolResults, result)
 		}
 		if err := l.recorder.AppendToolResults(toolResults); err != nil {
@@ -108,7 +90,7 @@ func (l *turnLoop) Run() (bool, error) {
 	}
 }
 
-func (l *turnLoop) executeToolCall(ctx context.Context, toolCall map[string]any) (RecordedToolResult, error) {
+func (l *turnLoop) executeToolCall(ctx context.Context, toolCall map[string]any) (result RecordedToolResult, err error) {
 	preResult := l.policy.BeforeTool(toolCall)
 	if preResult.Blocked {
 		reason := preResult.Reason
@@ -121,9 +103,35 @@ func (l *turnLoop) executeToolCall(ctx context.Context, toolCall map[string]any)
 
 	call := toolCallFromRaw(toolCall)
 	call.Name = strings.TrimSpace(call.Name)
-	result := l.tools.Execute(ctx, call)
 
-	patch := l.policy.AfterTool(toolCall, result.Content, result.IsError)
+	// Panic recovery: a misbehaving tool must not crash the session.
+	defer func() {
+		if r := recover(); r != nil {
+			result = RecordedToolResult{
+				ToolCallID: call.ID,
+				Content:    fmt.Sprintf("tool execution panicked: %v", r),
+				IsError:    true,
+			}
+			err = nil
+		}
+	}()
+
+	// Per-tool timeout: prevent a single tool from hanging the turn indefinitely.
+	const defaultToolTimeout = 30 * time.Second
+	execCtx, cancel := context.WithTimeout(ctx, defaultToolTimeout)
+	defer cancel()
+
+	toolResult := l.tools.Execute(execCtx, call)
+
+	if execCtx.Err() != nil {
+		return RecordedToolResult{
+			ToolCallID: call.ID,
+			Content:    fmt.Sprintf("tool execution timed out after %v", defaultToolTimeout),
+			IsError:    true,
+		}, nil
+	}
+
+	patch := l.policy.AfterTool(toolCall, toolResult.Content, toolResult.IsError)
 	if strings.TrimSpace(patch.AdditionalContext) != "" {
 		if strings.TrimSpace(patch.Content) == "" {
 			patch.Content = patch.AdditionalContext

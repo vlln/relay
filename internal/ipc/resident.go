@@ -80,10 +80,7 @@ func (s *ResidentProcessSupervisor) Start() (*JsonlChannel, error) {
 		s.process.Dir = s.cwd
 	}
 	s.process.ExtraFiles = []*os.File{s.childFile}
-	s.process.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGTERM,
-	}
+	s.process.SysProcAttr = sysProcAttr()
 
 	// Set up stderr pipe for crash diagnostics
 	stderrPipe, err := s.process.StderrPipe()

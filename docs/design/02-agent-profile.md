@@ -55,7 +55,7 @@ profile 的 authoring 形态也可以是单个 `.md` 文件:其 frontmatter 提�
 
 ## 3. 推理配置:model.json
 
-`model.json` 声明 agent 如何推理。它是面向 agent 的模型选择契约,不暴露 provider 的渠道、密钥、端点。
+`model.json` 声明 agent 如何推理。它是面向 agent 的模型选择契约,不暴露真实 HTTP 端点、密钥或部署路由。
 
 ```json
 {
@@ -68,11 +68,11 @@ profile 的 authoring 形态也可以是单个 `.md` 文件:其 frontmatter 提�
 }
 ```
 
-- `model` —— 模型别名。真实的渠道、协议、凭据由 provider 解析,profile 只引用一个别名。
+- `model` —— 模型别名。真实协议、端点、凭据由运行时模型注册表解析,profile 只引用一个别名。
 - `options` —— 模型行为偏好:token 上限、采样、推理档位、缓存等。
 - `compaction` —— 压缩的阈值与保留量。压缩是内核管理有限上下文的机制(见 [13-compaction](./13-compaction.md)),这些参数是它的配置;`PreCompact` hook 可在压缩时进一步调整。
 
-profile 只声明"用哪个模型、以什么偏好"。"这个别名对应哪个真实端点、走哪种 wire format",属于 provider 的职责,不属于 profile,也不属于内核。这条边界保证 agent 定义与具体 provider 实现解耦。
+profile 只声明"用哪个模型、以什么偏好"。"这个别名对应哪个真实 HTTP target、走哪种标准协议",属于部署级模型注册表的职责,不属于 profile。内核只按注册表解析出的单一 target 调用少量标准 HTTP 协议(见 [06-model-runtime](./06-model-runtime.md))。这条边界保证 agent 定义与具体部署解耦。
 
 ## 4. 系统提示:SYSTEM.d/
 
@@ -240,7 +240,8 @@ profile 不包含:
 本契约只规定文件的结构与语义。它不规定:
 
 - 解释这份契约的内核用什么语言实现。
-- provider、tool、hook 进程用什么语言实现。
+- tool、hook 进程用什么语言实现。
+- 运行时模型注册表如何由部署环境生成或分发。
 - 内核如何在内部表示加载后的 profile。
 
 同一份 agent profile,可被任何遵循本契约的内核加载。profile 是 relay 的核心资产,内核是它的一种实现。

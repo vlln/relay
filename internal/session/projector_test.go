@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,7 +44,7 @@ func TestContextProjectorAppliesRuntimeState(t *testing.T) {
 		SystemFile:  systemFile,
 		ProfileRoot: dir,
 		ModelConfig: modelConfig,
-	}).BuildProviderRequest()
+	}).BuildModelRequest()
 	if err != nil {
 		t.Fatalf("BuildProviderRequest: %v", err)
 	}
@@ -75,7 +76,7 @@ func TestContextProjectorNormalizesToolsToNeutralParameters(t *testing.T) {
 				Parameters:  map[string]any{"type": "object", "properties": map[string]any{"cmd": map[string]any{"type": "string"}}},
 			},
 		},
-	}).BuildProviderRequest()
+	}).BuildModelRequest()
 	if err != nil {
 		t.Fatalf("BuildProviderRequest: %v", err)
 	}
@@ -103,24 +104,24 @@ func TestContextProjectorPrependsRunContextMessages(t *testing.T) {
 		ModelConfig: contracts.ModelConfig{Model: "base-model"},
 		RunContext: []contracts.ContextMessage{{
 			Role: "user",
-			Content: []map[string]any{{
+			Content: func() json.RawMessage { data, _ := json.Marshal([]map[string]any{{
 				"type":    "run_context",
 				"source":  "SessionStart",
 				"content": "run context",
-			}},
+			}}); return data }(),
 		}},
-	}).BuildProviderRequest()
+	}).BuildModelRequest()
 	if err != nil {
 		t.Fatalf("BuildProviderRequest: %v", err)
 	}
 	if len(req.Messages) != 2 {
 		t.Fatalf("messages = %#v", req.Messages)
 	}
-	blocks, ok := req.Messages[0].Content.([]map[string]any)
-	if !ok || len(blocks) != 1 || blocks[0]["type"] != "run_context" || blocks[0]["content"] != "run context" {
+	blocks, err := req.Messages[0].ContentBlocks()
+	if err != nil || len(blocks) != 1 || blocks[0].Type != "run_context" || blocks[0].Content != "run context" {
 		t.Fatalf("run context = %#v", req.Messages[0])
 	}
-	if req.Messages[1].Content != "hello" {
+	if text, _ := req.Messages[1].TextContent(); text != "hello" {
 		t.Fatalf("projected message = %#v", req.Messages[1])
 	}
 }

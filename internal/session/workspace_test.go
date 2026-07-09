@@ -30,16 +30,16 @@ func TestNewWorkspaceCreatesSessionMetadataAndRootEventLogPath(t *testing.T) {
 	if w.KernelLogFile != filepath.Join(sessionDir, "kernel.log") {
 		t.Fatalf("KernelLogFile = %q", w.KernelLogFile)
 	}
-	if w.KernelProviderStreamFile != filepath.Join(sessionDir, "kernel", "provider-stream.jsonl") {
-		t.Fatalf("KernelProviderStreamFile = %q", w.KernelProviderStreamFile)
+	if w.KernelModelStreamFile != filepath.Join(sessionDir, "kernel", "model-stream.jsonl") {
+		t.Fatalf("KernelModelStreamFile = %q", w.KernelModelStreamFile)
 	}
-	if w.KernelProviderLogFile != filepath.Join(sessionDir, "kernel", "provider.err.log") {
-		t.Fatalf("KernelProviderLogFile = %q", w.KernelProviderLogFile)
+	if w.KernelModelLogFile != filepath.Join(sessionDir, "kernel", "model.err.log") {
+		t.Fatalf("KernelModelLogFile = %q", w.KernelModelLogFile)
 	}
 	for _, path := range []string{
 		filepath.Join(sessionDir, "session.json"),
 		filepath.Join(sessionDir, "kernel.log"),
-		filepath.Join(sessionDir, "kernel", "provider-stream.jsonl"),
+		filepath.Join(sessionDir, "kernel", "model-stream.jsonl"),
 		filepath.Join(sessionDir, "private"),
 		filepath.Join(sessionDir, "shared"),
 	} {
@@ -79,13 +79,14 @@ func TestNewWorkspaceResumesProfileFromSessionMetadataWithoutSymlink(t *testing.
 	if err != nil {
 		t.Fatalf("NewWorkspace resume: %v", err)
 	}
-	if resumed.SourceProfileDir != profileDir {
-		t.Fatalf("SourceProfileDir = %q, want %q", resumed.SourceProfileDir, profileDir)
+	expectedDir, _ := filepath.EvalSymlinks(profileDir)
+	if resumed.SourceProfileDir != expectedDir {
+		t.Fatalf("SourceProfileDir = %q, want %q", resumed.SourceProfileDir, expectedDir)
 	}
-	if resumed.ProfileDir != profileDir {
-		t.Fatalf("ProfileDir = %q, want %q", resumed.ProfileDir, profileDir)
+	if resumed.ProfileDir != expectedDir {
+		t.Fatalf("ProfileDir = %q, want %q", resumed.ProfileDir, expectedDir)
 	}
-	if resumed.SystemFile != filepath.Join(profileDir, "system.md") {
+	if resumed.SystemFile != filepath.Join(expectedDir, "system.md") {
 		t.Fatalf("SystemFile = %q", resumed.SystemFile)
 	}
 	if _, err := os.Lstat(filepath.Join(sessionDir, "profile")); !os.IsNotExist(err) {
@@ -114,8 +115,9 @@ func TestNewWorkspaceResumesProfileByHashFromCacheRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWorkspace resume: %v", err)
 	}
-	if resumed.ProfileDir != profileDir {
-		t.Fatalf("ProfileDir = %q, want %q", resumed.ProfileDir, profileDir)
+	expectedDir, _ := filepath.EvalSymlinks(profileDir)
+	if resumed.ProfileDir != expectedDir {
+		t.Fatalf("ProfileDir = %q, want %q", resumed.ProfileDir, expectedDir)
 	}
 }
 
@@ -164,8 +166,9 @@ func TestForkProfileSourceUsesMetadataBoundProfileWithoutSymlink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("forkProfileSource: %v", err)
 	}
-	if source != profileDir {
-		t.Fatalf("fork source = %q, want %q", source, profileDir)
+	expectedDir, _ := filepath.EvalSymlinks(profileDir)
+	if source != expectedDir {
+		t.Fatalf("fork source = %q, want %q", source, expectedDir)
 	}
 }
 

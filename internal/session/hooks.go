@@ -81,10 +81,11 @@ func InvokeHooks(entries []HookEntry, payload map[string]any) (map[string]any, b
 			return nil, blocked, err
 		}
 		advisory = append(advisory, layerAdvisory...)
-		merged, err := mergeHookLayer(current, layerResults)
+		merged, mergeAdvisory, err := mergeHookLayer(current, layerResults)
 		if err != nil {
 			return nil, true, err
 		}
+		advisory = append(advisory, mergeAdvisory...)
 		current = merged
 	}
 	if len(advisory) > 0 {
@@ -178,13 +179,14 @@ func hookLayers(entries []HookEntry) [][]HookEntry {
 	return layers
 }
 
-func mergeHookLayer(base map[string]any, results []hookResult) (map[string]any, error) {
+func mergeHookLayer(base map[string]any, results []hookResult) (map[string]any, []*HookExecutionError, error) {
 	merged := shallowCopyMap(base)
 	if len(results) == 0 {
-		return merged, nil
+		return merged, nil, nil
 	}
 	writers := make(map[string]string)
 	var contextParts []namedHookValue
+	var advisory []*HookExecutionError
 	for _, result := range results {
 		for key, value := range result.Payload {
 			if key == "continue" {
@@ -202,7 +204,7 @@ func mergeHookLayer(base map[string]any, results []hookResult) (map[string]any, 
 			if key == "hookSpecificOutput" {
 				obj, ok := value.(map[string]any)
 				if !ok {
-					return nil, &HookExecutionError{Slot: hookSlotName(base), Script: result.Entry.Name, Reason: "hookSpecificOutput must be an object"}
+					return nil, nil, &HookExecutionError{Slot: hookSlotName(base), Script: result.Entry.Name, Reason: "hookSpecificOutput must be an object"}
 				}
 				existing, _ := merged["hookSpecificOutput"].(map[string]any)
 				next := shallowCopyMap(existing)
@@ -219,7 +221,11 @@ func mergeHookLayer(base map[string]any, results []hookResult) (map[string]any, 
 					}
 					field := "hookSpecificOutput." + subKey
 					if previous := writers[field]; previous != "" {
-						return nil, &HookExecutionError{Slot: hookSlotName(base), Script: result.Entry.Name, Reason: fmt.Sprintf("conflicts with hook %s on %s", previous, field)}
+						advisory = append(advisory, &HookExecutionError{
+							Slot: hookSlotName(base), Script: result.Entry.Name,
+							Reason: fmt.Sprintf("field %s already set by hook %s, keeping first value", field, previous),
+						})
+						continue
 					}
 					writers[field] = result.Entry.Name
 					next[subKey] = subValue
@@ -229,7 +235,11 @@ func mergeHookLayer(base map[string]any, results []hookResult) (map[string]any, 
 			}
 			if isHookDataRewriteField(key) {
 				if previous := writers[key]; previous != "" {
-					return nil, &HookExecutionError{Slot: hookSlotName(base), Script: result.Entry.Name, Reason: fmt.Sprintf("conflicts with hook %s on %s", previous, key)}
+					advisory = append(advisory, &HookExecutionError{
+						Slot: hookSlotName(base), Script: result.Entry.Name,
+						Reason: fmt.Sprintf("field %s already set by hook %s, keeping first value", key, previous),
+					})
+					continue
 				}
 				writers[key] = result.Entry.Name
 			}
@@ -252,7 +262,7 @@ func mergeHookLayer(base map[string]any, results []hookResult) (map[string]any, 
 		next["additionalContext"] = strings.Join(parts, "\n")
 		merged["hookSpecificOutput"] = next
 	}
-	return merged, nil
+	return merged, advisory, nil
 }
 
 type namedHookValue struct {

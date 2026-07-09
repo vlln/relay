@@ -10,9 +10,9 @@ It is intended for:
 
 - end-to-end reference testing
 - bootstrapping a session through the `relay` runtime CLI or RPC entry
-- demonstrating a runnable profile closure with a real external provider and pi-style local coding tools
+- demonstrating a runnable profile closure with a deployment model registry and pi-style local coding tools
 
-`model.json` declares the model alias and agent-level model options. API channels and credentials live in the global Provider Gateway config.
+`model.json` declares the model alias and agent-level model options. HTTP model targets and credentials live in the deployment model registry.
 `components/pi-tools/tools.json` declares a resident JSONL runtime exposing four pi-aligned tools: `read`, `write`, `edit`, and `bash`. The runtime is an external process; `relay` only launches it through the file contract and JSONL IPC.
 
 The system prompt is synthesized from `SYSTEM.d/` in sorted order. `SYSTEM.d/` is maintained directly by the profile as markdown fragments:

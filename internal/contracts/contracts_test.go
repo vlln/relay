@@ -68,7 +68,7 @@ func TestProcessSpecResolvesExplicitRelativeCommand(t *testing.T) {
 	spec, err := contracts.ParseProcessSpec(map[string]any{
 		"type":    "stdio",
 		"command": "./run",
-	}, "provider")
+	}, "runner")
 	if err != nil {
 		t.Fatalf("ParseProcessSpec: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestProcessSpecResolvesExplicitRelativeCommand(t *testing.T) {
 func TestContextMessageJSON(t *testing.T) {
 	msg := contracts.ContextMessage{
 		Role:    "user",
-		Content: []map[string]any{{"type": "tool_result", "tool_use_id": "call_123", "content": "result content"}},
+		Content: json.RawMessage(`[{"type":"tool_result","tool_use_id":"call_123","content":"result content"}]`),
 	}
 
 	data, _ := json.Marshal(msg)
@@ -90,17 +90,17 @@ func TestContextMessageJSON(t *testing.T) {
 	if decoded.Role != "user" {
 		t.Errorf("expected role='user', got %q", decoded.Role)
 	}
-	contentArr, ok := decoded.Content.([]any)
-	if !ok || len(contentArr) != 1 {
-		t.Fatalf("expected content array of length 1")
+	blocks, err := decoded.ContentBlocks()
+	if err != nil || len(blocks) != 1 {
+		t.Fatalf("expected content array of length 1, err=%v", err)
 	}
 }
 
-func TestProviderRequestJSON(t *testing.T) {
-	req := contracts.ProviderRequest{
+func TestModelRequestJSON(t *testing.T) {
+	req := contracts.ModelRequest{
 		System: "You are helpful.",
 		Messages: []contracts.ContextMessage{
-			{Role: "user", Content: "hello"},
+			contracts.NewTextMessage("user", "hello"),
 		},
 		Tools: []contracts.ToolDefinition{
 			{Name: "t1", Parameters: map[string]any{"type": "object"}},
@@ -110,7 +110,7 @@ func TestProviderRequestJSON(t *testing.T) {
 	}
 
 	data, _ := json.Marshal(req)
-	var decoded contracts.ProviderRequest
+	var decoded contracts.ModelRequest
 	json.Unmarshal(data, &decoded)
 
 	if decoded.Model != "claude-sonnet-4-6" {
@@ -194,8 +194,8 @@ func TestContentBlockToolUseJSON(t *testing.T) {
 	}
 }
 
-func TestProviderResponseJSON(t *testing.T) {
-	resp := contracts.ProviderResponse{
+func TestModelResponseJSON(t *testing.T) {
+	resp := contracts.ModelResponse{
 		Content: []contracts.ContentBlock{
 			{Type: "text", Text: "Let me read that file."},
 			{Type: "tool_use", ID: "tc_1", Name: "read_file", Input: map[string]any{"path": "main.go"}},
@@ -211,7 +211,7 @@ func TestProviderResponseJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	var decoded contracts.ProviderResponse
+	var decoded contracts.ModelResponse
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
