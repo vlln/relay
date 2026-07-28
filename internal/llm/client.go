@@ -131,10 +131,10 @@ func (c *Client) generateWithRetry(ctx context.Context, alias string, target Mod
 
 		if c.streamStore != nil {
 			c.streamStore.Append(map[string]any{
-				"type":      "retry",
-				"attempt":   attempt + 1,
-				"delay_ms":  delay.Milliseconds(),
-				"content":   err.Error(),
+				"type":     "retry",
+				"attempt":  attempt + 1,
+				"delay_ms": delay.Milliseconds(),
+				"content":  err.Error(),
 			})
 		}
 

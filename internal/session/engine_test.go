@@ -224,7 +224,7 @@ func newTestEngine(t *testing.T) *KernelEngine {
 	engine := &KernelEngine{
 		Workspace: ws,
 		EventLog:  eventLog,
-		Model:  provider,
+		Model:     provider,
 	}
 	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{})
 	return engine
@@ -1723,7 +1723,7 @@ func newForkTestEngine(t *testing.T) *KernelEngine {
 	engine := &KernelEngine{
 		Workspace:   ws,
 		EventLog:    eventLog,
-		Model:    provider,
+		Model:       provider,
 		StdinReader: NewStdinIngressReader(),
 	}
 	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{})
@@ -1993,7 +1993,7 @@ func TestRunIngressEventLoopSteerAppendsMessageAfterToolResultsAndContinuesTurn(
 	}
 	last := second.Messages[len(second.Messages)-1]
 	lastTxt, _ := last.TextContent()
-		if last.Role != "user" || lastTxt != "adjust course" {
+	if last.Role != "user" || lastTxt != "adjust course" {
 		t.Fatalf("last provider message = %#v", last)
 	}
 }
