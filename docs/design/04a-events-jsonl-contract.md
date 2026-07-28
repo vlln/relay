@@ -1,7 +1,10 @@
 ---
 doc_type: contract
 title: "events.jsonl 事件契约"
+status: superseded
 ---
+
+> **SUPERSEDED**：本契约描述的 events.jsonl 存储模型已被 [ADR-0002 会话存储模型 v2（多分支目录）](../adr/0002-storage-multibranch.md) 取代（accepted 2026-07-28，BL-0001）。本文保留作历史参考；新契约以 ADR-0002 与 [AC-0002](../ac/0002-session-storage-v2.md) 为准。
 
 # events.jsonl 事件契约
 
