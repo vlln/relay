@@ -81,7 +81,7 @@ func (l *turnLoop) Run() (bool, error) {
 
 		toolResults := make([]RecordedToolResult, 0, len(toolCalls))
 		for _, tc := range toolCalls {
-				result, _ := l.executeToolCall(l.ctx, tc)
+			result, _ := l.executeToolCall(l.ctx, tc)
 			toolResults = append(toolResults, result)
 		}
 		if err := l.recorder.AppendToolResults(toolResults); err != nil {

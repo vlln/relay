@@ -110,16 +110,18 @@ devloop 特有约定：
 | 命令 | 用途 |
 |------|------|
 | `make test`（`go test ./...`） | 单元测试 + 包内集成测试 |
+| `make vet`（`go vet ./...`） | 静态检查 |
 
-系统测试命令与目录：留待 TEST_INFRA 阶段填写。
+MR 门禁：本地合并到 `develop` 前 `make test` + `make vet` 全绿 + `gofmt -l cmd internal` 无输出；CI（GitHub Actions，push 到 main/develop 与 PR 触发）执行同一组检查 + 构建 + 容器镜像验证。
+
+系统测试（CLI 端到端）：当前无独立框架。BL-0001（存储 v2）为内核内部重构，egress 协议与 CLI 面不变，验收在包内测试层闭环；待 CLI 行为面变更的迭代再引入进程级 e2e 框架并更新本节。
 
 ### 测试目录
 
 | 层级 | 目录路径 | 说明 |
 |------|---------|------|
 | 单元测试 | 各包内 `*_test.go`（colocated） | 与源码同包 |
-
-集成/系统测试目录：留待 TEST_INFRA 阶段填写。
+| 集成测试 | 各包内 `*_test.go`（colocated） | 包内多组件协作，同目录 |
 
 ---
 

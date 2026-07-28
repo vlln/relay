@@ -104,11 +104,14 @@ func TestContextProjectorPrependsRunContextMessages(t *testing.T) {
 		ModelConfig: contracts.ModelConfig{Model: "base-model"},
 		RunContext: []contracts.ContextMessage{{
 			Role: "user",
-			Content: func() json.RawMessage { data, _ := json.Marshal([]map[string]any{{
-				"type":    "run_context",
-				"source":  "SessionStart",
-				"content": "run context",
-			}}); return data }(),
+			Content: func() json.RawMessage {
+				data, _ := json.Marshal([]map[string]any{{
+					"type":    "run_context",
+					"source":  "SessionStart",
+					"content": "run context",
+				}})
+				return data
+			}(),
 		}},
 	}).BuildModelRequest()
 	if err != nil {

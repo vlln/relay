@@ -2,8 +2,8 @@
 
 | 编号 | 标题 | 状态 | 关联 Spec |
 |------|------|------|-------------|
-| [0001](0001-stack.md) | 技术栈：Go 单进程 kernel + JSONL 持久化 | proposed | [0001-relay](../spec/0001-relay.md) |
-| [0002](0002-storage-multibranch.md) | 会话存储模型 v2：多分支目录 | proposed | [0001-relay](../spec/0001-relay.md) |
+| [0001](0001-stack.md) | 技术栈：Go 单进程 kernel + JSONL 持久化 | accepted | [0001-relay](../spec/0001-relay.md) |
+| [0002](0002-storage-multibranch.md) | 会话存储模型 v2：多分支目录 | accepted | [0001-relay](../spec/0001-relay.md) |
 
 ## 状态说明
 

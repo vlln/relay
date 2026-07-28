@@ -35,18 +35,18 @@ func TestMessagesForContextAppliesLatestCompaction(t *testing.T) {
 		t.Fatalf("messages = %#v, want 3", messages)
 	}
 	if messages[0].Role != "user" {
-			t.Fatalf("summary message role = %q", messages[0].Role)
-		}
-		if text, _ := messages[0].TextContent(); text != "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary\n</summary>" {
+		t.Fatalf("summary message role = %q", messages[0].Role)
+	}
+	if text, _ := messages[0].TextContent(); text != "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary\n</summary>" {
 		t.Fatalf("summary message = %#v", messages[0])
 	}
 	if messages[1].Role != "assistant" {
 		t.Fatalf("kept message = %#v", messages[1])
 	}
 	if messages[2].Role != "user" {
-			t.Fatalf("new message role = %q", messages[2].Role)
-		}
-		if text, _ := messages[2].TextContent(); text != "new" {
+		t.Fatalf("new message role = %q", messages[2].Role)
+	}
+	if text, _ := messages[2].TextContent(); text != "new" {
 		t.Fatalf("new message = %#v", messages[2])
 	}
 }
@@ -110,9 +110,9 @@ func TestSetLeafCreatesBranchAndContextUsesActivePath(t *testing.T) {
 		t.Fatalf("messages = %#v, want root + second branch", messages)
 	}
 	if text, _ := messages[0].TextContent(); text != "root" {
-			t.Fatalf("messages[0] = %q", text)
-		}
-		if text, _ := messages[1].TextContent(); text != "second branch" {
+		t.Fatalf("messages[0] = %q", text)
+	}
+	if text, _ := messages[1].TextContent(); text != "second branch" {
 		t.Fatalf("messages = %#v", messages)
 	}
 	for _, msg := range messages {

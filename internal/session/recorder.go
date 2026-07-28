@@ -72,7 +72,6 @@ func (r *emittingTurnRecorder) AppendToolResults(results []RecordedToolResult) e
 	return nil
 }
 
-
 func (r *eventLogTurnRecorder) AppendUser(content any) error {
 	return r.eventLog.AppendMessage(map[string]any{
 		"role":    "user",
@@ -124,4 +123,3 @@ func (r *eventLogTurnRecorder) AppendToolResults(results []RecordedToolResult) e
 		"content": blocks,
 	})
 }
-
