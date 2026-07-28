@@ -1532,6 +1532,79 @@ func TestRunStdinWorkerLoopJSONRewindWithBranchSummary(t *testing.T) {
 	}
 }
 
+// AC-0002-F-1: rewind+summarize 摘要生成失败时跳过摘要（kernel.log 记录原因）、
+// HEAD 移动仍完成、不产生分支文件。
+func TestRunStdinWorkerLoopJSONRewindSummaryFailureFallsBack(t *testing.T) {
+	engine := newTestEngine(t)
+	engine.Workspace.KernelLogFile = filepath.Join(engine.Workspace.SessionDir, "kernel.log")
+	provider := engine.Model.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:          true,
+			Model:            "summary-model",
+			MaxTokens:        64,
+			ReserveTokens:    10,
+			KeepRecentTokens: 1,
+			ContextWindow:    128000,
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
+	}
+	provider.failGenerateCall = 1 // 摘要调用失败
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("append root: %v", err)
+	}
+	rootID := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "abandoned work"}); err != nil {
+		t.Fatalf("append abandoned: %v", err)
+	}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(fmt.Sprintf("{\"type\":\"rewind\",\"targetId\":\"%s\",\"summarize\":true}\n", rootID)),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress)
+
+	logBytes, err := os.ReadFile(engine.Workspace.KernelLogFile)
+	if err != nil {
+		t.Fatalf("read kernel.log: %v", err)
+	}
+	if !strings.Contains(string(logBytes), "branch summary skipped") {
+		t.Fatalf("kernel.log missing branch summary skip trace: %q", logBytes)
+	}
+	// HEAD 移动仍完成：egress 推送合成 leaf 事件。
+	var sawLeaf bool
+	for _, event := range egress.events {
+		if event["type"] == contracts.KernelEventTypeLeaf {
+			sawLeaf = true
+		}
+	}
+	if !sawLeaf {
+		t.Fatalf("missing leaf event after fallback rewind: %#v", egress.events)
+	}
+	// 不产生分支文件：records/ 下只有 main.jsonl。
+	branchFiles, err := os.ReadDir(filepath.Join(engine.Workspace.SessionDir, "records"))
+	if err != nil {
+		t.Fatalf("read records dir: %v", err)
+	}
+	if len(branchFiles) != 1 || branchFiles[0].Name() != "main.jsonl" {
+		names := make([]string, 0, len(branchFiles))
+		for _, f := range branchFiles {
+			names = append(names, f.Name())
+		}
+		t.Fatalf("unexpected branch files: %v", names)
+	}
+	// 无 branch_summary record 落盘。
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeBranchSummary {
+			t.Fatalf("branch summary persisted despite failure: %#v", entry)
+		}
+	}
+}
+
 func TestSummarizeBranchUsesCommonAncestorSegment(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Model.(*fakeStreamProvider)
