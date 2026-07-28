@@ -2,8 +2,8 @@
 
 | 字段 | 值 |
 |------|-----|
-| **当前阶段** | `TEST_INFRA` |
-| **设计评估** | 首轮增量迭代 DESIGN 已闭环（BL-0001：ADR-0002 accepted，spike 验证通过）。TEST_INFRA 增量检查后进入 DEVELOP（执行容器 0002-storage-v2） |
+| **当前阶段** | `DEVELOP` |
+| **设计评估** | TEST_INFRA 增量检查闭环（容器 0001：CI/格式漂移修复，无新增基建需求）。进入 DEVELOP：执行容器 0002-storage-v2（BL-0001 存储 v2 实施，依据 ADR-0002 + AC-0002） |
 
 <!-- Agent 中断恢复时，用 git log --oneline --grep="docs(state):\|docs(plan):" 重建上下文。 -->
 
