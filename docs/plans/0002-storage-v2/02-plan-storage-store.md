@@ -2,7 +2,7 @@
 title: Plan 02 — storage：v2 store（records+manifest 读写、恢复规则、路径投影）
 description: 实现 SessionStore：typed record 追加/manifest 原子写/恢复规则五分支/隐式分叉/legacy 形状投影（Entries/ActivePath/TreeNodes/RuntimeState/MessagesForContext），正式单测重述 spike 场景。
 type: plan
-status: pending
+status: done
 created: 2026-07-28T13:35:00Z
 ---
 
