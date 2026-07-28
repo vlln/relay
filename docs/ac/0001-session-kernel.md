@@ -2,11 +2,13 @@
 title: AC-0001 会话内核验收标准
 description: 覆盖 session/storage 模块的验收标准：会话创建与加载、对话追加与投影、rewind/navigate/edit、fork、模型配置变更、compaction。
 type: ac
-status: active
+status: superseded
 created: 2026-07-28T08:25:00Z
 ---
 
-会话内核（session / storage 模块）验收标准。AC 是测试的唯一权威依据。本文件描述接入 devloop 时的**现状行为契约**（events.jsonl 存储模型）；存储模型 v2 的验收标准在 [0002-session-storage-v2](0002-session-storage-v2.md)（随 ADR-0002 新增）。
+会话内核（session / storage 模块）验收标准。AC 是测试的唯一权威依据。本文件描述接入 devloop 时的**现状行为契约**（events.jsonl 存储模型）。
+
+**已作废**：存储模型 v2 已实施完成（[ADR-0002](../adr/0002-storage-multibranch.md)，BL-0001，session layout version 3）。本文件中与存储机制耦合的全部场景（AC-0001 事件日志初始化与恢复、AC-0002 追加与投影、AC-0003 rewind/navigate/edit、AC-0004 fork、AC-0005 模型配置变更落盘、AC-0006 compaction 落盘）均由 [0002-session-storage-v2](0002-session-storage-v2.md) 取代为权威；egress 协议层行为经合成事件保持等价，由 AC-0002 的 AC-0006 组覆盖。本文件保留为 v1 历史契约留档，不再作为测试依据。
 
 验证方式：自动化 = 对应 go test 测试函数断言；Agent 判定 = 语义判断。
 
