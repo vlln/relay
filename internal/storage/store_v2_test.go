@@ -747,3 +747,124 @@ func TestStoreV2MessagesForContext(t *testing.T) {
 		t.Fatalf("expected 4 context messages, got %d: %v", len(msgs), roles)
 	}
 }
+
+// --- Plan 03 增量 API ---
+
+func TestStoreV2NavigateEmpty(t *testing.T) {
+	s, _ := newTestStore(t)
+	appendUser(t, s, "u1")
+	appendUser(t, s, "u2")
+	leaf, err := s.Navigate("")
+	if err != nil {
+		t.Fatalf("navigate empty: %v", err)
+	}
+	if leaf["type"] != "leaf" {
+		t.Fatalf("leaf event shape: %+v", leaf)
+	}
+	if tid, ok := leaf["targetId"]; ok && tid != nil {
+		t.Fatalf("empty navigate targetId should be nil, got %v", tid)
+	}
+	if got := s.LeafID(); got != "" {
+		t.Fatalf("leaf should be empty, got %q", got)
+	}
+	if path := s.ActivePath(); len(path) != 0 {
+		t.Fatalf("path should be empty, got %d", len(path))
+	}
+}
+
+func TestStoreV2RewindToParentOf(t *testing.T) {
+	s, _ := newTestStore(t)
+	u1 := appendUser(t, s, "first")
+	u2 := appendUser(t, s, "second")
+	appendUser(t, s, "third")
+
+	leaf, err := s.RewindToParentOf(u2)
+	if err != nil {
+		t.Fatalf("RewindToParentOf: %v", err)
+	}
+	if got := s.LeafID(); got != u1 {
+		t.Fatalf("HEAD should move to parent %s, got %s", u1, got)
+	}
+	if leaf["type"] != "leaf" || leaf["targetId"] != u1 {
+		t.Fatalf("leaf event shape: %+v", leaf)
+	}
+
+	// parent of first record of main = root
+	leaf, err = s.RewindToParentOf(u1)
+	if err != nil {
+		t.Fatalf("RewindToParentOf first: %v", err)
+	}
+	if got := s.LeafID(); got != "" {
+		t.Fatalf("HEAD should be at root, got %q", got)
+	}
+	if tid, ok := leaf["targetId"]; ok && tid != nil {
+		t.Fatalf("root leaf targetId should be nil, got %v", tid)
+	}
+
+	if _, err := s.RewindToParentOf("nonexistent"); err == nil {
+		t.Fatalf("missing target should error")
+	}
+}
+
+func TestStoreV2CopyPathTo(t *testing.T) {
+	s, dir := newTestStore(t)
+	u1 := appendUser(t, s, "first")
+	u2 := appendUser(t, s, "second")
+	appendUser(t, s, "third")
+
+	// make a branch so source has 2 branches
+	if _, err := s.RewindToUserMessage(u2); err != nil {
+		t.Fatalf("rewind: %v", err)
+	}
+	repl := appendUser(t, s, "replacement")
+
+	// fork at u1 (historical position on main): only u1 copied, branch records not copied
+	targetDir := t.TempDir()
+	target, err := NewSessionStore(targetDir, "sess2", "/tmp")
+	if err != nil {
+		t.Fatalf("new target: %v", err)
+	}
+	if err := target.SetLineage(&contracts.Lineage{ParentSession: dir, AtRecordID: u1}); err != nil {
+		t.Fatalf("set lineage: %v", err)
+	}
+	idMap, activeLeaf, err := s.CopyPathTo(target, u1)
+	if err != nil {
+		t.Fatalf("CopyPathTo: %v", err)
+	}
+	if activeLeaf != u1 {
+		t.Fatalf("active leaf should be %s, got %s", u1, activeLeaf)
+	}
+	if idMap[u1] != u1 {
+		t.Fatalf("idMap should be identity, got %v", idMap)
+	}
+	recs, err := ReadRecordsTearSafe(filepath.Join(targetDir, "records", "main.jsonl"))
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if len(recs) != 1 || recs[0].ID != u1 {
+		t.Fatalf("target should contain exactly the truncated path, got %+v", recs)
+	}
+	if got := target.LeafID(); got != u1 {
+		t.Fatalf("target leaf should resolve to %s, got %s", u1, got)
+	}
+	// lineage persisted
+	m := readManifestFile(t, targetDir)
+	if m.Lineage == nil || m.Lineage.AtRecordID != u1 {
+		t.Fatalf("lineage missing: %+v", m.Lineage)
+	}
+	// source untouched
+	if got := s.LeafID(); got != repl {
+		t.Fatalf("source leaf changed: %s", got)
+	}
+	_ = u2
+}
+
+func TestStoreV2CopyPathEmptySession(t *testing.T) {
+	s, _ := newTestStore(t)
+	target, _ := NewSessionStore(t.TempDir(), "sess2", "/tmp")
+	if _, _, err := s.CopyPathTo(target, ""); err == nil {
+		t.Fatalf("fork of empty session should error")
+	} else if !strings.Contains(err.Error(), "cannot fork empty session") {
+		t.Fatalf("error message: %v", err)
+	}
+}

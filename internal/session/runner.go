@@ -17,7 +17,7 @@ import (
 // steering.
 type TurnRunner struct {
 	workspace     *Workspace
-	eventLog      *storage.KernelEventLog
+	eventLog      *storage.SessionStore
 	model         contracts.ModelRuntime
 	projector     *ContextProjector
 	recorder      TurnRecorder
@@ -43,7 +43,7 @@ func (p *runnerContextProjector) BuildModelRequest() (*contracts.ModelRequest, e
 // NewTurnRunner creates a turn runner with discovered hook scripts.
 func NewTurnRunner(
 	workspace *Workspace,
-	eventLog *storage.KernelEventLog,
+	eventLog *storage.SessionStore,
 	model contracts.ModelRuntime,
 	tools *SessionToolRegistry,
 ) *TurnRunner {
@@ -83,7 +83,7 @@ func (t *TurnRunner) newHookTurnPolicy() TurnPolicy {
 
 func newContextProjector(
 	workspace *Workspace,
-	eventLog *storage.KernelEventLog,
+	eventLog *storage.SessionStore,
 	model contracts.ModelRuntime,
 	tools *SessionToolRegistry,
 ) *ContextProjector {

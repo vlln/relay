@@ -14,7 +14,7 @@ const defaultModelMaxTokens = 4096
 
 // ContextProjector builds the neutral model request from kernel-owned session state.
 type ContextProjector struct {
-	EventLog    *storage.KernelEventLog
+	EventLog    *storage.SessionStore
 	SystemFile  string
 	ProfileRoot string
 	ModelConfig contracts.ModelConfig

@@ -104,8 +104,8 @@ func TestSessionIDCreatesMissingSessionWhenAgentProvided(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(tmp, "home", "sessions", "new-session", "session.json")); err != nil {
 		t.Fatalf("expected new session metadata: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(tmp, "home", "sessions", "new-session", "events.jsonl")); err != nil {
-		t.Fatalf("expected root event log: %v", err)
+	if _, err := os.Stat(filepath.Join(tmp, "home", "sessions", "new-session", "records", "main.jsonl")); err != nil {
+		t.Fatalf("expected main branch records: %v", err)
 	}
 }
 
@@ -247,13 +247,12 @@ func TestForkFlagCreatesForkedSessionBeforeModelInit(t *testing.T) {
 	t.Setenv("RELAY_HOME", relayHome)
 	t.Setenv("RELAY_MODEL_REGISTRY", filepath.Join(tmp, "missing-model-registry.json"))
 	sourceSessionDir := filepath.Join(relayHome, "sessions", "source")
-	ws, err := session.NewWorkspace(profileDir, sourceSessionDir)
-	if err != nil {
+	if _, err := session.NewWorkspace(profileDir, sourceSessionDir); err != nil {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
-	log, err := storage.NewKernelEventLog(ws.KernelEventsFile, "source", "")
+	log, err := storage.NewSessionStore(sourceSessionDir, "source", "")
 	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
+		t.Fatalf("NewSessionStore: %v", err)
 	}
 	if err := log.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
@@ -283,12 +282,13 @@ func TestForkFlagCreatesForkedSessionBeforeModelInit(t *testing.T) {
 	if len(forked) != 1 {
 		t.Fatalf("forked sessions = %#v", forked)
 	}
-	forkLog, err := storage.NewKernelEventLog(filepath.Join(relayHome, "sessions", forked[0], "events.jsonl"), forked[0], "")
+	forkLog, err := storage.OpenSessionStore(filepath.Join(relayHome, "sessions", forked[0]))
 	if err != nil {
-		t.Fatalf("fork log: %v", err)
+		t.Fatalf("fork store: %v", err)
 	}
 	header := forkLog.Header()
-	if header["parentSession"] != sourceSessionDir {
+	lineage, _ := header["lineage"].(map[string]any)
+	if lineage["parentSession"] != sourceSessionDir {
 		t.Fatalf("fork header = %#v", header)
 	}
 }

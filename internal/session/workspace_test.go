@@ -24,8 +24,11 @@ func TestNewWorkspaceCreatesSessionMetadataAndRootEventLogPath(t *testing.T) {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
 
-	if w.KernelEventsFile != filepath.Join(sessionDir, "events.jsonl") {
-		t.Fatalf("KernelEventsFile = %q", w.KernelEventsFile)
+	if w.ManifestFile != filepath.Join(sessionDir, "manifest.json") {
+		t.Fatalf("ManifestFile = %q", w.ManifestFile)
+	}
+	if w.RecordsDir != filepath.Join(sessionDir, "records") {
+		t.Fatalf("RecordsDir = %q", w.RecordsDir)
 	}
 	if w.KernelLogFile != filepath.Join(sessionDir, "kernel.log") {
 		t.Fatalf("KernelLogFile = %q", w.KernelLogFile)
@@ -109,7 +112,7 @@ func TestNewWorkspaceResumesProfileByHashFromCacheRoot(t *testing.T) {
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":2,"effectiveProfileHash":"hash123"}`)
+	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":3,"effectiveProfileHash":"hash123"}`)
 
 	resumed, err := NewWorkspace("", sessionDir)
 	if err != nil {
@@ -134,7 +137,7 @@ func TestNewWorkspaceRejectsEffectiveProfilePathHashMismatch(t *testing.T) {
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":2,"effectiveProfile":"`+profileDir+`","effectiveProfileHash":"other"}`)
+	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":3,"effectiveProfile":"`+profileDir+`","effectiveProfileHash":"other"}`)
 
 	_, err := NewWorkspace("", sessionDir)
 	if err == nil || !strings.Contains(err.Error(), "does not match hash") {

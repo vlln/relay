@@ -190,7 +190,7 @@ func run() int {
 		return 1
 	}
 	if strings.TrimSpace(*sessionName) != "" {
-		if err := engine.EventLog.AppendSessionInfo(*sessionName); err != nil {
+		if _, err := engine.EventLog.SetName(*sessionName); err != nil {
 			reportError(fmt.Errorf("failed to set session name: %w", err))
 			return 1
 		}
@@ -375,7 +375,7 @@ func resolveSessionID(sessionsRoot string, selector string) (string, error) {
 }
 
 func sessionModTime(sessionDir string) int64 {
-	for _, name := range []string{"session.json", "events.jsonl"} {
+	for _, name := range []string{"session.json", "manifest.json"} {
 		info, err := os.Stat(filepath.Join(sessionDir, name))
 		if err == nil {
 			return info.ModTime().UnixNano()

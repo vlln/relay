@@ -208,12 +208,28 @@ func (s *SessionStore) Name() string {
 	return s.manifest.Name
 }
 
-// SetName persists the session name to the manifest (atomic write).
-func (s *SessionStore) SetName(name string) error {
+// SetName persists the session name to the manifest (atomic write) and returns
+// the synthesized v1-shaped session_info event for egress (never persisted).
+func (s *SessionStore) SetName(name string) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.manifest.Name = strings.TrimSpace(name)
-	return AtomicWriteJSON(s.manifestPath(), s.manifest)
+	if err := AtomicWriteJSON(s.manifestPath(), s.manifest); err != nil {
+		return nil, err
+	}
+	entry := map[string]any{
+		"type":      contracts.KernelEventTypeSessionInfo,
+		"id":        newRecordID(),
+		"parentId":  nil,
+		"timestamp": nowTimestamp(),
+	}
+	if leaf := s.resolveLocked().recordID; leaf != "" {
+		entry["parentId"] = leaf
+	}
+	if s.manifest.Name != "" {
+		entry["name"] = s.manifest.Name
+	}
+	return entry, nil
 }
 
 // Header returns a v1-shaped session header synthesized from the manifest.
@@ -452,24 +468,93 @@ func (s *SessionStore) RewindToUserMessage(targetID string) (map[string]any, err
 	return synthLeafEvent(oldLeaf, pos.recordID), nil
 }
 
-// Navigate moves HEAD to the target record itself (manifest-only).
+// Navigate moves HEAD to the target record itself (manifest-only). An empty
+// target moves HEAD to the root ({main,""} branch-start sentinel).
 // Returns the synthesized v1-shaped leaf event for egress.
 func (s *SessionStore) Navigate(targetID string) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	targetID = strings.TrimSpace(targetID)
+	oldLeaf := s.resolveLocked().recordID
 	if targetID == "" {
-		return nil, fmt.Errorf("navigate target is empty")
+		if err := s.writeHeadLocked(position{}); err != nil {
+			return nil, err
+		}
+		return synthLeafEvent(oldLeaf, ""), nil
 	}
 	branch, _, rec := s.findRecordLocked(targetID)
 	if rec == nil {
 		return nil, fmt.Errorf("entry %s not found", targetID)
 	}
-	oldLeaf := s.resolveLocked().recordID
 	if err := s.writeHeadLocked(position{branch, targetID}); err != nil {
 		return nil, err
 	}
 	return synthLeafEvent(oldLeaf, targetID), nil
+}
+
+// RewindToParentOf moves HEAD to the parent position of the target record
+// (edit path: no message-type validation, the caller checks role first).
+// Returns the synthesized v1-shaped leaf event for egress.
+func (s *SessionStore) RewindToParentOf(targetID string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return nil, fmt.Errorf("edit target is empty")
+	}
+	branch, idx, rec := s.findRecordLocked(targetID)
+	if rec == nil {
+		return nil, fmt.Errorf("entry %s not found", targetID)
+	}
+	oldLeaf := s.resolveLocked().recordID
+	pos := s.parentPositionLocked(branch, idx)
+	if err := s.writeHeadLocked(pos); err != nil {
+		return nil, err
+	}
+	return synthLeafEvent(oldLeaf, pos.recordID), nil
+}
+
+// CopyPathTo copies the record path from the root to targetID into the target
+// store's main branch. Record ids are preserved (session-level id space), so the
+// returned idMap is the identity mapping (egress protocol compat, ADR-0002).
+func (s *SessionStore) CopyPathTo(target *SessionStore, targetID string) (map[string]string, string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		targetID = s.resolveLocked().recordID
+	}
+	if targetID == "" {
+		return nil, "", fmt.Errorf("cannot fork empty session")
+	}
+	branch, _, rec := s.findRecordLocked(targetID)
+	if rec == nil {
+		return nil, "", fmt.Errorf("entry %s not found", targetID)
+	}
+	segs := s.pathSegsLocked(position{branch, targetID})
+	if len(segs) == 0 {
+		return nil, "", fmt.Errorf("entry %s is not reachable", targetID)
+	}
+	idMap := make(map[string]string, len(segs))
+	target.mu.Lock()
+	defer target.mu.Unlock()
+	for _, seg := range segs {
+		rec := s.records[seg.branch][seg.idx]
+		if err := AppendRecordFsync(target.branchPath(mainBranchName), rec); err != nil {
+			return nil, "", err
+		}
+		target.records[mainBranchName] = append(target.records[mainBranchName], rec)
+		idMap[rec.ID] = rec.ID
+	}
+	return idMap, targetID, nil
+}
+
+// SetLineage writes fork provenance into the manifest (atomic write).
+func (s *SessionStore) SetLineage(lineage *contracts.Lineage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.manifest.Lineage = lineage
+	return AtomicWriteJSON(s.manifestPath(), s.manifest)
 }
 
 // CreateBranchWithSummary implements rewind+summarize (ADR-0002): the old branch is
@@ -600,12 +685,19 @@ func (s *SessionStore) PathToRoot(recordID string) []map[string]any {
 	return s.pathToLocked(position{branch, recordID})
 }
 
-// pathToLocked walks from pos towards the root across the parentBranch chain.
-func (s *SessionStore) pathToLocked(pos position) []map[string]any {
+// segRec identifies one record on a path walk (branch + index within branch).
+type segRec struct {
+	branch string
+	idx    int
+}
+
+// pathSegsLocked walks from pos towards the root across the parentBranch chain,
+// returning the segment coordinates in root-to-leaf order.
+func (s *SessionStore) pathSegsLocked(pos position) []segRec {
 	if pos.branch == "" {
 		return nil
 	}
-	var out []map[string]any
+	var out []segRec
 	current := pos
 	seen := make(map[string]bool)
 	for current.branch != "" {
@@ -623,9 +715,9 @@ func (s *SessionStore) pathToLocked(pos position) []map[string]any {
 				}
 			}
 		}
-		var segment []map[string]any
+		var segment []segRec
 		for i := 0; i <= upto && i < len(recs); i++ {
-			segment = append(segment, legacyEntry(recs[i], s.parentIDForLocked(current.branch, i)))
+			segment = append(segment, segRec{current.branch, i})
 		}
 		out = append(segment, out...)
 		ref := s.manifest.Branches[current.branch]
@@ -633,6 +725,16 @@ func (s *SessionStore) pathToLocked(pos position) []map[string]any {
 			break
 		}
 		current = position{ref.ParentBranch, ref.ParentRecordID}
+	}
+	return out
+}
+
+// pathToLocked walks from pos towards the root across the parentBranch chain.
+func (s *SessionStore) pathToLocked(pos position) []map[string]any {
+	segs := s.pathSegsLocked(pos)
+	out := make([]map[string]any, 0, len(segs))
+	for _, seg := range segs {
+		out = append(out, legacyEntry(s.records[seg.branch][seg.idx], s.parentIDForLocked(seg.branch, seg.idx)))
 	}
 	return out
 }

@@ -30,20 +30,17 @@ func (e *KernelEngine) handleRewind(evt *contracts.IngressEvent, egress contract
 		if summary, details, err := compactor.SummarizeBranch(oldLeafID, leafTargetID); err != nil {
 			e.traceKernelEvent("branch summary skipped: " + err.Error())
 		} else if strings.TrimSpace(summary) != "" {
-			if _, err := e.EventLog.SetLeaf(leafTargetID); err != nil {
+			leafEvent, summaryID, err := e.EventLog.CreateBranchWithSummary(targetID, summary, details)
+			if err != nil {
 				return err
 			}
-			leafEntry := e.EventLog.Entries()[len(e.EventLog.Entries())-1]
-			egress.OnEvent(trajectoryEgressEvent(evt, leafEntry))
-			if err := e.EventLog.AppendBranchSummary(summary, oldLeafID, details); err != nil {
-				return err
-			}
-			egress.OnEvent(trajectoryEgressEvent(evt, e.EventLog.Entries()[len(e.EventLog.Entries())-1]))
+			egress.OnEvent(trajectoryEgressEvent(evt, leafEvent))
+			egress.OnEvent(trajectoryEgressEvent(evt, e.EventLog.EntryByID(summaryID)))
 			e.emitTreeForRequest(evt, egress, sessionID)
 			return nil
 		}
 	}
-	entry, err := e.EventLog.SetLeaf(leafTargetID)
+	entry, err := e.EventLog.RewindToUserMessage(targetID)
 	if err != nil {
 		return err
 	}
@@ -57,7 +54,7 @@ func (e *KernelEngine) handleNavigate(evt *contracts.IngressEvent, egress contra
 	if targetID == "" {
 		targetID = strings.TrimSpace(evt.EntryID)
 	}
-	entry, err := e.EventLog.SetLeaf(targetID)
+	entry, err := e.EventLog.Navigate(targetID)
 	if err != nil {
 		return err
 	}
@@ -83,7 +80,7 @@ func (e *KernelEngine) handleEdit(evt *contracts.IngressEvent, egress contracts.
 		return fmt.Errorf("entry %s is not a user message", targetID)
 	}
 	parentID, _ := entry["parentId"].(string)
-	leafEntry, err := e.EventLog.SetLeaf(parentID)
+	leafEntry, err := e.EventLog.RewindToParentOf(targetID)
 	if err != nil {
 		return err
 	}
@@ -160,11 +157,11 @@ func (e *KernelEngine) handleModelOptionsChange(evt *contracts.IngressEvent, egr
 }
 
 func (e *KernelEngine) handleSessionInfo(evt *contracts.IngressEvent, egress contracts.EgressSink) error {
-	if err := e.EventLog.AppendSessionInfo(evt.Name); err != nil {
+	entry, err := e.EventLog.SetName(evt.Name)
+	if err != nil {
 		return err
 	}
-	entries := e.EventLog.Entries()
-	egress.OnEvent(trajectoryEgressEvent(evt, entries[len(entries)-1]))
+	egress.OnEvent(trajectoryEgressEvent(evt, entry))
 	return nil
 }
 
