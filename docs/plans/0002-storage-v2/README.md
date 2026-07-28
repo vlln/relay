@@ -9,7 +9,7 @@ DEVELOP 阶段，BL-0001 会话存储模型 v2 实施。依据：[ADR-0002](../.
 | 01 | contracts：record/manifest 类型化 struct | [01-plan](01-plan-contracts-records.md) | [01-report](01-report-contracts-records.md) | done |
 | 02 | storage：v2 store（records+manifest 读写、恢复规则、路径投影） | [02-plan](02-plan-storage-store.md) | [02-report](02-report-storage-store.md) | done |
 | 03 | session 适配：egress 合成事件、engine/recorder/projector/compaction、workspace v3、cmd/relay、fork（提前） | [03-plan](03-plan-session-adapter.md) | [03-report](03-report-session-adapter.md) | done |
-| 04 | 收尾：旧 eventlog 删除、Spec 现状翻转、CHANGELOG | 04-plan | 04-report | pending |
+| 04 | 收尾：旧 eventlog 删除、Spec 现状翻转、CHANGELOG | [04-plan](04-plan-cleanup.md) | [04-report](04-report-cleanup.md) | done |
 
 ## 共享汇聚点声明
 

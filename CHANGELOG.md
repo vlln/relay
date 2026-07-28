@@ -2,6 +2,31 @@
 
 All notable changes to relay are documented here.
 
+## Unreleased
+
+### Changed
+
+- Storage model v2 ([ADR-0002](docs/adr/0002-storage-multibranch.md)): session
+  traces move from a single `events.jsonl` (mixed data + pointer events) to
+  per-branch `records/<branch>.jsonl` files (pure data) plus an atomic
+  `manifest.json` holding HEAD and the branch registry. Records are typed
+  structs in `internal/contracts`; the legacy `leaf`, `session_info`, and
+  `session` header events are eliminated (egress synthesizes them for protocol
+  compatibility). Session layout version bumps to 3; v1/v2 sessions are
+  rejected on open, no migration.
+- Rewind/navigate/edit now write only the manifest; message appends write only
+  the branch file; the first append after a rewind forks implicitly. Fork
+  copies the active path into the new session with recordIds unchanged.
+
+### Removed
+
+- `internal/storage/eventlog.go` (v1 event log store) and the provider-gateway
+  module.
+
+### Fixed
+
+- CI: gofmt gate and develop-branch triggers.
+
 ## v0.1.0-beta - 2026-06-18
 
 This is the first beta release of relay as a minimal single-agent kernel for
