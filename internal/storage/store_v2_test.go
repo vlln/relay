@@ -868,3 +868,329 @@ func TestStoreV2CopyPathEmptySession(t *testing.T) {
 		t.Fatalf("error message: %v", err)
 	}
 }
+
+// --- 移植自 eventlog_test.go 的行为测试（v1 → v2 语义对齐） ---
+
+func TestStoreV2MessagesForContextAppliesLatestCompaction(t *testing.T) {
+	s, _ := newTestStore(t)
+	if err := s.AppendMessage(map[string]any{"role": "user", "content": "old"}); err != nil {
+		t.Fatalf("AppendMessage old: %v", err)
+	}
+	if err := s.AppendMessage(map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "middle"}}}); err != nil {
+		t.Fatalf("AppendMessage middle: %v", err)
+	}
+	firstKeptID := s.LeafID()
+	if err := s.AppendCompaction("summary", firstKeptID, "summary-model", 12, 2, nil); err != nil {
+		t.Fatalf("AppendCompaction: %v", err)
+	}
+	if err := s.AppendMessage(map[string]any{"role": "user", "content": "new"}); err != nil {
+		t.Fatalf("AppendMessage new: %v", err)
+	}
+
+	messages, err := s.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) != 3 {
+		t.Fatalf("messages = %#v, want 3", messages)
+	}
+	if messages[0].Role != "user" {
+		t.Fatalf("summary message role = %q", messages[0].Role)
+	}
+	if text, _ := messages[0].TextContent(); text != "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary\n</summary>" {
+		t.Fatalf("summary message = %#v", messages[0])
+	}
+	if messages[1].Role != "assistant" {
+		t.Fatalf("kept message = %#v", messages[1])
+	}
+	if messages[2].Role != "user" {
+		t.Fatalf("new message role = %q", messages[2].Role)
+	}
+	if text, _ := messages[2].TextContent(); text != "new" {
+		t.Fatalf("new message = %#v", messages[2])
+	}
+}
+
+func TestStoreV2MessagesForContextUsesPersistedCompactionHandoffTemplate(t *testing.T) {
+	s, _ := newTestStore(t)
+	if err := s.AppendMessage(map[string]any{"role": "user", "content": "old"}); err != nil {
+		t.Fatalf("AppendMessage old: %v", err)
+	}
+	firstKeptID := s.LeafID()
+	if err := s.AppendCompaction("summary", firstKeptID, "summary-model", 12, 1, map[string]any{"handoffTemplate": "HOOK HANDOFF {{summary}}"}); err != nil {
+		t.Fatalf("AppendCompaction: %v", err)
+	}
+
+	messages, err := s.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("messages = %#v, want 2", messages)
+	}
+	if text, _ := messages[0].TextContent(); text != "HOOK HANDOFF summary" {
+		t.Fatalf("handoff = %#v", messages[0].Content)
+	}
+}
+
+func TestStoreV2BranchContextUsesActivePath(t *testing.T) {
+	s, _ := newTestStore(t)
+	if err := s.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("AppendMessage root: %v", err)
+	}
+	rootID := s.LeafID()
+	if err := s.AppendMessage(map[string]any{"role": "assistant", "content": "first branch"}); err != nil {
+		t.Fatalf("AppendMessage first branch: %v", err)
+	}
+	leafEntry, err := s.Navigate(rootID)
+	if err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	if leafEntry["type"] != "leaf" || leafEntry["targetId"] != rootID {
+		t.Fatalf("leaf entry = %#v", leafEntry)
+	}
+	if err := s.AppendMessage(map[string]any{"role": "assistant", "content": "second branch"}); err != nil {
+		t.Fatalf("AppendMessage second branch: %v", err)
+	}
+
+	messages, err := s.MessagesForContext()
+	if err != nil {
+		t.Fatalf("MessagesForContext: %v", err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("messages = %#v, want root + second branch", messages)
+	}
+	if text, _ := messages[0].TextContent(); text != "root" {
+		t.Fatalf("messages[0] = %q", text)
+	}
+	if text, _ := messages[1].TextContent(); text != "second branch" {
+		t.Fatalf("messages = %#v", messages)
+	}
+	for _, msg := range messages {
+		if text, _ := msg.TextContent(); text == "first branch" {
+			t.Fatalf("inactive branch leaked into context: %#v", messages)
+		}
+	}
+}
+
+func TestTreeNodesUsesStableSchema(t *testing.T) {
+	s, _ := newTestStore(t)
+	if err := s.AppendMessage(map[string]any{"role": "user", "content": "hello world"}); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+	if err := s.AppendMessage(map[string]any{
+		"role":       "assistant",
+		"content":    []any{map[string]any{"type": "text", "text": "answer"}},
+		"model":      "model-a",
+		"stopReason": "end_turn",
+	}); err != nil {
+		t.Fatalf("AppendMessage assistant: %v", err)
+	}
+	nodes := s.TreeNodes()
+	if len(nodes) != 2 {
+		t.Fatalf("nodes = %#v, want 2", nodes)
+	}
+	if nodes[0]["type"] != contracts.KernelEventTypeMessage || nodes[0]["role"] != "user" || nodes[0]["preview"] != "hello world" || nodes[0]["rewindable"] != true {
+		t.Fatalf("user node = %#v", nodes[0])
+	}
+	if _, ok := nodes[0]["message"]; ok {
+		t.Fatalf("tree node leaked raw message: %#v", nodes[0])
+	}
+	if nodes[1]["type"] != contracts.KernelEventTypeMessage || nodes[1]["role"] != "assistant" || nodes[1]["rewindable"] != false {
+		t.Fatalf("assistant node = %#v", nodes[1])
+	}
+}
+
+func TestTreeNodesOnlyUserAuthoredTextIsRewindable(t *testing.T) {
+	s, _ := newTestStore(t)
+	if err := s.AppendMessage(map[string]any{"role": "user", "content": "hi"}); err != nil {
+		t.Fatalf("AppendMessage user: %v", err)
+	}
+	if err := s.AppendMessage(map[string]any{
+		"role": "assistant",
+		"content": []any{
+			map[string]any{"type": "text", "text": "I'll run ls."},
+			map[string]any{"type": "tool_use", "id": "call_1", "name": "pty"},
+		},
+	}); err != nil {
+		t.Fatalf("AppendMessage assistant: %v", err)
+	}
+	if err := s.AppendMessage(map[string]any{
+		"role": "user",
+		"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "call_1", "content": "result"},
+		},
+	}); err != nil {
+		t.Fatalf("AppendMessage tool result: %v", err)
+	}
+	nodes := s.TreeNodes()
+	if len(nodes) != 3 {
+		t.Fatalf("nodes = %#v", nodes)
+	}
+	if nodes[0]["type"] != contracts.KernelEventTypeMessage || nodes[0]["rewindable"] != true {
+		t.Fatalf("user text should be rewindable: %#v", nodes[0])
+	}
+	if nodes[1]["role"] != "assistant" || nodes[1]["rewindable"] != false {
+		t.Fatalf("assistant should be visible but not rewindable: %#v", nodes[1])
+	}
+	if nodes[2]["role"] != "user" || nodes[2]["rewindable"] != false {
+		t.Fatalf("tool result user message should not be rewindable: %#v", nodes[2])
+	}
+}
+
+// v2 语义差异：navigate 到分支末尾后 append 不产生新分支（与 v1 SetLeaf 同文件
+// 追加等价）；树中没有 leaf 节点行，分支按注册顺序分组。
+func TestStoreV2TreeNodesMatchesRewindBranches(t *testing.T) {
+	s, _ := newTestStore(t)
+	appendTurn := func(text string) (userID string, assistantID string) {
+		t.Helper()
+		if err := s.AppendMessage(map[string]any{"role": "user", "content": text}); err != nil {
+			t.Fatalf("AppendMessage user %q: %v", text, err)
+		}
+		userID = s.LeafID()
+		if err := s.AppendMessage(map[string]any{"role": "assistant", "content": "answer " + text}); err != nil {
+			t.Fatalf("AppendMessage assistant %q: %v", text, err)
+		}
+		assistantID = s.LeafID()
+		return userID, assistantID
+	}
+	rows := func() []string {
+		t.Helper()
+		var out []string
+		for _, node := range s.TreeNodes() {
+			parent, _ := node["parentId"].(string)
+			role, _ := node["role"].(string)
+			active := ""
+			if node["active"] == true || node["activePath"] == true {
+				active = "+"
+			}
+			out = append(out, role+":"+parent+":"+active+":"+node["preview"].(string))
+		}
+		return out
+	}
+
+	u1, a1 := appendTurn("1")
+	u2, a2 := appendTurn("2")
+	if got := rows(); !equalStringSlices(got, []string{
+		"user::+:1",
+		"assistant:" + u1 + ":+:answer 1",
+		"user:" + a1 + ":+:2",
+		"assistant:" + u2 + ":+:answer 2",
+	}) {
+		t.Fatalf("linear tree rows = %#v", got)
+	}
+
+	if _, err := s.Navigate(a1); err != nil {
+		t.Fatalf("Navigate a1: %v", err)
+	}
+	ua, aa := appendTurn("a")
+	ub, _ := appendTurn("b")
+	if got := rows(); !equalStringSlices(got, []string{
+		"user::+:1",
+		"assistant:" + u1 + ":+:answer 1",
+		"user:" + a1 + "::2",
+		"assistant:" + u2 + "::answer 2",
+		"user:" + a1 + ":+:a",
+		"assistant:" + ua + ":+:answer a",
+		"user:" + aa + ":+:b",
+		"assistant:" + ub + ":+:answer b",
+	}) {
+		t.Fatalf("rewind branch rows = %#v", got)
+	}
+
+	// a2 是 main 末尾：navigate 到末尾 + append 留在 main（不分叉）
+	if _, err := s.Navigate(a2); err != nil {
+		t.Fatalf("Navigate a2: %v", err)
+	}
+	u3, _ := appendTurn("3")
+	if got := rows(); !equalStringSlices(got, []string{
+		"user::+:1",
+		"assistant:" + u1 + ":+:answer 1",
+		"user:" + a1 + ":+:2",
+		"assistant:" + u2 + ":+:answer 2",
+		"user:" + a2 + ":+:3",
+		"assistant:" + u3 + ":+:answer 3",
+		"user:" + a1 + "::a",
+		"assistant:" + ua + "::answer a",
+		"user:" + aa + "::b",
+		"assistant:" + ub + "::answer b",
+	}) {
+		t.Fatalf("tail navigate rows = %#v", got)
+	}
+
+	if _, err := s.Navigate(a1); err != nil {
+		t.Fatalf("Navigate a1 again: %v", err)
+	}
+	uA, _ := appendTurn("A")
+	if got := rows(); !equalStringSlices(got, []string{
+		"user::+:1",
+		"assistant:" + u1 + ":+:answer 1",
+		"user:" + a1 + "::2",
+		"assistant:" + u2 + "::answer 2",
+		"user:" + a2 + "::3",
+		"assistant:" + u3 + "::answer 3",
+		"user:" + a1 + "::a",
+		"assistant:" + ua + "::answer a",
+		"user:" + aa + "::b",
+		"assistant:" + ub + "::answer b",
+		"user:" + a1 + ":+:A",
+		"assistant:" + uA + ":+:answer A",
+	}) {
+		t.Fatalf("second rewind branch rows = %#v", got)
+	}
+}
+
+func TestStoreV2RuntimeStateMergesOptionsOnActivePath(t *testing.T) {
+	s, _ := newTestStore(t)
+	temp := 0.2
+	base := contracts.ModelConfig{
+		Model: "base-model",
+		Options: contracts.ModelOptions{
+			MaxTokens: 100,
+			Sampling:  contracts.Sampling{Temperature: &temp},
+		},
+	}
+	if err := s.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("AppendMessage root: %v", err)
+	}
+	rootID := s.LeafID()
+	if err := s.AppendModelChange("branch-a-model", 0); err != nil {
+		t.Fatalf("AppendModelChange branch a: %v", err)
+	}
+	if _, err := s.Navigate(rootID); err != nil {
+		t.Fatalf("Navigate: %v", err)
+	}
+	enabled := true
+	if err := s.AppendModelOptionsChange(contracts.ModelOptions{
+		MaxTokens: 200,
+		Reasoning: contracts.Reasoning{
+			Enabled:      &enabled,
+			Effort:       "high",
+			BudgetTokens: 128,
+		},
+	}); err != nil {
+		t.Fatalf("AppendModelOptionsChange: %v", err)
+	}
+	state := s.RuntimeState(base)
+	if state.Model != "base-model" {
+		t.Fatalf("model = %q, want base-model from active path", state.Model)
+	}
+	if state.Options.MaxTokens != 200 || state.Options.Reasoning.Enabled == nil || !*state.Options.Reasoning.Enabled || state.Options.Reasoning.Effort != "high" {
+		t.Fatalf("options = %#v", state.Options)
+	}
+	if state.Options.Sampling.Temperature == nil || *state.Options.Sampling.Temperature != temp {
+		t.Fatalf("base sampling not preserved: %#v", state.Options.Sampling)
+	}
+}
+
+func equalStringSlices(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
+}
