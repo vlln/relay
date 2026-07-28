@@ -2,7 +2,7 @@
 title: Plan 01 — contracts：record/manifest 类型化 struct
 description: 在 internal/contracts 定义 v2 类型化 record（5 种 payload）与 manifest struct，JSON round-trip 测试钉住字段契约（AR-001/AR-002 编译期部分）。
 type: plan
-status: pending
+status: done
 created: 2026-07-28T13:10:00Z
 ---
 
