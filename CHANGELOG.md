@@ -2,6 +2,26 @@
 
 All notable changes to relay are documented here.
 
+## v0.2.1 - 2026-07-29
+
+Hotfix for the v0.2.0 release pipeline. The `v0.2.0` tag was withdrawn before
+any artifacts were published (release workflows failed on their first real
+run); this patch carries the same changes with a working pipeline.
+
+### Fixed
+
+- Release workflows: remove leftover provider-gateway build/publish legs (the
+  module was dropped in this release) that failed every binary and image job.
+- Release binaries matrix: drop the windows-amd64 target. `internal/ipc`
+  relies on Unix process APIs (`Socketpair`, `Wait4`, process groups), so
+  Windows builds never succeeded; Windows support is now tracked as backlog
+  work instead of a broken artifact.
+- Container image: bump the Go toolchain to 1.26.5 (go.mod and Dockerfile) to
+  clear CRITICAL/HIGH stdlib CVEs found by the release image vulnerability
+  scan.
+- CI: add a cross-compile gate for all release targets so matrix breakage is
+  caught before tagging.
+
 ## v0.2.0 - 2026-07-29
 
 This release replaces the session storage model with a multi-branch records +
