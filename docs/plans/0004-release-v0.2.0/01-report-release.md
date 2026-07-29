@@ -18,7 +18,7 @@ created: 2026-07-29T05:30:00Z
 |----|------|------|
 | 全量测试 | `make test`（10 包含黑盒 e2e） | [PASS] |
 | 构建制品 + 核心命令冒烟 | `make quickstart`（构建 + 临时 HOME + 假模型 print 回合） | [PASS] 输出 "You said: hello relay" |
-| 容器镜像构建 + 冒烟 | `make verify-container-build` | 待回填 |
+| 容器镜像构建 + 冒烟 | `make verify-container-build` | [PASS] relay:local 构建成功，缺 profile 报错冒烟符合预期 |
 
 ## production 发布
 
