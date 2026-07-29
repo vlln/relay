@@ -137,6 +137,16 @@ func newE2EEnv(t *testing.T, texts ...string) *e2eEnv {
 	if out, err := cp.CombinedOutput(); err != nil {
 		t.Fatalf("copy agent profiles: %v\n%s", err, out)
 	}
+	// agents/base 引用 skill bio-reproducer（不随仓库分发）。在临时 RELAY_HOME
+	// 提供最小 stub，避免 skill 解析依赖宿主机的 ~/.relay/skills（非 hermetic）。
+	skillDir := filepath.Join(home, "skills", "bio-reproducer")
+	if err := os.MkdirAll(skillDir, 0755); err != nil {
+		t.Fatalf("mkdir stub skill: %v", err)
+	}
+	stubSkill := "---\nname: bio-reproducer\ndescription: e2e stub for the base profile's skill reference\n---\nstub\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(stubSkill), 0644); err != nil {
+		t.Fatalf("write stub skill: %v", err)
+	}
 
 	fm := newFakeModelServer(t, texts...)
 	registry := map[string]any{
