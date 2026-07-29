@@ -6,7 +6,7 @@ SYSTEM_TEST 阶段，BL-0001 存储 v2 的系统级验证。依据：[AC-0002](.
 
 | 编号 | 任务 | Plan | Report | 状态 |
 |------|------|------|--------|------|
-| 01 | 黑盒 e2e 基建 + AC-0002 六组场景执行 + 测试报告 | [01-plan](01-plan-e2e-harness.md) | 01-report | pending |
+| 01 | 黑盒 e2e 基建 + AC-0002 六组场景执行 + 测试报告 | [01-plan](01-plan-e2e-harness.md) | [01-report](01-report-e2e.md) | done |
 
 ## 测试层实例化（CLI 工具）
 

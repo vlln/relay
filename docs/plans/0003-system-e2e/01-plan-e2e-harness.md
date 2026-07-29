@@ -2,7 +2,7 @@
 title: Plan 01 — 黑盒 e2e 基建 + AC-0002 六组场景执行
 description: 新建 tests/e2e 包：go build 二进制 + httptest 假模型服务（openai-responses SSE）+ 临时 RELAY_HOME + rpc 模式 JSONL 驱动；按 AC-0002 六组执行黑盒场景（record 纯净度、rewind/navigate/edit、隐式分叉、fork、configure/崩溃恢复、协议兼容/旧布局拒绝）；产出测试报告。
 type: plan
-status: pending
+status: done
 created: 2026-07-29T04:41:00Z
 ---
 
