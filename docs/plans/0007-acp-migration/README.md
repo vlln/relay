@@ -8,7 +8,7 @@ DEVELOP 主容器（迭代 v0.3.0）：BL-0007 ACP 迁移 + BL-0003 fork lineage
 
 | 编号 | 任务 | Plan | Report | 状态 |
 |------|------|------|--------|------|
-| 01 | internal/acp 生产包 + `--mode acp` CLI 接线 + initialize/session/new/session/load | [01-plan](01-plan-acp-core.md) | [01-report](01-report-acp-core.md) | in_progress |
+| 01 | internal/acp 生产包 + `--mode acp` CLI 接线 + initialize/session/new/session/load | [01-plan](01-plan-acp-core.md) | [01-report](01-report-acp-core.md) | done |
 | 02 | session/prompt turn 桥接 + cancel + set_config_option | [02-plan](02-plan-prompt-bridge.md) | [02-report](02-report-prompt-bridge.md) | pending |
 | 03 | `_relay/*` 扩展方法 + `_relay/compaction` + permission 桥接 | [03-plan](03-plan-relay-extensions.md) | [03-report](03-report-relay-extensions.md) | pending |
 | 04 | BL-0003 lineage 写 session id + BL-0006 诊断收缩代码删除 | [04-plan](04-plan-lineage-diagnostics.md) | [04-report](04-report-lineage-diagnostics.md) | pending |

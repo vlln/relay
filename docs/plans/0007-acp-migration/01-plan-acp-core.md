@@ -1,6 +1,6 @@
 ## Plan 01：internal/acp 生产包 + `--mode acp` + initialize/session 生命周期
 
-- **状态**：in_progress
+- **状态**：done
 - **容器**：0007-acp-migration
 - **对应 backlog**：BL-0007（部分：协议骨架 + 会话生命周期）
 
