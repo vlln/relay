@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26.1-bookworm AS build
+FROM golang:1.26.5-bookworm AS build
 WORKDIR /src/relay
 COPY go.mod ./
 RUN go mod download
