@@ -99,7 +99,7 @@ turn 中注入能力放弃。等价操作 = `session/cancel` + 重新 `session/p
 
 ### 错误模型
 
-JSON-RPC 标准错误码（`-32700`/`-32600`/`-32601`/`-32602`/`-32603`）+ ACP 自定义（`-32800` Request cancelled / `-32000` Auth required / `-32002` Resource not found）+ relay 自定义 `-32003` busy（turn 进行中收到 `session/prompt`，旧协议 busy 帧的对应物，落在 JSON-RPC 实现定义段 `-32000`~`-32099` 内）。
+JSON-RPC 标准错误码（`-32700`/`-32600`/`-32601`/`-32602`/`-32603`）+ ACP 自定义（`-32800` Request cancelled / `-32000` Auth required / `-32002` Resource not found）+ relay 自定义 `-32003` busy（turn 进行中收到 `session/prompt`，旧协议 busy 帧的对应物，落在 JSON-RPC 实现定义段 `-32000`~`-32099` 内）。relay 自定义错误码（`-32003`/`-32004`/`-32005`）全表以 [interface/0001-acp.md](../interface/0001-acp.md) 错误码总表为准。
 
 ### 旧协议移除（不并存）
 
@@ -214,3 +214,4 @@ ACP server 仅使用 Go 标准库（`encoding/json`、`bufio`、`io`），不引
 | 2026-07-29 | 独立审查后修订：AR-002 与 `_meta` 示例统一（`relay` 或 `relay/` 前缀）；session/new 幂等语义精化（决策内容 + AR-004）；session/load 重放范围写死为活跃路径投影；set_config_option 括注 wire 以 option id 为键；旧协议移除点名 configure 帧；permission 桥接补 always 语义归属 client | 审查意见 6 条 |
 | 2026-07-29 | AC 审查发现的 ACP 事实修正：set_config_option wire 字段更正为 `configId`（取值为目标 option 的 value id）；`usage_update` 的 `used` 更正为当前上下文占用 token 数（投影口径）并补 `cost` 可选；`agent_message_chunk` 删除不存在的「流式关闭」概念（内核恒定 stream:true），改为「无中间 delta 的响应以单 chunk 整消息发出」；tool_call 状态机补注 ACP v1 ToolCallStatus 仅四态、turn 取消终态发 failed | AC 审查意见 4 条 |
 | 2026-07-29 | 验证段回填：spike/acp-stdlib-server 七项验证全部「可行」（9/9 测试 PASS），标准库手写 ACP server 声明成立 | spike 验证完成 |
+| 2026-07-29 | 错误模型段补注：relay 自定义错误码（-32003/-32004/-32005）全表以 interface/0001-acp.md 错误码总表为准 | interface/0001-acp.md 独立审查修复 |
