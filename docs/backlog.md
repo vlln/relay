@@ -18,3 +18,4 @@
 | BL-0002 | tree ingress 不回 ready 帧：rpc 协议中所有控制类 ingress 均以 ready/error 收尾，唯 tree 只发 tree 帧，同步约定不对称（harness 需特殊处理） | SYSTEM_TEST 0003 黑盒 e2e 发现（v2 前即存在，非回归） | open | — |
 | BL-0003 | fork lineage 的 parentSession 写入会话目录绝对路径而非 session id：manifest 泄漏本地路径、不利于 RELAY_HOME 迁移；字段语义与名字不符（v1 fork header 沿袭行为） | SYSTEM_TEST 0003 黑盒 e2e 发现（v1 沿袭，非回归） | open | — |
 | BL-0005 | Windows 平台支持：release matrix 曾含 windows-amd64，但 internal/ipc 依赖 Unix 进程 API（Socketpair/Wait4/进程组），从未构建成功；v0.2.1 已从矩阵移除，真正的 Windows 适配（ipc 抽象层）需立项 | RELEASE 0004 发布管线失败复盘（hotfix v0.2.1 留档） | open | — |
+| BL-0006 | 移除内核持有的 tool/MCP 调用日志：private/\<component\>/{tools,mcps}/\<name\>/kernel/ 下 stream.jsonl（原始 IPC 帧）与 history.jsonl（call/result/error）不再写入——history 与 records 的 tool_use/tool_result 块重复，协议违规与失败已由 BR-010 落入 records；保留 runtime/artifacts（工具进程自身工作区/stderr，不在 records 中）。不涉及 records/manifest，无需布局版本升级 | 设计评审（会话目录结构讨论，2026-07-29） | open | — |
