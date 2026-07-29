@@ -6,7 +6,7 @@ RELEASE 阶段，存储模型 v2 迭代发布。分支：`release/v0.2.0`（从 
 
 | 编号 | 任务 | Plan | Report | 状态 |
 |------|------|------|--------|------|
-| 01 | staging 冒烟 + production 发布 + 迭代复盘归档 | —（阶段流程直执行） | [01-report](01-report-release.md) | pending |
+| 01 | staging 冒烟 + production 发布 + 迭代复盘归档 | —（阶段流程直执行） | [01-report](01-report-release.md) | done |
 
 ## 形态档案实例化（发布型 CLI）
 

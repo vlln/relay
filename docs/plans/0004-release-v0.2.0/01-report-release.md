@@ -22,11 +22,12 @@ created: 2026-07-29T05:30:00Z
 
 ## production 发布
 
-- 批准：待回填（确认简报 + 人类显式批准）
+- 批准：人类显式批准（对话确认"同意"，2026-07-29）
 - 发布策略：一次性发布（单二进制制品 + 容器镜像，无流量灰度概念）
-- 合并 `release/v0.2.0` → `main` + `develop`；tag `v0.2.0` 打于 main
-- 生产冒烟：待回填（制品安装后核心命令回合）
-- 制品分发：待回填（CI release 工作流）
+- 合并 `release/v0.2.0` → `main`（a1fd0da）+ `develop`（310116b）；tag `v0.2.0` 打于 main；release 分支已删
+- push：main、develop、v0.2.0 已推送 origin（触发 CI main/develop + Release Binaries + Release Image 四个工作流）
+- 生产冒烟：待回填（CI 工作流结论）
+- 制品分发：待回填（Release Binaries / Release Image 工作流）
 
 ## 监控判定与回滚
 
