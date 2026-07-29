@@ -20,3 +20,4 @@
 |------|------|------|---------|
 | [0001](0001-session-kernel.md) | 会话内核验收标准（v1 events.jsonl 模型，已被 0002 取代） | superseded | session / storage |
 | [0002](0002-session-storage-v2.md) | 存储模型 v2 验收标准（ADR-0002） | active | storage / session |
+| [0003](0003-acp-diagnostics.md) | ACP 协议与诊断政策验收标准（ADR-0003 / ADR-0004） | proposed | acp / session / storage |
