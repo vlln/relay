@@ -2,8 +2,8 @@
 
 | 字段 | 值 |
 |------|-----|
-| **当前阶段** | `RELEASE` |
-| **设计评估** | SYSTEM_TEST 闭环（容器 0003-system-e2e：黑盒 e2e 6/6 PASS、付费依赖沙箱验证 PASS、无阻塞级缺陷，BL-0002/0003 录入 backlog）。进入 RELEASE：develop 即为待发布状态 |
+| **当前阶段** | `DESIGN` |
+| **设计评估** | v0.2.1 发布闭环（BL-0001 存储 v2 交付：v0.2.0 管线首跑失败回滚 → hotfix v0.2.1 四工作流全绿、制品核对一致）。进入 DESIGN 新一轮迭代，候选 BL-0002/0003/0005 |
 
 <!-- Agent 中断恢复时，用 git log --oneline --grep="docs(state):\|docs(plan):" 重建上下文。 -->
 
