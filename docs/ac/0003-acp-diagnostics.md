@@ -10,7 +10,7 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 
 ---
 
-# AC-0001: initialize 与能力协商
+# AC-0001: initialize 与能力协商（ADR-0003 initialize 行 / 能力公告节）
 
 ## 正常场景
 
@@ -46,7 +46,7 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0002-N-1 | relay 以 `--mode acp` 启动且启动期未绑定会话（无 `--session`/`--resume`/`--continue`），已完成 initialize；cwd 存在 | 1. client 发送 `session/new`（cwd + mcpServers） | 响应含 `sessionId`（= 进程绑定会话 id）；磁盘上创建对应会话目录（session.json/manifest.json/records/main.jsonl） | 自动化（e2e ACP client harness） |
+| AC-0002-N-1 | relay 以 `--mode acp` 启动且启动期未绑定会话（无 `--session`/`--resume`/`--continue`/`--fork`），已完成 initialize；cwd 存在 | 1. client 发送 `session/new`（cwd + mcpServers） | 响应含 `sessionId`（= 进程绑定会话 id）；磁盘上创建对应会话目录（session.json/manifest.json/records/main.jsonl） | 自动化（e2e ACP client harness） |
 
 ## 边界场景
 
@@ -68,7 +68,7 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 
 ---
 
-# AC-0003: session/load 历史重放
+# AC-0003: session/load 历史重放（ADR-0003 session/load 行）
 
 ## 正常场景
 
@@ -102,14 +102,14 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0004-N-1 | 已绑定会话，模型可用（流式输出开启），无进行中 turn | 1. 发送 `session/prompt`（文本块） | turn 期间收到 ≥1 个 `agent_message_chunk`（流式 delta 期间多个 chunk 共享同一 messageId）与 `usage_update`（`used` = 累计 token，`size` = 上下文窗口）；prompt 响应 `stopReason: "end_turn"` | 自动化（e2e ACP client harness + mock 模型） |
+| AC-0004-N-1 | 已绑定会话，模型可用（流式输出开启），无进行中 turn | 1. 发送 `session/prompt`（文本块） | turn 期间收到 ≥1 个 `agent_message_chunk`（流式 delta 期间多个 chunk 共享同一 messageId）与 `usage_update`（`used` = 当前上下文窗口占用 token 数（投影口径），`size` = 上下文窗口上限）；prompt 响应 `stopReason: "end_turn"` | 自动化（e2e ACP client harness + mock 模型） |
 | AC-0004-N-2 | 同上，模型响应含 tool_use 且工具执行成功 | 1. 发送 `session/prompt` | 事件序列含 `tool_call`（status: pending → in_progress）后接 `tool_call_update`（status: completed，含 content）；状态机不回退（completed/failed 之后无新状态）；响应 `stopReason: "end_turn"` | 自动化（e2e ACP client harness 断言状态序列合法） |
 
 ## 边界场景
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0004-B-1 | profile/注册表配置为流式输出关闭 | 1. 发送 `session/prompt` | assistant 消息以单个 `agent_message_chunk` 承载整消息发出；messageId 语义与流式一致（同一消息同一 id） | 自动化（internal/acp 单测 + mock 模型） |
+| AC-0004-B-1 | mock 模型一次性返回完整响应（无中间 delta） | 1. 发送 `session/prompt` | assistant 消息以单个 `agent_message_chunk` 承载整消息发出；messageId 语义与流式多 chunk 情形一致（同一消息同一 id） | 自动化（internal/acp 单测 + mock 模型） |
 
 ## 异常场景
 
@@ -125,7 +125,7 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 
 ---
 
-# AC-0005: session/cancel
+# AC-0005: session/cancel（ADR-0003 session/cancel 行）
 
 ## 正常场景
 
@@ -149,39 +149,39 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0005-F-1 | turn 进行中且存在未完成工具调用（`tool_call` 已发，in_progress） | 1. 发送 `session/cancel` | 未完成工具调用收到对应 `tool_call_update` 终态（cancelled/failed），不停留在 in_progress；prompt 响应 `stopReason: "cancelled"` | 自动化（e2e ACP client harness） |
+| AC-0005-F-1 | turn 进行中且存在未完成工具调用（`tool_call` 已发，in_progress） | 1. 发送 `session/cancel` | 未完成工具调用收到对应 `tool_call_update` 终态 failed（ACP v1 ToolCallStatus 仅 pending/in_progress/completed/failed，cancelled 标记是 client 本地行为）；prompt 响应 `stopReason: "cancelled"` | 自动化（e2e ACP client harness） |
 
 ---
 
-# AC-0006: session/set_config_option
+# AC-0006: session/set_config_option（ADR-0003 set_config_option 行；wire 字段为 `configId`，区别于 request_permission 应答的 `optionId`）
 
 ## 正常场景
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0006-N-1 | 已绑定会话，model.json 声明了 ≥2 个模型 alias | 1. 发送 `session/set_config_option`，optionId 指向另一有效模型 alias（wire 以 option id 为键，内核归属 category=model） | 活跃分支落一条 `model_change` record（含新 model 与 contextWindow）；client 收到 `config_option_update` 推送；响应含完整配置状态（全部维度当前值） | 自动化（internal/acp 单测 + storage 单测断言 record） |
+| AC-0006-N-1 | 已绑定会话，model.json 声明了 ≥2 个模型 alias | 1. 发送 `session/set_config_option`，configId=目标模型 option 的 value id（指向另一有效模型 alias，内核归属 category=model） | 活跃分支落一条 `model_change` record（含新 model 与 contextWindow）；client 收到 `config_option_update` 推送；响应含完整配置状态（全部维度当前值） | 自动化（internal/acp 单测 + storage 单测断言 record） |
 
 ## 边界场景
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0006-B-1 | 已绑定会话 | 1. 发送 `session/set_config_option`，optionId 指向有效 thought_level（或 model_config）档位（内核归属对应 category） | 落 `model_options_change` record（仅含该维度 options 变更）；未触及维度（模型 alias、其余 options 字段）保持原值；响应含完整配置状态 | 自动化（internal/acp 单测 + storage 单测断言有效定义投影 BR-007） |
+| AC-0006-B-1 | 已绑定会话 | 1. 发送 `session/set_config_option`，configId=有效 thought_level（或 model_config）档位的 value id（内核归属对应 category） | 落 `model_options_change` record（仅含该维度 options 变更）；未触及维度（模型 alias、其余 options 字段）保持原值；响应含完整配置状态 | 自动化（internal/acp 单测 + storage 单测断言有效定义投影 BR-007） |
 
 ## 异常场景
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0006-E-1 | 已绑定会话 | 1. 发送 `session/set_config_option`，optionId 为未知值（未在配置状态中宣告的 option id） | 返回 JSON-RPC 错误；records 不落任何变更 record；有效定义不变 | 自动化（internal/acp 单测） |
+| AC-0006-E-1 | 已绑定会话 | 1. 发送 `session/set_config_option`，configId 为未知值（未在配置状态中宣告的 value id） | 返回 JSON-RPC 错误；records 不落任何变更 record；有效定义不变 | 自动化（internal/acp 单测） |
 
 ## 失败场景
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0006-F-1 | 已绑定会话 | 1. 发送 `session/set_config_option`，optionId 指向未在 model.json 声明的模型 alias | 返回 JSON-RPC 错误；无 `model_change` record 落盘；后续模型请求仍使用原模型 | 自动化（internal/acp 单测 + storage 单测） |
+| AC-0006-F-1 | 已绑定会话 | 1. 发送 `session/set_config_option`，configId 指向未在 model.json 声明的模型 alias 对应的 value id | 返回 JSON-RPC 错误；无 `model_change` record 落盘；后续模型请求仍使用原模型 | 自动化（internal/acp 单测 + storage 单测） |
 
 ---
 
-# AC-0007: `_relay/*` 扩展方法（AR-002）
+# AC-0007: `_relay/*` 扩展方法（ADR-0003 `_relay/*` 扩展方法表）
 
 ## 正常场景
 
@@ -197,7 +197,7 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0007-B-1 | 会话含多条 message | 1. 发送 `_relay/rewind`，targetId=分支首条 user 消息 | manifest HEAD 置为 `{branch: "main", recordId: ""}`（分支起点哨兵）；响应成功；后续 `_relay/tree` 的 activePath 为空 | 自动化（storage 单测 + internal/acp 单测） |
+| AC-0007-B-1 | 会话含多条 message | 1. 发送 `_relay/rewind`，targetId=分支首条 user 消息 | HEAD 状态与 0002 AC-0002-B-1 结论一致（recordId 空串 = 分支起点哨兵，沿分支投影为空）；响应成功；后续 `_relay/tree` 的 activePath 为空 | 自动化（storage 单测 + internal/acp 单测） |
 
 ## 异常场景
 
@@ -249,7 +249,7 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
 | AC-0009-N-1 | 未设 `RELAY_KERNEL_DEBUG`，新会话 | 1. 运行一个完整 turn（含工具调用） | 会话目录下不存在 `kernel/` 目录（含空目录，AR-003）；不存在 `private/**/kernel/stream.jsonl` 与 `private/**/kernel/history.jsonl`；`kernel.log` 存在（始终写入） | 自动化（e2e ACP client harness 断言目录形状） |
-| AC-0009-N-2 | 设 `RELAY_KERNEL_DEBUG=1`，新会话 | 1. 运行一个完整 turn | `kernel/model-stream.jsonl` 被写入且非空；模型出错时 `kernel/model.err.log` 写入 | 自动化（e2e ACP client harness） |
+| AC-0009-N-2 | 设 `RELAY_KERNEL_DEBUG=1`，新会话 | 1. 运行一个完整 turn | `kernel/model-stream.jsonl` 被写入且非空 | 自动化（e2e ACP client harness） |
 
 ## 边界场景
 
@@ -262,13 +262,14 @@ ACP 协议迁移（[ADR-0003](../adr/0003-acp-protocol.md)，BL-0007）、诊断
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0009-E-1 | 分别设 `RELAY_KERNEL_DEBUG` 为 `"0"`、`"true"`、空串（及其他非 `"1"` 取值） | 1. 各运行一个完整 turn | 三种取值均为关闭（ADR-0004：精确匹配 `"1"` 才开启，AR-003）：不创建 `kernel/` 目录与任何文件；turn 完成且 records 与开启时一致 | 自动化（e2e ACP client harness，覆盖 "1"/"0"/"true"/未设置四取值） |
+| AC-0009-E-1 | 分别设 `RELAY_KERNEL_DEBUG` 为 `"0"`、`"true"`、空串 | 1. 各运行一个完整 turn | 三种取值均为关闭（ADR-0004：精确匹配 `"1"` 才开启，AR-003）：不创建 `kernel/` 目录与任何文件；turn 完成且 records 与开启时一致 | 自动化（e2e ACP client harness；本场景覆盖 "0"/"true"/空串，"1" 见 N-2，未设置见 N-1） |
 
 ## 失败场景
 
 | 编号 | 前置条件 | 操作步骤 | 预期结果 | 验证方式 |
 |------|---------|---------|---------|---------|
-| AC-0009-F-1 | 设 `RELAY_KERNEL_DEBUG=1`，会话目录下 `kernel/` 路径不可写（如以只读目录占位） | 1. 运行一个完整 turn | 诊断写失败仅降级（ADR-0004 AR-006）：尝试记 kernel.log，kernel.log 本身写失败则静默丢弃；不向上返回错误、不中断模型/工具循环；turn 主流程完成（prompt 响应 stopReason=end_turn，records 完整落盘） | 自动化（e2e ACP client harness 构造只读目录） |
+| AC-0009-F-1 | 设 `RELAY_KERNEL_DEBUG=1`，会话目录下 `kernel/` 路径不可写（如以只读目录占位） | 1. 运行一个完整 turn | 诊断写失败仅降级（ADR-0004 AR-006）：不向上返回错误、不中断模型/工具循环；turn 主流程完成（prompt 响应 stopReason=end_turn，records 完整落盘） | 自动化（e2e ACP client harness 构造只读目录） |
+| AC-0009-F-2 | 设 `RELAY_KERNEL_DEBUG=1`，mock 模型返回错误 | 1. 运行一个 turn | turn 结束，错误经 BR-010 作为带错误标记的事件落入 records；`kernel/model.err.log` 存在且含错误记录 | 自动化（e2e ACP client harness + 故障模型 mock） |
 
 ---
 

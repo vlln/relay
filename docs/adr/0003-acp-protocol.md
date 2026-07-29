@@ -49,7 +49,7 @@ ACP v1 稳定版（`protocolVersion=1`），JSON-RPC 2.0 / NDJSON / stdio / UTF-
 | `session/load` | 恢复既有会话：重放全部历史为 `session/update` 流（复用存储层路径投影；重放范围为**活跃路径投影**，不含其他分支）；仅当请求 sessionId 等于进程绑定会话时成功，否则回 `-32002` Resource not found；`initialize` 响应宣告 `loadSession` capability |
 | `session/prompt` | 推进一个 turn |
 | `session/cancel` | notification：内核 abort 当前 turn，进行中的 prompt 请求以 `stopReason: "cancelled"` 收尾 |
-| `session/set_config_option` | `category=model` → 落 `model_change` record；`category=model_config`/`thought_level` → 落 `model_options_change` record；响应回完整配置状态（wire 以 option id 为键，category 仅内核侧归属 record 类型，不作为线协议正确性依据） |
+| `session/set_config_option` | `category=model` → 落 `model_change` record；`category=model_config`/`thought_level` → 落 `model_options_change` record；响应回完整配置状态（wire 以 `configId` 为键，取值为目标 option 的 value id；category 仅内核侧归属 record 类型，不作为线协议正确性依据） |
 
 不支持（capability 一律不宣告，未宣告即不支持）：`authenticate`/`logout`、`session/resume`、`session/close`、`session/list`、`session/delete`、`fs/*`、`terminal/*`、`elicitation/*`（relay 工具直接读写本地工作区，不需要 client 代理文件系统与终端）。
 
@@ -79,11 +79,11 @@ ACP v1 稳定版（`protocolVersion=1`），JSON-RPC 2.0 / NDJSON / stdio / UTF-
 
 | 内核事件 | ACP notification |
 |----------|------------------|
-| assistant 消息 | `agent_message_chunk`：流式 delta 期间多个 chunk 共享同一 messageId；流式关闭时单 chunk 承载整消息 |
+| assistant 消息 | `agent_message_chunk`：跟随模型流——流式 delta 期间多个 chunk 共享同一 messageId；无中间 delta 的响应（一次性返回）以单 chunk 整消息发出 |
 | thinking | `agent_thought_chunk` |
-| tool_use 块 | `tool_call` + `tool_call_update` 状态机（pending → in_progress → completed/failed） |
+| tool_use 块 | `tool_call` + `tool_call_update` 状态机（pending → in_progress → completed/failed；ACP v1 ToolCallStatus 仅此四态，turn 取消时 agent 侧终态发 failed，「cancelled」标记是 client 本地行为） |
 | tool_result 块 | `tool_call_update`（status + content） |
-| usage | `usage_update`（`used` = 累计 token，`size` = 上下文窗口） |
+| usage | `usage_update`（`used` = 当前上下文窗口占用 token 数（投影口径），`size` = 上下文窗口上限，`cost` 可选（累计成本）） |
 | 模型/选项变更 | `config_option_update` |
 | 会话名变更 | `session_info_update` |
 | compaction | 扩展 notification `_relay/compaction`（`summary`/`firstKeptEntryId`/`tokensBefore`）——ACP 无此概念，compaction 是 agent 内部行为 |
@@ -204,3 +204,4 @@ ACP server 仅使用 Go 标准库（`encoding/json`、`bufio`、`io`），不引
 |------|---------|----------|
 | 2026-07-29 | 初稿 | BL-0007 DESIGN |
 | 2026-07-29 | 独立审查后修订：AR-002 与 `_meta` 示例统一（`relay` 或 `relay/` 前缀）；session/new 幂等语义精化（决策内容 + AR-004）；session/load 重放范围写死为活跃路径投影；set_config_option 括注 wire 以 option id 为键；旧协议移除点名 configure 帧；permission 桥接补 always 语义归属 client | 审查意见 6 条 |
+| 2026-07-29 | AC 审查发现的 ACP 事实修正：set_config_option wire 字段更正为 `configId`（取值为目标 option 的 value id）；`usage_update` 的 `used` 更正为当前上下文占用 token 数（投影口径）并补 `cost` 可选；`agent_message_chunk` 删除不存在的「流式关闭」概念（内核恒定 stream:true），改为「无中间 delta 的响应以单 chunk 整消息发出」；tool_call 状态机补注 ACP v1 ToolCallStatus 仅四态、turn 取消终态发 failed | AC 审查意见 4 条 |
