@@ -18,16 +18,16 @@ type RecordedToolResult struct {
 }
 
 type eventLogTurnRecorder struct {
-	eventLog *storage.KernelEventLog
+	eventLog *storage.SessionStore
 }
 
 type emittingTurnRecorder struct {
 	inner    TurnRecorder
-	eventLog *storage.KernelEventLog
+	eventLog *storage.SessionStore
 	egress   contracts.EgressSink
 }
 
-func newEmittingTurnRecorder(inner TurnRecorder, eventLog *storage.KernelEventLog, egress contracts.EgressSink) *emittingTurnRecorder {
+func newEmittingTurnRecorder(inner TurnRecorder, eventLog *storage.SessionStore, egress contracts.EgressSink) *emittingTurnRecorder {
 	return &emittingTurnRecorder{
 		inner:    inner,
 		eventLog: eventLog,
@@ -71,7 +71,6 @@ func (r *emittingTurnRecorder) AppendToolResults(results []RecordedToolResult) e
 	r.emitAppended(start)
 	return nil
 }
-
 
 func (r *eventLogTurnRecorder) AppendUser(content any) error {
 	return r.eventLog.AppendMessage(map[string]any{
@@ -124,4 +123,3 @@ func (r *eventLogTurnRecorder) AppendToolResults(results []RecordedToolResult) e
 		"content": blocks,
 	})
 }
-

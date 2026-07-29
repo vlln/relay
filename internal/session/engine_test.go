@@ -46,7 +46,7 @@ func (c *captureEgress) hasEvent(eventType, requestID string) bool {
 type fakeStreamProvider struct {
 	mu                 sync.Mutex
 	callback           func(map[string]any)
-	eventLog           *storage.KernelEventLog
+	eventLog           *storage.SessionStore
 	texts              []string
 	calls              int
 	config             contracts.ModelConfig
@@ -215,16 +215,16 @@ func (p *fakeStreamProvider) requestSnapshot() []*contracts.ModelRequest {
 func newTestEngine(t *testing.T) *KernelEngine {
 	t.Helper()
 	dir := t.TempDir()
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "kernel", "events.jsonl"), "test-session", dir)
+	eventLog, err := storage.NewSessionStore(filepath.Join(dir, "test-session"), "test-session", dir)
 	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
+		t.Fatalf("NewSessionStore: %v", err)
 	}
 	ws := &Workspace{SessionDir: filepath.Join(dir, "test-session"), ProfileDir: dir}
 	provider := &fakeStreamProvider{eventLog: eventLog}
 	engine := &KernelEngine{
 		Workspace: ws,
 		EventLog:  eventLog,
-		Model:  provider,
+		Model:     provider,
 	}
 	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{})
 	return engine
@@ -1238,8 +1238,8 @@ func TestEmitHistoryUsesActivePathAfterRewind(t *testing.T) {
 		t.Fatalf("append ls: %v", err)
 	}
 	callLsID := engine.EventLog.LeafID()
-	if _, err := engine.EventLog.SetLeaf(branchPoint); err != nil {
-		t.Fatalf("SetLeaf: %v", err)
+	if _, err := engine.EventLog.Navigate(branchPoint); err != nil {
+		t.Fatalf("Navigate: %v", err)
 	}
 	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "hi again"}); err != nil {
 		t.Fatalf("append hi again: %v", err)
@@ -1532,6 +1532,79 @@ func TestRunStdinWorkerLoopJSONRewindWithBranchSummary(t *testing.T) {
 	}
 }
 
+// AC-0002-F-1: rewind+summarize 摘要生成失败时跳过摘要（kernel.log 记录原因）、
+// HEAD 移动仍完成、不产生分支文件。
+func TestRunStdinWorkerLoopJSONRewindSummaryFailureFallsBack(t *testing.T) {
+	engine := newTestEngine(t)
+	engine.Workspace.KernelLogFile = filepath.Join(engine.Workspace.SessionDir, "kernel.log")
+	provider := engine.Model.(*fakeStreamProvider)
+	provider.config = contracts.ModelConfig{
+		Model: "main-model",
+		Compaction: contracts.CompactionConfig{
+			Enabled:          true,
+			Model:            "summary-model",
+			MaxTokens:        64,
+			ReserveTokens:    10,
+			KeepRecentTokens: 1,
+			ContextWindow:    128000,
+		},
+	}
+	provider.metadata = map[string]contracts.ModelMetadata{
+		"summary-model": {Model: "summary-model", ContextWindow: 128000},
+	}
+	provider.failGenerateCall = 1 // 摘要调用失败
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "user", "content": "root"}); err != nil {
+		t.Fatalf("append root: %v", err)
+	}
+	rootID := engine.EventLog.LeafID()
+	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "abandoned work"}); err != nil {
+		t.Fatalf("append abandoned: %v", err)
+	}
+	engine.StdinReader = &StdinIngressReader{
+		rawBuffer: []byte(fmt.Sprintf("{\"type\":\"rewind\",\"targetId\":\"%s\",\"summarize\":true}\n", rootID)),
+		eof:       true,
+	}
+	egress := &captureEgress{}
+
+	engine.RunStdinWorkerLoopJSON(egress)
+
+	logBytes, err := os.ReadFile(engine.Workspace.KernelLogFile)
+	if err != nil {
+		t.Fatalf("read kernel.log: %v", err)
+	}
+	if !strings.Contains(string(logBytes), "branch summary skipped") {
+		t.Fatalf("kernel.log missing branch summary skip trace: %q", logBytes)
+	}
+	// HEAD 移动仍完成：egress 推送合成 leaf 事件。
+	var sawLeaf bool
+	for _, event := range egress.events {
+		if event["type"] == contracts.KernelEventTypeLeaf {
+			sawLeaf = true
+		}
+	}
+	if !sawLeaf {
+		t.Fatalf("missing leaf event after fallback rewind: %#v", egress.events)
+	}
+	// 不产生分支文件：records/ 下只有 main.jsonl。
+	branchFiles, err := os.ReadDir(filepath.Join(engine.Workspace.SessionDir, "records"))
+	if err != nil {
+		t.Fatalf("read records dir: %v", err)
+	}
+	if len(branchFiles) != 1 || branchFiles[0].Name() != "main.jsonl" {
+		names := make([]string, 0, len(branchFiles))
+		for _, f := range branchFiles {
+			names = append(names, f.Name())
+		}
+		t.Fatalf("unexpected branch files: %v", names)
+	}
+	// 无 branch_summary record 落盘。
+	for _, entry := range engine.EventLog.Entries() {
+		if entry["type"] == contracts.KernelEventTypeBranchSummary {
+			t.Fatalf("branch summary persisted despite failure: %#v", entry)
+		}
+	}
+}
+
 func TestSummarizeBranchUsesCommonAncestorSegment(t *testing.T) {
 	engine := newTestEngine(t)
 	provider := engine.Model.(*fakeStreamProvider)
@@ -1556,7 +1629,7 @@ func TestSummarizeBranchUsesCommonAncestorSegment(t *testing.T) {
 		t.Fatalf("append target: %v", err)
 	}
 	targetID := engine.EventLog.LeafID()
-	if _, err := engine.EventLog.SetLeaf(rootID); err != nil {
+	if _, err := engine.EventLog.Navigate(rootID); err != nil {
 		t.Fatalf("rewind root: %v", err)
 	}
 	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "abandoned branch"}); err != nil {
@@ -1639,7 +1712,7 @@ func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
 	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "abandoned"}); err != nil {
 		t.Fatalf("append abandoned: %v", err)
 	}
-	if _, err := engine.EventLog.SetLeaf(rootID); err != nil {
+	if _, err := engine.EventLog.Navigate(rootID); err != nil {
 		t.Fatalf("rewind root: %v", err)
 	}
 	if err := engine.EventLog.AppendMessage(map[string]any{"role": "assistant", "content": "kept"}); err != nil {
@@ -1669,12 +1742,13 @@ func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
 	if newSessionID == "" || activeLeafID == "" || forkEvent["sourceEntryId"] != targetID {
 		t.Fatalf("fork event = %#v", forkEvent)
 	}
-	newLog, err := storage.NewKernelEventLog(filepath.Join(filepath.Dir(engine.Workspace.SessionDir), newSessionID, "events.jsonl"), newSessionID, "")
+	newLog, err := storage.OpenSessionStore(filepath.Join(filepath.Dir(engine.Workspace.SessionDir), newSessionID))
 	if err != nil {
-		t.Fatalf("load fork event log: %v", err)
+		t.Fatalf("load fork session store: %v", err)
 	}
 	header := newLog.Header()
-	if header["parentSession"] != engine.Workspace.SessionDir || header["forkedFromEntryId"] != targetID {
+	lineage, _ := header["lineage"].(map[string]any)
+	if lineage["parentSession"] != engine.Workspace.SessionDir || lineage["atRecordId"] != targetID {
 		t.Fatalf("fork header = %#v", header)
 	}
 	if newLog.ActiveLeafID() != activeLeafID {
@@ -1715,15 +1789,15 @@ func newForkTestEngine(t *testing.T) *KernelEngine {
 	if err != nil {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
-	eventLog, err := storage.NewKernelEventLog(ws.KernelEventsFile, "source-session", dir)
+	eventLog, err := storage.NewSessionStore(sessionDir, "source-session", dir)
 	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
+		t.Fatalf("NewSessionStore: %v", err)
 	}
 	provider := &fakeStreamProvider{}
 	engine := &KernelEngine{
 		Workspace:   ws,
 		EventLog:    eventLog,
-		Model:    provider,
+		Model:       provider,
 		StdinReader: NewStdinIngressReader(),
 	}
 	engine.Runner = NewTurnRunner(ws, eventLog, provider, &SessionToolRegistry{})
@@ -1755,12 +1829,14 @@ func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 	if !sawSessionInfo {
 		t.Fatalf("missing session_info event: %#v", egress.events)
 	}
+	// v2: session_info 不落盘为 record（ADR-0002）——name 写入 manifest，
+	// records 与 tree 均不含 session_info 节点。
 	entries := engine.EventLog.Entries()
-	if len(entries) != 1 || entries[0]["type"] != contracts.KernelEventTypeSessionInfo {
-		t.Fatalf("entries = %#v", entries)
+	if len(entries) != 0 {
+		t.Fatalf("session_info must not persist a record, entries = %#v", entries)
 	}
-	if entries[0]["id"] == "info-1" {
-		t.Fatalf("wire request id leaked into event log entry: %#v", entries[0])
+	if name := engine.EventLog.Name(); name != "Renamed session" {
+		t.Fatalf("manifest name = %q, want %q", name, "Renamed session")
 	}
 	var tree map[string]any
 	for _, event := range egress.events {
@@ -1772,7 +1848,7 @@ func TestRunStdinWorkerLoopJSONSessionInfo(t *testing.T) {
 		t.Fatalf("missing tree event: %#v", egress.events)
 	}
 	nodes, _ := tree["nodes"].([]map[string]any)
-	if len(nodes) != 1 || nodes[0]["type"] != contracts.KernelEventTypeSessionInfo {
+	if len(nodes) != 0 {
 		t.Fatalf("tree nodes = %#v", tree["nodes"])
 	}
 }
@@ -1993,7 +2069,7 @@ func TestRunIngressEventLoopSteerAppendsMessageAfterToolResultsAndContinuesTurn(
 	}
 	last := second.Messages[len(second.Messages)-1]
 	lastTxt, _ := last.TextContent()
-		if last.Role != "user" || lastTxt != "adjust course" {
+	if last.Role != "user" || lastTxt != "adjust course" {
 		t.Fatalf("last provider message = %#v", last)
 	}
 }
@@ -2083,7 +2159,7 @@ func TestRunStdinWorkerLoopJSONRuntimeStateChangesAffectProviderRequest(t *testi
 	for _, event := range egress.events {
 		switch event["type"] {
 		case contracts.KernelEventTypeModelChange:
-			sawModel = event["model"] == "runtime-model" && event["contextWindow"] == 64000
+			sawModel = event["model"] == "runtime-model" && event["contextWindow"] == float64(64000)
 		case contracts.KernelEventTypeOptionsChange:
 			sawOptions = true
 		}

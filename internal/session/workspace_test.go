@@ -24,8 +24,11 @@ func TestNewWorkspaceCreatesSessionMetadataAndRootEventLogPath(t *testing.T) {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
 
-	if w.KernelEventsFile != filepath.Join(sessionDir, "events.jsonl") {
-		t.Fatalf("KernelEventsFile = %q", w.KernelEventsFile)
+	if w.ManifestFile != filepath.Join(sessionDir, "manifest.json") {
+		t.Fatalf("ManifestFile = %q", w.ManifestFile)
+	}
+	if w.RecordsDir != filepath.Join(sessionDir, "records") {
+		t.Fatalf("RecordsDir = %q", w.RecordsDir)
 	}
 	if w.KernelLogFile != filepath.Join(sessionDir, "kernel.log") {
 		t.Fatalf("KernelLogFile = %q", w.KernelLogFile)
@@ -109,7 +112,7 @@ func TestNewWorkspaceResumesProfileByHashFromCacheRoot(t *testing.T) {
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":2,"effectiveProfileHash":"hash123"}`)
+	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":3,"effectiveProfileHash":"hash123"}`)
 
 	resumed, err := NewWorkspace("", sessionDir)
 	if err != nil {
@@ -134,7 +137,7 @@ func TestNewWorkspaceRejectsEffectiveProfilePathHashMismatch(t *testing.T) {
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":2,"effectiveProfile":"`+profileDir+`","effectiveProfileHash":"other"}`)
+	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":3,"effectiveProfile":"`+profileDir+`","effectiveProfileHash":"other"}`)
 
 	_, err := NewWorkspace("", sessionDir)
 	if err == nil || !strings.Contains(err.Error(), "does not match hash") {
@@ -192,5 +195,21 @@ func assertTextNotContains(t *testing.T, haystack, needle string) {
 	t.Helper()
 	if strings.Contains(haystack, needle) {
 		t.Fatalf("expected %q not to contain %q", haystack, needle)
+	}
+}
+
+// AC-0006-E-1: 旧布局（version 2 + events.jsonl）会话以 v2 存储二进制打开时报错，不做迁移。
+func TestNewWorkspaceRejectsLegacyLayoutV2(t *testing.T) {
+	root := t.TempDir()
+	sessionDir := filepath.Join(root, "sessions", "legacy")
+	if err := os.MkdirAll(sessionDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(sessionDir, "session.json"), `{"version":2,"effectiveProfileHash":"hash123"}`)
+	writeFile(t, filepath.Join(sessionDir, "events.jsonl"), "{}\n")
+
+	_, err := NewWorkspace("", sessionDir)
+	if err == nil || !strings.Contains(err.Error(), "unsupported session layout version") {
+		t.Fatalf("err = %v, want unsupported layout version", err)
 	}
 }

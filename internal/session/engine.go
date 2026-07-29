@@ -17,7 +17,7 @@ import (
 // event log, tool registry, model runtime, and turn runner for a single session.
 type KernelEngine struct {
 	Workspace      *Workspace
-	EventLog       *storage.KernelEventLog
+	EventLog       *storage.SessionStore
 	Model          streamModelRuntime
 	Tools          *SessionToolRegistry
 	Runner         *TurnRunner
@@ -62,9 +62,9 @@ func NewKernelEngine(profilePath, sessionPath string) (*KernelEngine, error) {
 
 	sessionID := filepath.Base(sessionPath)
 	cwd, _ := os.Getwd()
-	eventLog, err := storage.NewKernelEventLog(ws.KernelEventsFile, sessionID, cwd)
+	eventLog, err := openOrCreateSessionStore(ws, sessionID, cwd)
 	if err != nil {
-		return nil, fmt.Errorf("create event log: %w", err)
+		return nil, fmt.Errorf("open session store: %w", err)
 	}
 
 	return &KernelEngine{
@@ -72,6 +72,33 @@ func NewKernelEngine(profilePath, sessionPath string) (*KernelEngine, error) {
 		EventLog:    eventLog,
 		StdinReader: NewStdinIngressReader(),
 	}, nil
+}
+
+// openOrCreateSessionStore opens an existing v2 store or creates a new one.
+// Recoverable inconsistencies found on open are written to kernel.log.
+func openOrCreateSessionStore(ws *Workspace, sessionID, cwd string) (*storage.SessionStore, error) {
+	if _, err := os.Stat(ws.ManifestFile); err == nil {
+		store, err := storage.OpenSessionStore(ws.SessionDir)
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range store.Warnings() {
+			appendKernelLog(ws.KernelLogFile, "storage recovery: "+w)
+		}
+		return store, nil
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("inspect manifest: %w", err)
+	}
+	return storage.NewSessionStore(ws.SessionDir, sessionID, cwd)
+}
+
+func appendKernelLog(path, message string) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	f.WriteString(strings.TrimRight(message, "\n") + "\n")
 }
 
 // Init starts tool runtimes and creates the model runtime and turn runner.
@@ -202,12 +229,7 @@ func (e *KernelEngine) sessionStartSource() string {
 }
 
 func (e *KernelEngine) traceKernelEvent(message string) {
-	f, err := os.OpenFile(e.Workspace.KernelLogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	f.WriteString(strings.TrimRight(message, "\n") + "\n")
+	appendKernelLog(e.Workspace.KernelLogFile, message)
 }
 
 // EmitHistory replays active-path entries from the event log as egress events.

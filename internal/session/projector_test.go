@@ -17,9 +17,9 @@ func TestContextProjectorAppliesRuntimeState(t *testing.T) {
 	if err := os.WriteFile(systemFile, []byte("System.\n"), 0644); err != nil {
 		t.Fatalf("write system: %v", err)
 	}
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	eventLog, err := storage.NewSessionStore(dir, "session", dir)
 	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
+		t.Fatalf("NewSessionStore: %v", err)
 	}
 	if err := eventLog.AppendMessage(map[string]any{"role": "user", "content": "hello"}); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
@@ -61,9 +61,9 @@ func TestContextProjectorAppliesRuntimeState(t *testing.T) {
 
 func TestContextProjectorNormalizesToolsToNeutralParameters(t *testing.T) {
 	dir := t.TempDir()
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	eventLog, err := storage.NewSessionStore(dir, "session", dir)
 	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
+		t.Fatalf("NewSessionStore: %v", err)
 	}
 	req, err := (&ContextProjector{
 		EventLog:    eventLog,
@@ -90,9 +90,9 @@ func TestContextProjectorNormalizesToolsToNeutralParameters(t *testing.T) {
 
 func TestContextProjectorPrependsRunContextMessages(t *testing.T) {
 	dir := t.TempDir()
-	eventLog, err := storage.NewKernelEventLog(filepath.Join(dir, "events.jsonl"), "session", dir)
+	eventLog, err := storage.NewSessionStore(dir, "session", dir)
 	if err != nil {
-		t.Fatalf("NewKernelEventLog: %v", err)
+		t.Fatalf("NewSessionStore: %v", err)
 	}
 	if err := eventLog.AppendMessage(map[string]any{"role": "user", "content": "hello"}); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
@@ -104,11 +104,14 @@ func TestContextProjectorPrependsRunContextMessages(t *testing.T) {
 		ModelConfig: contracts.ModelConfig{Model: "base-model"},
 		RunContext: []contracts.ContextMessage{{
 			Role: "user",
-			Content: func() json.RawMessage { data, _ := json.Marshal([]map[string]any{{
-				"type":    "run_context",
-				"source":  "SessionStart",
-				"content": "run context",
-			}}); return data }(),
+			Content: func() json.RawMessage {
+				data, _ := json.Marshal([]map[string]any{{
+					"type":    "run_context",
+					"source":  "SessionStart",
+					"content": "run context",
+				}})
+				return data
+			}(),
 		}},
 	}).BuildModelRequest()
 	if err != nil {
