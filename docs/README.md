@@ -2,8 +2,8 @@
 
 | 字段 | 值 |
 |------|-----|
-| **当前阶段** | `SYSTEM_TEST` |
-| **设计评估** | DEVELOP 闭环（容器 0002-storage-v2：BL-0001 存储 v2 实施完成并合并 develop，24 条 AC 验收通过，验收审查补录 AC-0002-F-1 用例）。进入 SYSTEM_TEST：提测门禁对照 AC-0002 六个 AC 组 |
+| **当前阶段** | `RELEASE` |
+| **设计评估** | SYSTEM_TEST 闭环（容器 0003-system-e2e：黑盒 e2e 6/6 PASS、付费依赖沙箱验证 PASS、无阻塞级缺陷，BL-0002/0003 录入 backlog）。进入 RELEASE：develop 即为待发布状态 |
 
 <!-- Agent 中断恢复时，用 git log --oneline --grep="docs(state):\|docs(plan):" 重建上下文。 -->
 
