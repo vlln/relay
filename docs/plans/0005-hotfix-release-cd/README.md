@@ -6,7 +6,7 @@ RELEASE 阶段 hotfix：v0.2.0 发布管线失败的修复。分支：`hotfix/v0
 
 | 编号 | 任务 | Plan | Report | 状态 |
 |------|------|------|--------|------|
-| 01 | 发布管线修复（CD 残留 + windows 矩阵 + trivy CVE + CI 门禁） | —（hotfix 快速通道） | 01-report（并入 [0004 Report](../0004-release-v0.2.0/01-report-release.md) 监控判定节） | pending |
+| 01 | 发布管线修复（CD 残留 + windows 矩阵 + trivy CVE + CI 门禁） | —（hotfix 快速通道） | 01-report（并入 [0004 Report](../0004-release-v0.2.0/01-report-release.md) 监控判定节） | done（v0.2.1 四工作流全绿，制品核对一致） |
 
 ## 失败分类（判定结论 + 依据）
 
