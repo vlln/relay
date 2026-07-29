@@ -30,7 +30,7 @@ jobs:
           cache-dependency-path: go.mod
 
       - name: gofmt check
-        run: test -z "$(gofmt -l cmd internal)"
+        run: test -z "$(gofmt -l cmd internal tests)"
 
       - name: Test
         run: go test ./...
@@ -40,6 +40,13 @@ jobs:
 
       - name: Build relay
         run: go build -o relay ./cmd/relay
+
+      - name: Cross-compile release targets
+        run: |
+          set -euo pipefail
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 go build ./...
+          done
 
   containers:
     name: Containers
