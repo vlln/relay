@@ -10,10 +10,6 @@ on:
         description: "Relay runtime container image name, without registry"
         required: false
         default: "relay-go"
-      gateway_image_name:
-        description: "Provider Gateway container image name, without registry"
-        required: false
-        default: "relay-provider-gateway"
 
 permissions:
   contents: read
@@ -38,12 +34,6 @@ jobs:
             dockerfile: Dockerfile
             context: .
             smoke_target: verify-relay-container-build
-          - id: provider-gateway
-            input: gateway_image_name
-            default_name: relay-provider-gateway
-            dockerfile: provider-gateway/Dockerfile
-            context: provider-gateway
-            smoke_target: verify-gateway-container-build
 
     steps:
       - name: Checkout
@@ -56,7 +46,6 @@ jobs:
           MATRIX_INPUT: ${{ matrix.image.input }}
           DEFAULT_NAME: ${{ matrix.image.default_name }}
           KERNEL_IMAGE_NAME: ${{ github.event.inputs.image_name }}
-          GATEWAY_IMAGE_NAME: ${{ github.event.inputs.gateway_image_name }}
         run: |
           set -euo pipefail
           image_name="$DEFAULT_NAME"
@@ -64,11 +53,6 @@ jobs:
             image_name)
               if [ -n "${KERNEL_IMAGE_NAME:-}" ]; then
                 image_name="$KERNEL_IMAGE_NAME"
-              fi
-              ;;
-            gateway_image_name)
-              if [ -n "${GATEWAY_IMAGE_NAME:-}" ]; then
-                image_name="$GATEWAY_IMAGE_NAME"
               fi
               ;;
             *)
