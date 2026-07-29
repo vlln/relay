@@ -15,3 +15,5 @@
 | 编号 | 需求 | 来源 | 状态 | 去向 |
 |------|------|------|------|------|
 | BL-0001 | 存储模型 v2：多分支目录（records/ 纯数据 + manifest 管 HEAD/分支/状态），数据与指针分离，record schema 类型化 | 架构债（对标 harness-adapter ADR-0006，见 [relay-v2-research.md](relay-v2-research.md)） | planned | 首轮增量迭代（DESIGN：ADR-0002） |
+| BL-0002 | tree ingress 不回 ready 帧：rpc 协议中所有控制类 ingress 均以 ready/error 收尾，唯 tree 只发 tree 帧，同步约定不对称（harness 需特殊处理） | SYSTEM_TEST 0003 黑盒 e2e 发现（v2 前即存在，非回归） | open | — |
+| BL-0003 | fork lineage 的 parentSession 写入会话目录绝对路径而非 session id：manifest 泄漏本地路径、不利于 RELAY_HOME 迁移；字段语义与名字不符（v1 fork header 沿袭行为） | SYSTEM_TEST 0003 黑盒 e2e 发现（v1 沿袭，非回归） | open | — |

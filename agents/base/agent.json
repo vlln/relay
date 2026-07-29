@@ -1,6 +1,5 @@
 {
   "name": "base",
   "description": "Base runnable relay agent profile aligned with pi's four core coding tools.",
-  "version": "2026-06-18",
-  "skills": ["bio-reproducer"]
+  "version": "2026-06-18"
 }

@@ -64,12 +64,12 @@ func TestMaterializeEffectiveProfileIgnoresUnknownSkillFrontmatterYAML(t *testin
 	effectiveRoot := filepath.Join(root, "effective")
 	agentDir := filepath.Join(agentsRoot, "coder")
 
-	writeFile(t, filepath.Join(agentDir, "agent.json"), `{"name":"coder","skills":["bio-reproducer"]}`)
+	writeFile(t, filepath.Join(agentDir, "agent.json"), `{"name":"coder","skills":["paper-repro"]}`)
 	writeFile(t, filepath.Join(agentDir, "model.json"), `{"model":"test-model"}`)
 	writeFile(t, filepath.Join(agentDir, "SYSTEM.d", "10-base.md"), "Base system.\n")
-	writeFile(t, filepath.Join(skillsRoot, "bio-reproducer", "SKILL.md"), `---
-name: bio-reproducer
-description: Reproduce bioinformatics papers.
+	writeFile(t, filepath.Join(skillsRoot, "paper-repro", "SKILL.md"), `---
+name: paper-repro
+description: Reproduce research papers.
 compatibility: Requires Bash and Python 3.
 metadata:
   skit:
@@ -81,7 +81,7 @@ metadata:
     keywords:
       - reproducibility
 ---
-# Bio-Reproducer
+# Paper-Repro
 `)
 
 	effective, err := MaterializeEffectiveProfileFromScope("coder", ScopeSearchPath{
@@ -93,8 +93,8 @@ metadata:
 	}
 
 	registry := readFile(t, filepath.Join(effective, "registry", "skills.json"))
-	assertContains(t, registry, `"name": "bio-reproducer"`)
-	assertContains(t, registry, `"description": "Reproduce bioinformatics papers."`)
+	assertContains(t, registry, `"name": "paper-repro"`)
+	assertContains(t, registry, `"description": "Reproduce research papers."`)
 }
 
 func TestMaterializeEffectiveProfileChildSkillReferenceOverridesParent(t *testing.T) {
