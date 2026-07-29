@@ -2,8 +2,8 @@
 
 | 字段 | 值 |
 |------|-----|
-| **当前阶段** | `DESIGN` |
-| **设计评估** | v0.2.1 发布闭环（BL-0001 存储 v2 交付：v0.2.0 管线首跑失败回滚 → hotfix v0.2.1 四工作流全绿、制品核对一致）。进入 DESIGN 新一轮迭代，候选 BL-0002/0003/0005 |
+| **当前阶段** | `TEST_INFRA` |
+| **设计评估** | DESIGN 契约冻结（迭代 v0.3.0：BL-0007 ACP 迁移 + BL-0003 lineage 语义 + BL-0006 诊断收缩；Spec v3/AC-0003/interface-0001 active，ADR-0003/0004 accepted，spike/acp-stdlib-server 验证 9/9 PASS）。进入 TEST_INFRA：增量检查 + ACP 测试 harness 搭建 |
 
 <!-- Agent 中断恢复时，用 git log --oneline --grep="docs(state):\|docs(plan):" 重建上下文。 -->
 
