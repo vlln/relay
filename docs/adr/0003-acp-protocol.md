@@ -36,7 +36,7 @@ ACP v1 稳定版（`protocolVersion=1`），JSON-RPC 2.0 / NDJSON / stdio / UTF-
 
 ### 进程模型
 
-**一进程一会话**。CLI `--mode acp` 替换 `--mode rpc`；会话绑定仍在进程启动期完成（`--session`/`--resume`/`--continue`/`--fork`/`--no-session` 语义不变）。`session/new` 每进程只受理一次，第二次及以后回 JSON-RPC 错误。
+**一进程一会话**。CLI `--mode acp` 替换 `--mode rpc`；会话绑定仍在进程启动期完成（`--session`/`--resume`/`--continue`/`--fork`/`--no-session` 语义不变）。`session/new` 每进程只受理一次：进程已绑定会话时，首次 `session/new` 幂等返回绑定会话 id（视为同一次受理）；第二次及以后回 JSON-RPC 错误（错误码留 [interface/0001-acp.md](../interface/0001-acp.md) 定义）。
 
 ### 标准方法支持面
 
@@ -45,11 +45,11 @@ ACP v1 稳定版（`protocolVersion=1`），JSON-RPC 2.0 / NDJSON / stdio / UTF-
 | 方法 | 语义 |
 |------|------|
 | `initialize` | 协议版本协商 + capabilities 双向交换；`authMethods` 回空数组 |
-| `session/new` | 创建会话（进程启动期未绑定时）；每进程只受理一次 |
-| `session/load` | 恢复既有会话：重放全部历史为 `session/update` 流（复用存储层路径投影）；仅当请求 sessionId 等于进程绑定会话时成功，否则回 `-32002` Resource not found；`initialize` 响应宣告 `loadSession` capability |
+| `session/new` | 创建会话；每进程只受理一次：进程已绑定会话时，首次调用幂等返回绑定会话 id（视为同一次受理），第二次及以后回 JSON-RPC 错误（码位留 [interface/0001-acp.md](../interface/0001-acp.md) 定义） |
+| `session/load` | 恢复既有会话：重放全部历史为 `session/update` 流（复用存储层路径投影；重放范围为**活跃路径投影**，不含其他分支）；仅当请求 sessionId 等于进程绑定会话时成功，否则回 `-32002` Resource not found；`initialize` 响应宣告 `loadSession` capability |
 | `session/prompt` | 推进一个 turn |
 | `session/cancel` | notification：内核 abort 当前 turn，进行中的 prompt 请求以 `stopReason: "cancelled"` 收尾 |
-| `session/set_config_option` | `category=model` → 落 `model_change` record；`category=model_config`/`thought_level` → 落 `model_options_change` record；响应回完整配置状态 |
+| `session/set_config_option` | `category=model` → 落 `model_change` record；`category=model_config`/`thought_level` → 落 `model_options_change` record；响应回完整配置状态（wire 以 option id 为键，category 仅内核侧归属 record 类型，不作为线协议正确性依据） |
 
 不支持（capability 一律不宣告，未宣告即不支持）：`authenticate`/`logout`、`session/resume`、`session/close`、`session/list`、`session/delete`、`fs/*`、`terminal/*`、`elicitation/*`（relay 工具直接读写本地工作区，不需要 client 代理文件系统与终端）。
 
@@ -91,7 +91,7 @@ ACP v1 稳定版（`protocolVersion=1`），JSON-RPC 2.0 / NDJSON / stdio / UTF-
 
 ### permission 桥接
 
-PreToolUse hook 返回 ask 决策 → 内核向 client 发 `session/request_permission`，options 四种 kind：`allow_once`/`allow_always`/`reject_once`/`reject_always`；client 回 cancelled（turn 已取消）时按拒绝处理。补上旧协议预留未接线的工具审批通道。
+PreToolUse hook 返回 ask 决策 → 内核向 client 发 `session/request_permission`，options 四种 kind：`allow_once`/`allow_always`/`reject_once`/`reject_always`；client 回 cancelled（turn 已取消）时按拒绝处理。内核不维护 allow_always/reject_always 记忆：「always」语义由 client 自行对后续请求自动应答实现（ACP 原生语义），内核每次 ask 都重新发 `session/request_permission`。补上旧协议预留未接线的工具审批通道。
 
 ### steer 移除
 
@@ -103,7 +103,7 @@ JSON-RPC 标准错误码（`-32700`/`-32600`/`-32601`/`-32602`/`-32603`）+ ACP 
 
 ### 旧协议移除（不并存）
 
-`--mode rpc`、contracts 的 `IngressType*`/`EgressType*` 帧词汇、ingress router、egress sink 的旧帧形状全部删除。interactive / print / stream-json 三种本地模式保留（改从内核事件流渲染）。`tests/e2e` harness 重写为 ACP client。
+`--mode rpc`、contracts 的 `IngressType*`/`EgressType*` 帧词汇（含 configure 帧——其能力由 `session/set_config_option` 承接）、ingress router、egress sink 的旧帧形状全部删除。interactive / print / stream-json 三种本地模式保留（改从内核事件流渲染）。`tests/e2e` harness 重写为 ACP client。
 
 ### 零依赖
 
@@ -189,9 +189,9 @@ ACP server 仅使用 Go 标准库（`encoding/json`、`bufio`、`io`），不引
 | 规则编号 | 规则 | 适用范围 | 违反时如何检出 |
 |----------|------|---------|--------------|
 | AR-001 | 对外线协议只允许 ACP v1 + `_relay/*` 扩展；禁止恢复或新增任何自定义帧协议入口 | cmd/relay、internal/acp | grep 检查无 `--mode rpc` / IngressType / EgressType 残留；e2e 走 ACP client |
-| AR-002 | relay 私有方法必须以 `_` 前缀命名（`_relay/*`）；`_meta` 自定义 key 必须使用 `relay/` 命名空间 | internal/acp | 单元测试遍历方法注册表与 `_meta` 产出断言命名规则；code review |
+| AR-002 | relay 私有方法必须以 `_` 前缀命名（`_relay/*`）；`_meta` 自定义 key 使用 `relay` 或 `relay/` 前缀命名空间 | internal/acp | 单元测试遍历方法注册表与 `_meta` 产出断言命名规则；code review |
 | AR-003 | ACP server 仅使用 Go 标准库，禁止引入第三方 JSON-RPC 或协议库 | internal/acp、go.mod | `go mod tidy` + CI 检查 go.mod 依赖集不增长；import 审查 |
-| AR-004 | `session/new` 每进程只受理一次，第二次及以后必须回 JSON-RPC 错误而非创建新会话 | internal/acp | 单元测试连续两次 `session/new` 断言第二次返回错误 |
+| AR-004 | `session/new` 每进程只受理一次：进程已绑定会话时首次调用幂等返回绑定会话 id；第二次及以后必须回 JSON-RPC 错误而非创建新会话 | internal/acp | 单元测试断言已绑定进程首次 `session/new` 返回绑定会话 id、第二次返回错误 |
 | AR-005 | 未在 `initialize` 响应中宣告 capability 的方法，一律按未支持处理（回 `-32601` 或忽略），禁止静默支持 | internal/acp | 单元测试对未宣告方法发请求断言 `-32601` |
 | AR-006 | `session/update` 事件映射以本 ADR 决策内容表为准；`_relay/compaction` 等扩展 notification 不得混入标准 notification 形状 | internal/acp | e2e 断言事件序列形状；code review |
 | AR-007 | 不提供 turn 中注入；steer 路由与落轨迹逻辑删除后不得复活 | internal/session、internal/acp | grep 检查无 steer 残留；code review |
@@ -203,3 +203,4 @@ ACP server 仅使用 Go 标准库（`encoding/json`、`bufio`、`io`），不引
 | 日期 | 修订内容 | 修订原因 |
 |------|---------|----------|
 | 2026-07-29 | 初稿 | BL-0007 DESIGN |
+| 2026-07-29 | 独立审查后修订：AR-002 与 `_meta` 示例统一（`relay` 或 `relay/` 前缀）；session/new 幂等语义精化（决策内容 + AR-004）；session/load 重放范围写死为活跃路径投影；set_config_option 括注 wire 以 option id 为键；旧协议移除点名 configure 帧；permission 桥接补 always 语义归属 client | 审查意见 6 条 |

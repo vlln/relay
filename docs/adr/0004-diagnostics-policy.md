@@ -35,7 +35,7 @@ harness-adapter 项目对九家 harness 的调研提供了参照：8/9 不持久
 
 ### 模型原始流改 opt-in
 
-环境变量 `RELAY_KERNEL_DEBUG=1` 时，`model-stream.jsonl` 与 `model.err.log` 写入会话目录 `kernel/`；默认关闭，且**不创建文件**。
+环境变量 `RELAY_KERNEL_DEBUG` **精确匹配 `"1"`** 时开启：`model-stream.jsonl` 与 `model.err.log` 写入会话目录 `kernel/`。其他任何取值（含 `"0"`/`"true"`/未设置/空串）均为关闭；关闭时不创建文件。
 
 ### private/ 路径收敛
 
@@ -44,6 +44,10 @@ harness-adapter 项目对九家 harness 的调研提供了参照：8/9 不持久
 ### 诊断区脱离布局版本门禁
 
 `kernel.log`、`kernel/`、`private/`、`shared/` 统一定性为**可丢弃的诊断/工作区**：session.json 的 `version` 只管 `session.json`/`manifest.json`/`records/` 三者的结构与语义。旧会话遗留的本轮删除类文件自然成为死文件——不清理、不报错。
+
+### 诊断写入失败降级
+
+诊断文件（含 `kernel.log`、`kernel/` 下文件）写入失败（如只读目录、磁盘满）仅降级处理：可尝试记入 `kernel.log`，`kernel.log` 本身写失败则静默丢弃。**绝不影响 turn 主流程**——诊断写入路径不得向上返回错误、不得中断模型/工具循环。
 
 ### 判定原则
 
@@ -95,12 +99,14 @@ harness-adapter 项目对九家 harness 的调研提供了参照：8/9 不持久
 - 新增诊断写入有明确判定原则可循，防止诊断文件再度无序增殖。
 - private/ 目录结构简化，移除不可靠的 component 维度。
 - 诊断区脱离版本门禁后，诊断政策调整不再牵连布局版本升级。
+- 诊断写入失败只降级不影响主流程，诊断区所在文件系统异常（只读挂载等）不会击穿会话。
 
 ### 负面
 
 - 未开 `RELAY_KERNEL_DEBUG` 时模型异常无原始流可回溯，只能依赖 records 错误记录与事后复现。
 - 旧会话遗留的 stream/history/model-stream 文件成为死文件，占用磁盘但不清理（可接受，用户可手动删除）。
 - 调试时需要显式设置环境变量并重跑会话，不如 always-on 即取即用。
+- 诊断写入静默降级意味着极端情况下诊断缺失无任何告警信号。
 
 ---
 
@@ -117,10 +123,11 @@ harness-adapter 项目对九家 harness 的调研提供了参照：8/9 不持久
 | 规则编号 | 规则 | 适用范围 | 违反时如何检出 |
 |----------|------|---------|--------------|
 | AR-001 | 禁止写与 records 重复的调用历史：任何 tool/MCP/模型交互数据只落 records/ 一处 | internal/session、internal/ipc 写路径 | grep 检查无 stream.jsonl/history.jsonl 写路径；code review |
-| AR-002 | 新增 always-on 诊断文件必须经本 ADR 修订明确豁免；默认只允许 opt-in 开关后的诊断写入 | 全部内核写路径 | code review；新增文件写点清单核对 |
-| AR-003 | `RELAY_KERNEL_DEBUG` 未开启时，`kernel/` 下不得产生任何文件（含空文件） | internal/session | 单元测试断言默认运行后会话目录无 kernel/ 文件 |
+| AR-002 | 新增 always-on 诊断文件必须经本 ADR 修订明确豁免；默认只允许 opt-in 开关后的诊断写入 | 全部内核写路径 | PR 审查核对新增写文件调用点 + CI grep 白名单 |
+| AR-003 | `RELAY_KERNEL_DEBUG` 精确匹配 `"1"` 才开启；未开启时 `kernel/` 下不得产生任何文件（含空文件） | internal/session | 单元测试覆盖取值 `"1"`/`"0"`/`"true"`/未设置四种情形，断言仅 `"1"` 产生文件 |
 | AR-004 | 诊断区文件（`kernel.log`、`kernel/`、`private/`、`shared/`）不得参与投影、恢复与布局版本门禁；session.json `version` 只管 session.json/manifest.json/records/ | internal/session、internal/storage | 单元测试删除诊断区文件后会话可正常恢复；code review |
 | AR-005 | `private/` 路径固定为 `private/{tools,mcps}/<name>/`，禁止恢复 component 目录层或类似兜底维度 | internal/session/workspace.go | 单元测试断言目录形状；code review |
+| AR-006 | 诊断写入失败仅降级（可尝试记 kernel.log，再失败则静默），不得向上返回错误、不得影响 turn 主流程 | 全部诊断写路径 | 单元测试以只读目录触发写失败，断言 turn 正常完成；code review |
 
 ---
 
@@ -129,3 +136,4 @@ harness-adapter 项目对九家 harness 的调研提供了参照：8/9 不持久
 | 日期 | 修订内容 | 修订原因 |
 |------|---------|----------|
 | 2026-07-29 | 初稿 | BL-0006 DESIGN |
+| 2026-07-29 | 独立审查后修订：AR-002 检出方式改为可执行表述（PR 审查 + CI grep 白名单）；RELAY_KERNEL_DEBUG 语义写死为精确匹配 "1"（AR-003 同步）；新增诊断写入失败降级决策与 AR-006 | 审查意见 3 条 |

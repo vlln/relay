@@ -146,7 +146,7 @@ v1 的 `leaf`/`session_info`/`session` header 三类事件已消除，去向分�
 | BR-009 | caller 接入不入轨迹 | ACP client 接入/离开（进程内一次 ACP 连接） | 接入与离开是 run 级传输事件，只触发 SessionStart/SessionEnd hook，不写入 records/；注入的临时上下文随 run 消散 |
 | BR-010 | 透明执行与失败记录 | 模型调用 / 工具执行 | 内核不解释工具参数与结果；模型、工具、hook 的失败作为带错误标记的事件记入轨迹，不做跨 endpoint fallback、不替部件掩饰失败 |
 | BR-011 | 对外协议唯一为 ACP v1 | 任何 caller 接入 | 线协议为 ACP v1（JSON-RPC 2.0 / NDJSON / stdio），initialize 协商能力与协议版本；relay 私有能力只经 `_relay/*` 扩展方法与 `_meta` 字段暴露；不识别扩展的 client 按规范回 -32601/忽略 notification，获得线性 agent 行为；一进程一会话，`session/new` 每进程只受理一次；**不提供 turn 中注入（v2 及更早的 steer 已放弃），等价操作为 `session/cancel` 后重新 `session/prompt`** |
-| BR-012 | 诊断数据政策 | 任何诊断性写入 | records/ 是工具/模型交互的唯一事实源（含失败，BR-010）；内核不另写 tool/MCP 调用日志；模型原始流（model-stream.jsonl、model.err.log）仅 opt-in debug 开关（环境变量，默认关闭）开启时写入 kernel/；诊断文件不参与投影与恢复 |
+| BR-012 | 诊断数据政策 | 任何诊断性写入 | records/ 是工具/模型交互的唯一事实源（含失败，BR-010）；内核不另写 tool/MCP 调用日志；模型原始流（model-stream.jsonl、model.err.log）仅 opt-in debug 开关（环境变量 `RELAY_KERNEL_DEBUG=1`，精确匹配 "1"，默认关闭）开启时写入 kernel/；诊断文件不参与投影与恢复，写入失败仅降级不影响主流程 |
 
 ---
 
