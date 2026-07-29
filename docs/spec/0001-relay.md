@@ -17,6 +17,12 @@ created: 2026-07-28T07:05:00Z
 
 范围边界：本 Spec 只覆盖内核自身（`relay` runtime 与 CLI）；多 agent 编排、TUI、托管服务属于内核之外的层，不在本 Spec 内（见 [12-orchestration-boundary.md](../design/12-orchestration-boundary.md)）。
 
+**v3 相对 v2 变更摘要**（本轮迭代三件事，需求来源 [backlog](../backlog.md) BL-0003/0006/0007）：
+
+1. **对外协议 ACP 化**（BL-0007）：自定义 ingress/egress 帧协议（含 configure 帧、rpc 模式、steer turn 中注入）整体替换为 ACP v1 + `_relay/*` 扩展方法，新增 US-006、BR-011、模块 `internal/acp`，设计文档 11-kernel-io 相应 superseded。
+2. **诊断日志收缩**（BL-0006）：内核不再写 tool/MCP 调用日志（原 `private/<component>/{tools,mcps}/<name>/kernel/` 下 stream/history）；模型原始流由 always-on 改为 opt-in（原 kernel/ 每会话常驻写入）；private/ 路径收敛；诊断区脱离布局版本门禁。新增 BR-012，会话目录表相应修订。
+3. **fork lineage 语义修正**（BL-0003）：`manifest.lineage.parentSession` 由源会话目录绝对路径改为 session id，遗留路径值仅展示。
+
 本 Spec 是提取与索引，不重复设计细节。各机制的权威描述在 docs/design/：
 
 - 核心命题与边界：[01-what-is-relay.md](../design/01-what-is-relay.md)
@@ -139,7 +145,7 @@ v1 的 `leaf`/`session_info`/`session` header 三类事件已消除，去向分�
 | BR-008 | profile 绑定快照 | 会话创建 | 会话绑定物化后的有效 profile（哈希引用）；源 profile 此后的修改不影响已绑定会话 |
 | BR-009 | caller 接入不入轨迹 | ACP client 接入/离开（进程内一次 ACP 连接） | 接入与离开是 run 级传输事件，只触发 SessionStart/SessionEnd hook，不写入 records/；注入的临时上下文随 run 消散 |
 | BR-010 | 透明执行与失败记录 | 模型调用 / 工具执行 | 内核不解释工具参数与结果；模型、工具、hook 的失败作为带错误标记的事件记入轨迹，不做跨 endpoint fallback、不替部件掩饰失败 |
-| BR-011 | 对外协议唯一为 ACP v1 | 任何 caller 接入 | 线协议为 ACP v1（JSON-RPC 2.0 / NDJSON / stdio），initialize 协商能力与协议版本；relay 私有能力只经 `_relay/*` 扩展方法与 `_meta` 字段暴露；不识别扩展的 client 按规范回 -32601/忽略 notification，获得线性 agent 行为；一进程一会话，`session/new` 每进程只受理一次 |
+| BR-011 | 对外协议唯一为 ACP v1 | 任何 caller 接入 | 线协议为 ACP v1（JSON-RPC 2.0 / NDJSON / stdio），initialize 协商能力与协议版本；relay 私有能力只经 `_relay/*` 扩展方法与 `_meta` 字段暴露；不识别扩展的 client 按规范回 -32601/忽略 notification，获得线性 agent 行为；一进程一会话，`session/new` 每进程只受理一次；**不提供 turn 中注入（v2 及更早的 steer 已放弃），等价操作为 `session/cancel` 后重新 `session/prompt`** |
 | BR-012 | 诊断数据政策 | 任何诊断性写入 | records/ 是工具/模型交互的唯一事实源（含失败，BR-010）；内核不另写 tool/MCP 调用日志；模型原始流（model-stream.jsonl、model.err.log）仅 opt-in debug 开关（环境变量，默认关闭）开启时写入 kernel/；诊断文件不参与投影与恢复 |
 
 ---
@@ -162,7 +168,7 @@ v1 的 `leaf`/`session_info`/`session` header 三类事件已消除，去向分�
 
 | 依赖 | 版本 | 用途 |
 |------|------|------|
-| ACP 协议规范（Agent Client Protocol） | v1（protocolVersion=1） | 对外线协议；规范文档本地参考 `~/references/agent-client-protocol` |
+| ACP 协议规范（Agent Client Protocol） | v1（protocolVersion=1） | 对外线协议；规范仓库 github.com/agentclientprotocol/agent-client-protocol |
 | LLM HTTP 服务（实现 openai-chat / openai-responses / anthropic-messages 三协议之一） | — | 模型推理，经运行时模型注册表解析 |
 | 外部工具运行时进程 | — | 工具能力的实现（JSONL 契约） |
 | 外部 hook 进程 | — | 生命周期干预（七个介入点） |
