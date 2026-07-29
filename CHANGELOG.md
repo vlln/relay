@@ -2,7 +2,19 @@
 
 All notable changes to relay are documented here.
 
-## Unreleased
+## v0.2.0 - 2026-07-29
+
+This release replaces the session storage model with a multi-branch records +
+manifest design, and hardens the rpc protocol and tree egress. **Breaking:**
+sessions created by v0.1.0-beta (layout version 2, `events.jsonl`) are rejected
+on open (`unsupported session layout version`); no migration is provided.
+
+### Added
+
+- Black-box e2e suite (`tests/e2e`): drives the built binary over the rpc
+  JSONL protocol against a hermetic fake model server, covering record purity,
+  rewind/navigate/edit, implicit branching, fork, model-state folding, resume,
+  and legacy-layout rejection.
 
 ### Changed
 
@@ -12,20 +24,27 @@ All notable changes to relay are documented here.
   `manifest.json` holding HEAD and the branch registry. Records are typed
   structs in `internal/contracts`; the legacy `leaf`, `session_info`, and
   `session` header events are eliminated (egress synthesizes them for protocol
-  compatibility). Session layout version bumps to 3; v1/v2 sessions are
-  rejected on open, no migration.
+  compatibility). Session layout version bumps to 3.
 - Rewind/navigate/edit now write only the manifest; message appends write only
   the branch file; the first append after a rewind forks implicitly. Fork
   copies the active path into the new session with recordIds unchanged.
+- rpc loop: steer messages are queued until the turn boundary, aborted turns
+  are classified separately from errors, and the loop continues after aborted
+  turns.
+- Tree egress exposes leaf nodes, restores pi-compatible raw tree output, and
+  projects prompt-only session trees; fork ingress uses the active path.
+
+### Fixed
+
+- Batched tool result messages.
+- Base agent profile no longer references a skill that is not shipped with the
+  repository (fresh installs could fail to start with "skill not found").
+- CI: gofmt gate and develop-branch triggers.
 
 ### Removed
 
 - `internal/storage/eventlog.go` (v1 event log store) and the provider-gateway
   module.
-
-### Fixed
-
-- CI: gofmt gate and develop-branch triggers.
 
 ## v0.1.0-beta - 2026-06-18
 
