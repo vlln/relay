@@ -147,11 +147,19 @@ ACP server 仅使用 Go 标准库（`encoding/json`、`bufio`、`io`），不引
 
 ## 验证
 
-待 spike 验证回填（spike/acp-stdlib-server：标准库手写 JSON-RPC 2.0/NDJSON server 最小骨架，验证 initialize + session/new + session/prompt 单回合 + session/cancel 可达）。
+本 ADR 含「ACP server 仅用 Go 标准库手写可达」的声明，需最小验证代码确认 JSON-RPC 2.0/NDJSON 收发、方法路由与取消语义成立。验证分支 `spike/acp-stdlib-server`（从 develop 拉出，保留不合并，已 push origin）。
 
 | 验证项 | 复现步骤 | 结论 | 经验 | 验证 Branch |
 |--------|---------|------|------|------------|
-| （待回填） | | | | spike/acp-stdlib-server |
+| NDJSON 帧读写 + 非法行回 -32700 | `go test ./internal/acp/ -run TestSpikeNDJSONParseError` | 可行 | 用 `bufio.Reader.ReadBytes` 而非 Scanner（64KB token 上限）；空白行 TrimSpace 跳过；parse error 响应 id=null；每帧解码进新 struct（json.Unmarshal 对缺席字段不清零） | spike/acp-stdlib-server |
+| initialize / session/new 请求-响应 | `go test ./internal/acp/ -run 'TestSpikeInitialize\|TestSpikeSessionNew'` | 可行 | protocolVersion=1 + capabilities 骨架握手成立 | spike/acp-stdlib-server |
+| notification 判别 + 未知方法回 -32601 | `go test ./internal/acp/ -run TestSpikeUnknownMethod` | 可行 | 判别规则：Method 非空+无 id=notification、有 id=request、无 Method+有 id=response；ID 字段用非指针 `json.RawMessage`（`*RawMessage` 下 `"id":null` 与无 id 不可区分）；notification 序列化 id 必须 omitempty | spike/acp-stdlib-server |
+| 并发请求 id 配对 | `go test ./internal/acp/ -run TestSpikeConcurrentIDPairing -race`（20 并发） | 可行 | 单读循环 + per-request goroutine + 写锁串行化 | spike/acp-stdlib-server |
+| session/prompt 流式 chunk + end_turn | `go test ./internal/acp/ -run TestSpikePromptEndTurn` | 可行 | 多 chunk 共享 messageId、全部 chunk 先于响应发出 | spike/acp-stdlib-server |
+| session/cancel 中断进行中 prompt | `go test ./internal/acp/ -run 'TestSpikeCancelInterruptsPrompt\|TestSpikeCancelIdleSessionIsNoop'` | 可行 | cancelCh per-prompt 重建；`close(ch)` 而非 send；空闲 cancel 为 no-op；被中断 prompt 原路响应 stopReason=cancelled | spike/acp-stdlib-server |
+| 双向 agent→client request（permission 桥接） | `go test ./internal/acp/ -run TestSpikeRequestPermissionRoundTrip` | 可行 | pending 配对 key 必须用线上字节形式 `string(rawID)` | spike/acp-stdlib-server |
+
+验证命令：`go test ./internal/acp/ -run Spike -v -race -count=1`，9/9 PASS；全仓 `go test ./...` PASS；`go vet` 干净；go.mod 未新增 require（零第三方依赖声明成立）。验证环境：Go 1.26.5，darwin/arm64。验证代码为原型（非生产实现），位于 spike 分支 `internal/acp/spike_server.go` + `spike_server_test.go`（9 个测试）。刻意未做（留 DEVELOP 增量）：行长度上限、写队列背压、-32602 params 校验、JSON-RPC batch、日志。
 
 ---
 
@@ -205,3 +213,4 @@ ACP server 仅使用 Go 标准库（`encoding/json`、`bufio`、`io`），不引
 | 2026-07-29 | 初稿 | BL-0007 DESIGN |
 | 2026-07-29 | 独立审查后修订：AR-002 与 `_meta` 示例统一（`relay` 或 `relay/` 前缀）；session/new 幂等语义精化（决策内容 + AR-004）；session/load 重放范围写死为活跃路径投影；set_config_option 括注 wire 以 option id 为键；旧协议移除点名 configure 帧；permission 桥接补 always 语义归属 client | 审查意见 6 条 |
 | 2026-07-29 | AC 审查发现的 ACP 事实修正：set_config_option wire 字段更正为 `configId`（取值为目标 option 的 value id）；`usage_update` 的 `used` 更正为当前上下文占用 token 数（投影口径）并补 `cost` 可选；`agent_message_chunk` 删除不存在的「流式关闭」概念（内核恒定 stream:true），改为「无中间 delta 的响应以单 chunk 整消息发出」；tool_call 状态机补注 ACP v1 ToolCallStatus 仅四态、turn 取消终态发 failed | AC 审查意见 4 条 |
+| 2026-07-29 | 验证段回填：spike/acp-stdlib-server 七项验证全部「可行」（9/9 测试 PASS），标准库手写 ACP server 声明成立 | spike 验证完成 |
