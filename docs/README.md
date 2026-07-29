@@ -2,8 +2,8 @@
 
 | 字段 | 值 |
 |------|-----|
-| **当前阶段** | `TEST_INFRA` |
-| **设计评估** | DESIGN 契约冻结（迭代 v0.3.0：BL-0007 ACP 迁移 + BL-0003 lineage 语义 + BL-0006 诊断收缩；Spec v3/AC-0003/interface-0001 active，ADR-0003/0004 accepted，spike/acp-stdlib-server 验证 9/9 PASS）。进入 TEST_INFRA：增量检查 + ACP 测试 harness 搭建 |
+| **当前阶段** | `DEVELOP` |
+| **设计评估** | DESIGN 契约冻结（迭代 v0.3.0：BL-0007 ACP 迁移 + BL-0003 lineage 语义 + BL-0006 诊断收缩；Spec v3/AC-0003/interface-0001 active，ADR-0003/0004 accepted，spike/acp-stdlib-server 验证 9/9 PASS）。TEST_INFRA 闭环：容器 0006 ACP harness 5 项冒烟 PASS、增量检查无其他缺口，进入 DEVELOP |
 
 <!-- Agent 中断恢复时，用 git log --oneline --grep="docs(state):\|docs(plan):" 重建上下文。 -->
 
