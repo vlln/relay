@@ -2,7 +2,7 @@
 title: Spec 0001 — relay 内核现状规格
 description: relay 单进程 agent 内核与 CLI 的现状规格：profile 加载、会话与事件轨迹、执行循环、模型运行时、tool/hook、IPC、对外协议（ACP v1）。
 type: spec
-status: proposed
+status: active
 version: 3
 created: 2026-07-28T07:05:00Z
 ---

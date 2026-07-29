@@ -4,7 +4,7 @@
 
 | 文件 | 状态 |
 |------|------|
-| [0001-relay.md](0001-relay.md) | proposed |
+| [0001-relay.md](0001-relay.md) | active |
 
 ## 状态说明
 

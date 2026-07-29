@@ -2,7 +2,7 @@
 title: AC-0003 ACP 协议与诊断政策验收标准
 description: 覆盖 ADR-0003（对外协议 ACP v1 化）与 ADR-0004（内核诊断数据政策）的验收标准：initialize 协商、会话生命周期、prompt 事件流、cancel、set_config_option、_relay/* 扩展、permission 桥接、诊断写入收缩、fork lineage。
 type: ac
-status: proposed
+status: active
 created: 2026-07-29T08:30:00Z
 ---
 

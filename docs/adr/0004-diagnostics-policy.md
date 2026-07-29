@@ -2,7 +2,7 @@
 title: ADR-0004 内核诊断数据政策
 description: 内核诊断写入收缩：删除 tool/MCP 调用日志（与 records 重复），模型原始流改 opt-in（RELAY_KERNEL_DEBUG），private/ 路径收敛，诊断区脱离布局版本门禁。
 type: adr
-status: proposed
+status: accepted
 created: 2026-07-29T08:00:00Z
 ---
 

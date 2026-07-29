@@ -2,7 +2,7 @@
 title: ADR-0003 对外协议唯一化为 ACP v1
 description: 自定义 ingress/egress 帧协议整体替换为 ACP v1（JSON-RPC 2.0 / NDJSON / stdio）+ `_relay/*` 扩展方法（rewind/navigate/edit/tree/fork），一进程一会话，旧 rpc 协议删除不并存。
 type: adr
-status: proposed
+status: accepted
 created: 2026-07-29T08:00:00Z
 ---
 
