@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"relay/internal/contracts"
 )
 
 // AtomicWriteJSON writes data as JSON to path atomically (temp file + fsync + rename).
@@ -185,6 +187,80 @@ func ReadJSONLTearSafe(path string) ([]map[string]any, error) {
 			}
 			// There was more content after this — corruption mid-file.
 			return nil, fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, path, err)
+		}
+		records = append(records, rec)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("scan %s: %w", path, err)
+	}
+	return records, nil
+}
+
+// AppendRecordFsync appends a typed v2 record to path and fsyncs (ADR-0002).
+// Same durability discipline as AppendJSONLFsync, with the record type whitelist
+// enforced before anything touches disk.
+func AppendRecordFsync(path string, record contracts.Record) error {
+	if err := record.Validate(); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("mkdir %s: %w", dir, err)
+	}
+
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return fmt.Errorf("open: %w", err)
+	}
+	defer f.Close()
+
+	data, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("marshal: %w", err)
+	}
+	data = append(data, '\n')
+
+	if _, err := f.Write(data); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("fsync: %w", err)
+	}
+	return nil
+}
+
+// ReadRecordsTearSafe reads typed v2 records from a branch file. Torn last line is
+// discarded; mid-file corruption and unknown record types are fatal (with line number).
+func ReadRecordsTearSafe(path string) ([]contracts.Record, error) {
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil, nil
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+	defer f.Close()
+
+	var records []contracts.Record
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	lineNum := 0
+	for scanner.Scan() {
+		lineNum++
+		line := scanner.Text()
+		if line == "" {
+			continue
+		}
+		var rec contracts.Record
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			if !scanner.Scan() {
+				break
+			}
+			return nil, fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, path, err)
+		}
+		if err := rec.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid record at line %d of %s: %w", lineNum, path, err)
 		}
 		records = append(records, rec)
 	}

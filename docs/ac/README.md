@@ -18,5 +18,5 @@
 
 | 编号 | 标题 | 状态 | 覆盖模块 |
 |------|------|------|---------|
-| [0001](0001-session-kernel.md) | 会话内核验收标准（现状 events.jsonl 模型） | proposed | session / storage |
-| [0002](0002-session-storage-v2.md) | 存储模型 v2 验收标准（ADR-0002） | proposed | storage / session |
+| [0001](0001-session-kernel.md) | 会话内核验收标准（v1 events.jsonl 模型，已被 0002 取代） | superseded | session / storage |
+| [0002](0002-session-storage-v2.md) | 存储模型 v2 验收标准（ADR-0002） | active | storage / session |

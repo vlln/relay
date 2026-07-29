@@ -18,16 +18,16 @@ type RecordedToolResult struct {
 }
 
 type eventLogTurnRecorder struct {
-	eventLog *storage.KernelEventLog
+	eventLog *storage.SessionStore
 }
 
 type emittingTurnRecorder struct {
 	inner    TurnRecorder
-	eventLog *storage.KernelEventLog
+	eventLog *storage.SessionStore
 	egress   contracts.EgressSink
 }
 
-func newEmittingTurnRecorder(inner TurnRecorder, eventLog *storage.KernelEventLog, egress contracts.EgressSink) *emittingTurnRecorder {
+func newEmittingTurnRecorder(inner TurnRecorder, eventLog *storage.SessionStore, egress contracts.EgressSink) *emittingTurnRecorder {
 	return &emittingTurnRecorder{
 		inner:    inner,
 		eventLog: eventLog,

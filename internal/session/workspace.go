@@ -15,7 +15,7 @@ import (
 	"relay/internal/contracts"
 )
 
-const sessionLayoutVersion = 2
+const sessionLayoutVersion = 3
 
 // Workspace is the physical sandbox for a session, managing the directory layout
 // defined by the session layout specification.
@@ -26,7 +26,8 @@ type Workspace struct {
 	ProfileDir            string
 	KernelDir             string
 	KernelLogFile         string
-	KernelEventsFile      string
+	ManifestFile          string
+	RecordsDir            string
 	KernelModelStreamFile string
 	KernelModelLogFile    string
 	SessionMetadataFile   string
@@ -54,7 +55,8 @@ func NewWorkspace(profileDir, sessionDir string) (*Workspace, error) {
 		ProfileDir:            filepath.Join(sessionDir, "profile"),
 		KernelDir:             filepath.Join(sessionDir, "kernel"),
 		KernelLogFile:         filepath.Join(sessionDir, "kernel.log"),
-		KernelEventsFile:      filepath.Join(sessionDir, "events.jsonl"),
+		ManifestFile:          filepath.Join(sessionDir, "manifest.json"),
+		RecordsDir:            filepath.Join(sessionDir, "records"),
 		KernelModelStreamFile: filepath.Join(sessionDir, "kernel", "model-stream.jsonl"),
 		KernelModelLogFile:    filepath.Join(sessionDir, "kernel", "model.err.log"),
 		SessionMetadataFile:   filepath.Join(sessionDir, "session.json"),
@@ -247,11 +249,6 @@ func (w *Workspace) ensureSessionProfile() error {
 	}
 
 	return os.Symlink(w.SourceProfileDir, w.ProfileDir)
-}
-
-// KernelEventsArchiveFile returns a timestamped archive path for the events log.
-func (w *Workspace) KernelEventsArchiveFile() string {
-	return filepath.Join(w.KernelDir, fmt.Sprintf("events-%d.jsonl", time.Now().UnixMilli()))
 }
 
 // ComponentDirs returns sorted component directories under the profile.

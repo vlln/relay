@@ -20,7 +20,7 @@ const (
 )
 
 type CompactionManager struct {
-	eventLog    *storage.KernelEventLog
+	eventLog    *storage.SessionStore
 	model       contracts.ModelRuntime
 	config      contracts.ModelConfig
 	profileRoot string
@@ -28,7 +28,7 @@ type CompactionManager struct {
 	trace       func(string)
 }
 
-func NewCompactionManager(eventLog *storage.KernelEventLog, model contracts.ModelRuntime, cfg contracts.ModelConfig, profileRoot string, trace func(string)) *CompactionManager {
+func NewCompactionManager(eventLog *storage.SessionStore, model contracts.ModelRuntime, cfg contracts.ModelConfig, profileRoot string, trace func(string)) *CompactionManager {
 	return &CompactionManager{eventLog: eventLog, model: model, config: cfg, profileRoot: profileRoot, trace: trace}
 }
 

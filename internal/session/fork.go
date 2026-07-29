@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"relay/internal/contracts"
 	"relay/internal/runtime"
 	"relay/internal/storage"
 )
@@ -44,17 +45,19 @@ func (e *KernelEngine) ForkSession(targetID string) (ForkResult, error) {
 		return ForkResult{}, fmt.Errorf("inspect fork session dir: %w", err)
 	}
 
-	ws, err := NewWorkspace(profileSource, newSessionDir)
-	if err != nil {
+	if _, err := NewWorkspace(profileSource, newSessionDir); err != nil {
 		return ForkResult{}, fmt.Errorf("create fork workspace: %w", err)
 	}
 	cwd, _ := os.Getwd()
-	targetLog, err := storage.NewKernelEventLogWithMetadata(ws.KernelEventsFile, newSessionID, cwd, map[string]any{
-		"parentSession":     e.Workspace.SessionDir,
-		"forkedFromEntryId": targetID,
-	})
+	targetLog, err := storage.NewSessionStore(newSessionDir, newSessionID, cwd)
 	if err != nil {
-		return ForkResult{}, fmt.Errorf("create fork event log: %w", err)
+		return ForkResult{}, fmt.Errorf("create fork session store: %w", err)
+	}
+	if err := targetLog.SetLineage(&contracts.Lineage{
+		ParentSession: e.Workspace.SessionDir,
+		AtRecordID:    targetID,
+	}); err != nil {
+		return ForkResult{}, fmt.Errorf("write fork lineage: %w", err)
 	}
 	idMap, activeLeafID, err := e.EventLog.CopyPathTo(targetLog, targetID)
 	if err != nil {
