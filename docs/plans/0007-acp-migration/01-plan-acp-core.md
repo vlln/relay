@@ -18,14 +18,17 @@
 
 1. **帧层**（`internal/acp/conn.go`）：单读循环 + per-request goroutine + 写锁串行化；ID 用非指针 `json.RawMessage`（区分 notification 与 `"id":null`）；响应 `omitempty`（notification 绝不带 id 字段）
 2. **补齐 spike 刻意未做项**：
-   - 行长度上限（防内存炸弹，超限 -32700 并断连）
    - `-32602` params 校验（缺字段/类型错）
-   - batch 数组帧 → `-32600`（interface-0001 已裁）
+   - batch 数组帧 → `-32600`（interface-0001 §2.4）
+   - initialize 之前的 `session/*`/`_relay/*` request → `-32600`（§2.4）
+   - 重复 initialize → `-32600`（§3.3）
    - 写失败仅降级（ADR-0004 政策）
-3. **错误码位**（interface-0001）：-32004 session_already_bound（session/new 二次绑定）、-32005 empty_session（fork 空会话拒绝，session/load 同源校验）、-32602 additionalDirectories 非空
-4. **session/new 幂等**：首返绑定 id，二次调用 -32004
-5. **session/load**：重放活跃路径投影为 `session/update` notification 流后返回
-6. **CLI 接线**：`cmd/relay/main.go` mode 枚举加 `acp`；1:1 进程模型（ADR-0003：一个 ACP 连接 = 一个会话绑定）
+   - 注：interface §2.1 明确**当前不设行长度上限**（spike 留后续增量），本 Plan 不引入
+3. **错误码位**（interface-0001）：-32004 session_already_bound（session/new 幂等表 §4.3）；session/load：id 不等绑定会话 -32002、cwd 与 manifest 不一致 -32602、目录损坏 -32603（无部分重放）；session/new 与 load 的 additionalDirectories 非空均 -32602
+4. **session/new 幂等**（§4.3）：启动期未绑定时第 1 次创建并绑定；已绑定时第 1 次幂等返回绑定 id；第 2 次起 -32004
+5. **session/load**（§5.2）：重放活跃路径投影为 `session/update` 流，全部发出后才回空 result `{}`；空会话零 update 直接成功；重放 tool_call 序列 pending 首发、紧接终态 tool_call_update（不停留 in_progress）
+6. **session/new 响应**：`sessionId` + `configOptions`（§8.1 完整配置状态：model / thought_level 两个 select）
+7. **CLI 接线**：`cmd/relay/main.go` mode 枚举加 `acp`；1:1 进程模型（启动期可经 `--session`/`--resume` 等预绑定，未绑定则等 session/new）
 
 ## 步骤
 
