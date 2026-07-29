@@ -2,8 +2,8 @@
 
 | 字段 | 值 |
 |------|-----|
-| **当前阶段** | `DEVELOP` |
-| **设计评估** | TEST_INFRA 增量检查闭环（容器 0001：CI/格式漂移修复，无新增基建需求）。进入 DEVELOP：执行容器 0002-storage-v2（BL-0001 存储 v2 实施，依据 ADR-0002 + AC-0002） |
+| **当前阶段** | `SYSTEM_TEST` |
+| **设计评估** | DEVELOP 闭环（容器 0002-storage-v2：BL-0001 存储 v2 实施完成并合并 develop，24 条 AC 验收通过，验收审查补录 AC-0002-F-1 用例）。进入 SYSTEM_TEST：提测门禁对照 AC-0002 六个 AC 组 |
 
 <!-- Agent 中断恢复时，用 git log --oneline --grep="docs(state):\|docs(plan):" 重建上下文。 -->
 
