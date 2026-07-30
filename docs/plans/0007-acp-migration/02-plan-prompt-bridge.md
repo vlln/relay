@@ -1,6 +1,6 @@
 ## Plan 02：session/prompt turn 桥接 + session/cancel + session/set_config_option
 
-- **状态**：in_progress
+- **状态**：done
 - **容器**：0007-acp-migration
 - **对应 backlog**：BL-0007（turn 生命周期三方法）
 
