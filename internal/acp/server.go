@@ -24,6 +24,9 @@ type SessionState struct {
 	// 未应用任何 model_change/model_options_change record），load 重放的
 	// config_option_update 状态追踪起点（§5.2）。
 	InitialConfigOptions func() []any
+	// Turn 是绑定会话的 turn 运行时操作（prompt/cancel/set_config）。
+	// 引擎未就绪时为 nil。
+	Turn TurnDriver
 }
 
 // Provider 由进程入口实现：提供启动期绑定会话与 session/new 创建能力。
@@ -144,6 +147,12 @@ func (s *Server) callHandler(ctx context.Context, method string, params json.Raw
 		return s.handleSessionNew(params)
 	case "session/load":
 		return s.handleSessionLoad(params)
+	case "session/prompt":
+		return s.handleSessionPrompt(ctx, params)
+	case "session/cancel":
+		return s.handleSessionCancel(params)
+	case "session/set_config_option":
+		return s.handleSetConfigOption(params)
 	default:
 		return nil, rpcErr(ErrMethodNotFound, "Method not found: "+method)
 	}

@@ -40,6 +40,7 @@ type testClient struct {
 	in     *io.PipeWriter
 	frames chan map[string]any
 	seq    int
+	notes  []map[string]any // request 等待期间旁路的 notification
 }
 
 func newTestClient(t *testing.T, provider acp.Provider) *testClient {
@@ -101,7 +102,8 @@ func (c *testClient) request(t *testing.T, method string, params any) (map[strin
 				t.Fatalf("connection closed waiting for response to %s", method)
 			}
 			if resp["method"] != nil {
-				// notification / 反向 request：测试暂存不管（按需扩展）。
+				// notification / 反向 request：旁路记录（广播断言用）。
+				c.notes = append(c.notes, resp)
 				continue
 			}
 			if resp["id"] == nil || int(resp["id"].(float64)) != id {

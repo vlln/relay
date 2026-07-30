@@ -58,12 +58,16 @@ func TestMain(m *testing.M) {
 
 // fakeModelServer answers POST /v1/responses with a canned SSE stream. Each
 // call consumes the next configured text; the last text repeats.
+// delay（可选）让每次响应变慢，用于 busy/cancel 场景；failStatus（可选，如
+// 500）让所有请求返回该 HTTP 错误，用于模型故障场景。
 type fakeModelServer struct {
 	srv *httptest.Server
 
-	mu    sync.Mutex
-	texts []string
-	calls int
+	mu         sync.Mutex
+	texts      []string
+	calls      int
+	delay      time.Duration
+	failStatus int
 }
 
 func newFakeModelServer(t *testing.T, texts ...string) *fakeModelServer {
@@ -85,7 +89,17 @@ func (fm *fakeModelServer) handle(w http.ResponseWriter, r *http.Request) {
 		text = fm.texts[fm.calls]
 	}
 	fm.calls++
+	delay := fm.delay
+	failStatus := fm.failStatus
 	fm.mu.Unlock()
+
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	if failStatus != 0 {
+		http.Error(w, "model unavailable", failStatus)
+		return
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
@@ -139,21 +153,27 @@ func newE2EEnv(t *testing.T, texts ...string) *e2eEnv {
 	}
 
 	fm := newFakeModelServer(t, texts...)
+	modelTarget := func() map[string]any {
+		return map[string]any{
+			"protocol":  "openai-responses",
+			"baseURL":   fm.srv.URL + "/v1",
+			"model":     "fake-model",
+			"apiKeyEnv": "RELAY_E2E_API_KEY",
+			"timeoutMs": 30000,
+			"capabilities": map[string]any{
+				"tools": true, "reasoning": true, "vision": false, "promptCache": false,
+				"supportedReasoningLevels": []string{"low", "high"},
+			},
+			"limits": map[string]any{
+				"contextWindow": 128000, "maxOutputTokens": 4096,
+			},
+		}
+	}
 	registry := map[string]any{
 		"models": map[string]any{
-			"reasoning-large": map[string]any{
-				"protocol":  "openai-responses",
-				"baseURL":   fm.srv.URL + "/v1",
-				"model":     "fake-model",
-				"apiKeyEnv": "RELAY_E2E_API_KEY",
-				"timeoutMs": 30000,
-				"capabilities": map[string]any{
-					"tools": true, "reasoning": true, "vision": false, "promptCache": false,
-				},
-				"limits": map[string]any{
-					"contextWindow": 128000, "maxOutputTokens": 4096,
-				},
-			},
+			"reasoning-large": modelTarget(),
+			// 第二 alias 供 set_config_option 切换测试（AC-0006）。
+			"reasoning-small": modelTarget(),
 		},
 	}
 	data, err := json.Marshal(registry)

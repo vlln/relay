@@ -1,0 +1,413 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"relay/internal/acp"
+	"relay/internal/contracts"
+	"relay/internal/session"
+)
+
+// acpTurnDriver 实现 acp.TurnDriver：复用内核 RunIngressEventLoop 执行
+// turn，自身作为 egress sink 把内核事件翻译为 ACP session/update。
+//
+// 架构（容器 0007 Plan 02）：
+//   - prompt/cancel/configure 经 input channel 推送 IngressEvent（FIFO 保证
+//     cancel 先于其后的新 prompt 被处理；内核自带 busy 检测兜底）
+//   - 内核 egress 帧按 request id 关联到等待中的调用（result/error/busy/ready）
+//   - 消息 chunk 缓冲策略：assistant/user 消息以落盘 record 为源发出
+//     （messageId = record id，与 load 重放严格一致）；stream_event 不转发
+type acpTurnDriver struct {
+	engine    *session.KernelEngine
+	conn      *acp.Conn
+	input     chan session.IngressResult
+	sessionID string
+
+	reqSeq atomic.Int64
+
+	mu            sync.Mutex
+	prompting     bool
+	reqKey        string
+	done          chan turnOutcome
+	openToolCalls map[string]bool
+	lastStop      string
+	contextWindow int
+
+	configMu     sync.Mutex
+	configReqKey string
+	configDone   chan turnOutcome
+}
+
+type turnOutcome struct {
+	kind    string // "success" | "aborted" | "error" | "busy"
+	message string
+}
+
+func newACPTurnDriver(engine *session.KernelEngine, conn *acp.Conn) *acpTurnDriver {
+	d := &acpTurnDriver{
+		engine:    engine,
+		conn:      conn,
+		input:     make(chan session.IngressResult, 16),
+		sessionID: engine.EventLog.SessionID(),
+	}
+	d.refreshContextWindow()
+	go engine.RunIngressEventLoop(d, d.input)
+	return d
+}
+
+// stop 关闭 input channel，内核事件循环随之退出。
+func (d *acpTurnDriver) stop() { close(d.input) }
+
+// Flush 实现 contracts.EgressSink（无缓冲需要冲刷）。
+func (d *acpTurnDriver) Flush() {}
+
+// refreshContextWindow 按当前有效模型刷新上下文窗口缓存（usage_update 的 size）。
+func (d *acpTurnDriver) refreshContextWindow() {
+	cfg := d.engine.EventLog.RuntimeState(d.engine.Model.ModelConfig())
+	if metadata, err := d.engine.Model.ModelMetadata(cfg.Model); err == nil && metadata.ContextWindow > 0 {
+		d.contextWindow = metadata.ContextWindow
+		return
+	}
+	if cfg.Compaction.ContextWindow > 0 {
+		d.contextWindow = cfg.Compaction.ContextWindow
+	}
+}
+
+// --- acp.TurnDriver ---
+
+func (d *acpTurnDriver) Prompt(ctx context.Context, content string) (string, any, *acp.ErrorObj) {
+	d.mu.Lock()
+	if d.prompting {
+		d.mu.Unlock()
+		return "", nil, &acp.ErrorObj{Code: -32003, Message: "busy: turn already running"}
+	}
+	d.prompting = true
+	d.reqKey = fmt.Sprintf("acp-prompt-%d", d.reqSeq.Add(1))
+	d.done = make(chan turnOutcome, 1)
+	d.openToolCalls = make(map[string]bool)
+	d.lastStop = ""
+	done := d.done
+	reqKey := d.reqKey
+	d.mu.Unlock()
+
+	defer func() {
+		d.mu.Lock()
+		d.prompting = false
+		d.mu.Unlock()
+	}()
+
+	d.input <- session.IngressResult{Event: &contracts.IngressEvent{
+		ID: reqKey, Type: contracts.IngressTypePrompt, Content: content,
+	}}
+
+	select {
+	case outcome := <-done:
+		switch outcome.kind {
+		case "busy":
+			return "", nil, &acp.ErrorObj{Code: -32003, Message: "busy: " + outcome.message}
+		case "aborted":
+			// 收到 cancel 时必须以 cancelled 收尾，即使底层操作抛错（§7）。
+			return "cancelled", nil, nil
+		case "error":
+			return "", outcome.message, nil
+		default:
+			d.mu.Lock()
+			stop := d.lastStop
+			d.mu.Unlock()
+			if stop == "" {
+				stop = "end_turn"
+			}
+			return stop, nil, nil
+		}
+	case <-ctx.Done():
+		return "", nil, &acp.ErrorObj{Code: -32603, Message: "prompt wait canceled: " + ctx.Err().Error()}
+	}
+}
+
+func (d *acpTurnDriver) Cancel() {
+	d.mu.Lock()
+	if !d.prompting {
+		d.mu.Unlock()
+		return
+	}
+	reqKey := d.reqKey
+	d.mu.Unlock()
+	d.input <- session.IngressResult{Event: &contracts.IngressEvent{
+		ID: reqKey + "/cancel", Type: contracts.IngressTypeAbort,
+	}}
+}
+
+func (d *acpTurnDriver) SetConfig(configID, value string) ([]any, *acp.ErrorObj) {
+	evt := &contracts.IngressEvent{
+		ID:   fmt.Sprintf("acp-config-%d", d.reqSeq.Add(1)),
+		Type: contracts.IngressTypeConfigure,
+	}
+	switch configID {
+	case "model":
+		evt.Model = value
+	case "thought_level":
+		evt.Options = contracts.ModelOptions{Reasoning: contracts.Reasoning{Effort: value}}
+	default:
+		return nil, &acp.ErrorObj{Code: -32602, Message: "unknown configId: " + configID}
+	}
+
+	d.configMu.Lock()
+	d.configReqKey = evt.ID
+	d.configDone = make(chan turnOutcome, 1)
+	done := d.configDone
+	d.configMu.Unlock()
+	defer func() {
+		d.configMu.Lock()
+		d.configReqKey = ""
+		d.configMu.Unlock()
+	}()
+
+	d.input <- session.IngressResult{Event: evt}
+
+	select {
+	case outcome := <-done:
+		switch outcome.kind {
+		case "busy":
+			return nil, &acp.ErrorObj{Code: -32003, Message: "busy: " + outcome.message}
+		case "error":
+			return nil, &acp.ErrorObj{Code: -32603, Message: outcome.message}
+		}
+	case <-time.After(acpConfigTimeout):
+		return nil, &acp.ErrorObj{Code: -32603, Message: "configure timed out"}
+	}
+	d.refreshContextWindow()
+	return configOptions(d.engine, false), nil
+}
+
+const acpConfigTimeout = 10 * time.Second
+
+// --- egress sink：内核事件 → ACP notification / 调用完成 ---
+
+// OnEvent 实现 contracts.EgressSink。内核事件循环的锁内调用（lockedEgressSink），
+// 本方法不得阻塞。
+func (d *acpTurnDriver) OnEvent(ev map[string]any) {
+	eventType, _ := ev["type"].(string)
+	switch eventType {
+	case "message":
+		d.onMessageEntry(ev)
+	case "compaction":
+		// §10.6：turn 内 compaction → _relay/compaction notification。
+		_ = d.conn.Notify("_relay/compaction", map[string]any{
+			"summary":          stringOf(ev, "summary"),
+			"firstKeptEntryId": stringOf(ev, "firstKeptEntryId"),
+		})
+	case "model_change", "model_options_change":
+		// §8.3：配置变更落 record 后广播 config_option_update（全量状态）。
+		// 内核任何路径（configure 等）触发的变更都经此统一广播。
+		d.refreshContextWindow()
+		d.emitConfigOptionUpdate()
+	case "result", "error", "busy", "ready":
+		d.routeCompletion(ev)
+	default:
+		// stream_event（缓冲策略不转发）、ready、session header、abort、
+		// history_batch 等帧不产生 ACP 输出。
+	}
+}
+
+// routeCompletion 把 result/error/busy 帧按 request id 路由到等待中的调用。
+func (d *acpTurnDriver) routeCompletion(ev map[string]any) {
+	id, _ := ev["id"].(string)
+	eventType, _ := ev["type"].(string)
+
+	outcome := turnOutcome{message: stringOf(ev, "message")}
+	switch eventType {
+	case "busy":
+		outcome.kind = "busy"
+	case "error":
+		outcome.kind = "error"
+	default:
+		if stringOf(ev, "subtype") == "aborted" {
+			outcome.kind = "aborted"
+		} else if isErr, _ := ev["is_error"].(bool); isErr {
+			outcome.kind = "error"
+		} else {
+			outcome.kind = "success"
+		}
+	}
+
+	d.mu.Lock()
+	if d.prompting && id == d.reqKey && d.done != nil {
+		// turn 收尾：仍未闭合的工具调用补 failed 终态（§7 cancel 场景，
+		// AC-0005-F-1）；通知先于 prompt 响应写出。
+		for toolCallID := range d.openToolCalls {
+			d.emitToolCallUpdate(map[string]any{
+				"toolCallId": toolCallID,
+				"status":     "failed",
+			})
+		}
+		d.openToolCalls = nil
+		d.done <- outcome
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Unlock()
+
+	d.configMu.Lock()
+	if id != "" && id == d.configReqKey && d.configDone != nil {
+		d.configDone <- outcome
+	}
+	d.configMu.Unlock()
+}
+
+// onMessageEntry 翻译 message record（缓冲策略：以落盘 record 为源，
+// messageId = record id，与 load 重放一致）。turn 内不回显 user 文本（§11.2）。
+func (d *acpTurnDriver) onMessageEntry(entry map[string]any) {
+	msg, _ := entry["message"].(map[string]any)
+	if msg == nil {
+		return
+	}
+	role, _ := msg["role"].(string)
+	messageID := stringOf(entry, "id")
+	blocks, _ := msg["content"].([]any)
+
+	for _, b := range blocks {
+		bm, _ := b.(map[string]any)
+		if bm == nil {
+			continue
+		}
+		switch bm["type"] {
+		case "text":
+			if role == "assistant" {
+				d.emitUpdate(map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"messageId":     messageID,
+					"content":       map[string]any{"type": "text", "text": stringOf(bm, "text")},
+				})
+			}
+		case "thinking":
+			d.emitUpdate(map[string]any{
+				"sessionUpdate": "agent_thought_chunk",
+				"messageId":     messageID,
+				"content":       map[string]any{"type": "text", "text": stringOf(bm, "thinking")},
+			})
+		case "tool_use":
+			toolCallID := stringOf(bm, "id")
+			toolName := stringOf(bm, "name")
+			d.mu.Lock()
+			if d.openToolCalls != nil {
+				d.openToolCalls[toolCallID] = true
+			}
+			d.mu.Unlock()
+			// 内核无单独的执行开始事件：pending 首发、紧接合成
+			// in_progress（record 落盘即执行开始），终态由 tool_result 给出。
+			d.emitUpdate(map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    toolCallID,
+				"title":         toolName,
+				"kind":          acp.ToolKind(toolName),
+				"status":        "pending",
+				"rawInput":      bm["input"],
+			})
+			d.emitToolCallUpdate(map[string]any{
+				"toolCallId": toolCallID,
+				"status":     "in_progress",
+			})
+		case "tool_result":
+			toolCallID := stringOf(bm, "tool_use_id")
+			status := "completed"
+			if isErr, _ := bm["is_error"].(bool); isErr {
+				status = "failed"
+			}
+			d.mu.Lock()
+			if d.openToolCalls != nil {
+				delete(d.openToolCalls, toolCallID)
+			}
+			d.mu.Unlock()
+			d.emitToolCallUpdate(map[string]any{
+				"toolCallId": toolCallID,
+				"status":     status,
+				"content": []any{
+					map[string]any{
+						"type":    "content",
+						"content": map[string]any{"type": "text", "text": toolResultTextOf(bm["content"])},
+					},
+				},
+				"rawOutput": bm["content"],
+			})
+		}
+	}
+
+	if role != "assistant" {
+		return
+	}
+	// stopReason 追踪（prompt 响应收尾值，§6.3 透传）。
+	if stop := stringOf(msg, "stopReason"); stop != "" && stop != "aborted" {
+		d.mu.Lock()
+		d.lastStop = stop
+		d.mu.Unlock()
+	}
+	// usage_update（§6.2）：used=当前上下文占用（投影口径，取请求 input
+	// tokens），size=上下文窗口上限。
+	if usage, ok := msg["usage"].(map[string]any); ok {
+		used := intOf(usage, "input")
+		if used > 0 {
+			d.emitUpdate(map[string]any{
+				"sessionUpdate": "usage_update",
+				"used":          used,
+				"size":          d.contextWindow,
+			})
+		}
+	}
+}
+
+func (d *acpTurnDriver) emitUpdate(update map[string]any) {
+	_ = d.conn.Notify("session/update", map[string]any{
+		"sessionId": d.sessionID,
+		"update":    update,
+	})
+}
+
+func (d *acpTurnDriver) emitToolCallUpdate(fields map[string]any) {
+	fields["sessionUpdate"] = "tool_call_update"
+	d.emitUpdate(fields)
+}
+
+func (d *acpTurnDriver) emitConfigOptionUpdate() {
+	d.emitUpdate(map[string]any{
+		"sessionUpdate": "config_option_update",
+		"configOptions": configOptions(d.engine, false),
+	})
+}
+
+func stringOf(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+func intOf(m map[string]any, key string) int {
+	switch v := m[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	default:
+		return 0
+	}
+}
+
+func toolResultTextOf(content any) string {
+	switch c := content.(type) {
+	case string:
+		return c
+	case []any:
+		var parts []string
+		for _, b := range c {
+			if bm, ok := b.(map[string]any); ok && bm["type"] == "text" {
+				parts = append(parts, stringOf(bm, "text"))
+			}
+		}
+		return strings.Join(parts, "")
+	default:
+		return ""
+	}
+}

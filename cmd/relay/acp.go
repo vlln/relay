@@ -30,6 +30,7 @@ func runACP(agentName, boundSessionPath, forkSource string, scopeSearchPath prof
 		sessionsRoot:    sessionsRoot,
 	}
 	server := acp.NewServer(os.Stdout, provider, version)
+	provider.attachConn(server.Conn())
 	if err := server.Serve(context.Background(), os.Stdin); err != nil {
 		reportError(fmt.Errorf("acp serve: %w", err))
 		return 1
@@ -49,11 +50,25 @@ type acpProvider struct {
 
 	mu     sync.Mutex
 	engine *session.KernelEngine
+	conn   *acp.Conn
+	driver *acpTurnDriver
+}
+
+// attachConn 在 server 创建后注入写侧（turn driver 经同一 conn 发通知，
+// 与响应共用写锁串行化）。须在 Serve 前调用。
+func (p *acpProvider) attachConn(conn *acp.Conn) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.conn = conn
 }
 
 func (p *acpProvider) closeEngine() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.driver != nil {
+		p.driver.stop()
+		p.driver = nil
+	}
 	if p.engine != nil {
 		p.engine.Close()
 		p.engine = nil
@@ -78,6 +93,10 @@ func (p *acpProvider) Bound() (*acp.SessionState, error) {
 		result, err := p.engine.ForkSession("")
 		p.engine.Close()
 		p.engine = nil
+		if p.driver != nil {
+			p.driver.stop()
+			p.driver = nil
+		}
 		if err != nil {
 			return &acp.SessionState{ID: filepath.Base(p.boundPath)}, fmt.Errorf("fork session: %w", err)
 		}
@@ -134,13 +153,16 @@ func (p *acpProvider) openLocked(sessionPath string, profilePath ...string) (*ac
 		return nil, err
 	}
 	p.engine = engine
+	if p.conn != nil {
+		p.driver = newACPTurnDriver(engine, p.conn)
+	}
 	return p.stateLocked(), nil
 }
 
 // stateLocked 把当前引擎投影为 acp.SessionState。
 func (p *acpProvider) stateLocked() *acp.SessionState {
 	engine := p.engine
-	return &acp.SessionState{
+	state := &acp.SessionState{
 		ID:         engine.EventLog.SessionID(),
 		CWD:        engine.EventLog.CWD(),
 		ActivePath: engine.EventLog.ActivePath,
@@ -151,6 +173,10 @@ func (p *acpProvider) stateLocked() *acp.SessionState {
 			return configOptions(engine, true)
 		},
 	}
+	if p.driver != nil {
+		state.Turn = p.driver
+	}
+	return state
 }
 
 // configOptions 构建 interface-0001 §8.1 的两个 select option（model /
