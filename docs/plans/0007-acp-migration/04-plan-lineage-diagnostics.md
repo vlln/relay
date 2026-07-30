@@ -1,6 +1,6 @@
 ## Plan 04：BL-0003 fork lineage 语义修正 + BL-0006 诊断日志收缩 + permission 桥接
 
-- **状态**：in_progress
+- **状态**：done
 - **容器**：0007-acp-migration
 - **对应 backlog**：BL-0003（lineage 写 session id）、BL-0006（诊断收缩）、BL-0007 部分（permission 桥接）
 
