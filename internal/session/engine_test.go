@@ -1748,7 +1748,7 @@ func TestRunStdinWorkerLoopJSONForkCreatesIndependentSession(t *testing.T) {
 	}
 	header := newLog.Header()
 	lineage, _ := header["lineage"].(map[string]any)
-	if lineage["parentSession"] != engine.Workspace.SessionDir || lineage["atRecordId"] != targetID {
+	if lineage["parentSession"] != engine.EventLog.SessionID() || lineage["atRecordId"] != targetID {
 		t.Fatalf("fork header = %#v", header)
 	}
 	if newLog.ActiveLeafID() != activeLeafID {

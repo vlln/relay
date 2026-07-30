@@ -63,6 +63,7 @@ func (d *stubTurnDriver) Edit(_ context.Context, targetID string) (any, any, *ac
 
 func (d *stubTurnDriver) Tree() any                     { return d.treeResult }
 func (d *stubTurnDriver) Fork() (string, *acp.ErrorObj) { return d.forkID, d.forkRPCErr }
+func (d *stubTurnDriver) SetPermissionHook()            {}
 
 func (d *stubTurnDriver) Prompt(_ context.Context, content string) (string, any, *acp.ErrorObj) {
 	d.promptCalls++

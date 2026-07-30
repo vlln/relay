@@ -36,6 +36,10 @@ type TurnDriver interface {
 	// Fork 创建新会话副本（active path 全量复制），返回新会话 id（§10.5）。
 	// turn 进行中返回 -32003 busy。
 	Fork() (newSessionID string, rpcErr *ErrorObj)
+
+	// SetPermissionHook 注册 PreToolUse 权限钩子（ACP permission 桥接）。
+	// 钩子在工具调用前向 client 发 session/request_permission 并等待应答。
+	SetPermissionHook()
 }
 
 // --- session/prompt（interface-0001 §6） ---

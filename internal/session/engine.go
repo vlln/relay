@@ -114,6 +114,10 @@ func (e *KernelEngine) Init() error {
 		tools.Close()
 		return fmt.Errorf("create stream store: %w", err)
 	}
+	// ADR-0004: model-stream only written when RELAY_KERNEL_DEBUG=1.
+	if os.Getenv("RELAY_KERNEL_DEBUG") != "1" {
+		streamStore = nil
+	}
 
 	p, err := llm.NewClient(
 		e.Workspace.ModelConfigFile,

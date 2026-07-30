@@ -155,6 +155,7 @@ func (p *acpProvider) openLocked(sessionPath string, profilePath ...string) (*ac
 	p.engine = engine
 	if p.conn != nil {
 		p.driver = newACPTurnDriver(engine, p.conn)
+		p.driver.SetPermissionHook()
 	}
 	return p.stateLocked(), nil
 }

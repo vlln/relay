@@ -26,6 +26,7 @@ type TurnRunner struct {
 	tools         *SessionToolRegistry
 	hookScripts   map[string][]HookEntry
 	hookError     func(error)
+	PreToolHook   func(toolCall map[string]any) map[string]any // set by ACP permission bridge
 	mu            sync.Mutex
 	cancelCurrent context.CancelFunc
 	steeringQueue []string
@@ -159,6 +160,11 @@ func currentWorkingDir() string {
 }
 
 func (t *TurnRunner) invokePreTool(toolCall map[string]any) map[string]any {
+	if t.PreToolHook != nil {
+		if blocked := t.PreToolHook(toolCall); blocked != nil {
+			return blocked
+		}
+	}
 	result := t.policy.BeforeTool(toolCall)
 	if !result.Blocked {
 		return nil

@@ -54,7 +54,7 @@ func (e *KernelEngine) ForkSession(targetID string) (ForkResult, error) {
 		return ForkResult{}, fmt.Errorf("create fork session store: %w", err)
 	}
 	if err := targetLog.SetLineage(&contracts.Lineage{
-		ParentSession: e.Workspace.SessionDir,
+		ParentSession: e.EventLog.SessionID(),
 		AtRecordID:    targetID,
 	}); err != nil {
 		return ForkResult{}, fmt.Errorf("write fork lineage: %w", err)
