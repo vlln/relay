@@ -159,6 +159,11 @@ func (s *Server) isInitialized() bool {
 func (s *Server) boundSession() (*SessionState, error) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	return s.boundSessionLocked()
+}
+
+// boundSessionLocked 是 boundSession 的持锁变体（调用方须已持有 stateMu）。
+func (s *Server) boundSessionLocked() (*SessionState, error) {
 	if !s.boundChecked {
 		s.bound, s.boundErr = s.provider.Bound()
 		s.boundChecked = true

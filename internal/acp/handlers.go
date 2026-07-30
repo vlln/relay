@@ -88,20 +88,20 @@ func (s *Server) handleSessionNew(raw json.RawMessage) (any, *ErrorObj) {
 		return nil, rpcErr(ErrInvalidParams, "Invalid params: additionalDirectories not supported")
 	}
 
+	// 绑定决策与创建全程持锁：并发 session/new 不会双双通过
+	// newCalls 检查（provider.Create 可能做磁盘 I/O，串行化可接受——
+	// 一进程一会话下 session/new 至多受理一次）。
 	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	if s.newCalls > 0 {
-		s.stateMu.Unlock()
 		// 绑定冲突是进程生命周期内的永久状态，重试不会成功（§4.3）。
 		return nil, rpcErr(ErrSessionAlreadyBound, "session_already_bound")
 	}
-	s.stateMu.Unlock()
 
-	bound, _ := s.boundSession()
+	bound, _ := s.boundSessionLocked()
 	if bound != nil {
 		// 启动期已绑定：第 1 次幂等返回绑定会话 id，不创建新目录（§4.3）。
-		s.stateMu.Lock()
 		s.newCalls = 1
-		s.stateMu.Unlock()
 		return sessionNewResult(bound), nil
 	}
 
@@ -110,11 +110,9 @@ func (s *Server) handleSessionNew(raw json.RawMessage) (any, *ErrorObj) {
 		// 创建失败不计入受理次数：连接保持可用，client 可修正后重试。
 		return nil, rpcErrData(ErrInternalError, "session create failed", err.Error())
 	}
-	s.stateMu.Lock()
 	s.bound = created
 	s.boundChecked = true
 	s.newCalls = 1
-	s.stateMu.Unlock()
 	return sessionNewResult(created), nil
 }
 

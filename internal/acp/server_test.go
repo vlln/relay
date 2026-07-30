@@ -107,6 +107,13 @@ func (c *testClient) request(t *testing.T, method string, params any) (map[strin
 			if resp["id"] == nil || int(resp["id"].(float64)) != id {
 				continue
 			}
+			// JSON-RPC 响应必须带 result 或 error 之一——两者皆缺说明
+			// 写侧丢了字段（如 any+omitempty 吞掉空对象），立即失败。
+			_, hasResult := resp["result"]
+			_, hasError := resp["error"]
+			if !hasResult && !hasError {
+				t.Fatalf("response to %s has neither result nor error: %v", method, resp)
+			}
 			var result, rpcErr map[string]any
 			if r, ok := resp["result"].(map[string]any); ok {
 				result = r
