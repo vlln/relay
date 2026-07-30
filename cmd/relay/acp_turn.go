@@ -574,7 +574,8 @@ func (d *acpTurnDriver) onMessageEntry(entry map[string]any) {
 						"exit_code":   bashExitCode(bm),
 					},
 				}
-			} else {
+			}
+			// 始终发送 content（terminal 变体下 client 可能不识别 _meta）
 				toolUpdate["content"] = []any{
 					map[string]any{
 						"type":    "content",
@@ -582,7 +583,6 @@ func (d *acpTurnDriver) onMessageEntry(entry map[string]any) {
 					},
 				}
 				toolUpdate["rawOutput"] = bm["content"]
-			}
 			d.emitToolCallUpdate(toolUpdate)
 		}
 	}

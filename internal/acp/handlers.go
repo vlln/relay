@@ -35,6 +35,9 @@ func (s *Server) handleInitialize(raw json.RawMessage) (any, *ErrorObj) {
 		"protocolVersion": 1,
 		"agentCapabilities": map[string]any{
 			"loadSession": true,
+			"sessionCapabilities": map[string]any{
+				"list": map[string]any{},
+			},
 			"promptCapabilities": map[string]any{
 				"image":           false,
 				"audio":           false,
@@ -53,9 +56,10 @@ func (s *Server) handleInitialize(raw json.RawMessage) (any, *ErrorObj) {
 					"fork":     true,
 				},
 			},
+			"auth": map[string]any{},
 		},
 		"authMethods": []any{},
-		"agentInfo":   map[string]any{"name": "relay", "version": s.version},
+		"agentInfo":   map[string]any{"name": "relay", "title": "Relay", "version": s.version},
 	}, nil
 }
 
