@@ -307,32 +307,39 @@ func (d *acpTurnDriver) Fork() (string, *acp.ErrorObj) {
 
 func (d *acpTurnDriver) SetPermissionHook() {
 	d.engine.Runner.PreToolHook = func(toolCall map[string]any) map[string]any {
-		result, rpcErr := d.conn.SendClientRequest(context.Background(), "session/request_permission", map[string]any{
-			"sessionId": d.sessionID,
-			"toolCall": map[string]any{
-				"toolCallId": toolCall["id"],
-				"title":      toolCall["name"],
-				"kind":       acp.ToolKind(stringOf(toolCall, "name")),
-				"rawInput":   toolCall["input"],
-			},
-		})
-		if rpcErr != nil || result == nil {
-			// hook 失败时默认拒绝（安全侧）。
-			return map[string]any{"blocked": true, "reason": "permission request failed"}
+			result, rpcErr := d.conn.SendClientRequest(context.Background(), "session/request_permission", map[string]any{
+				"sessionId": d.sessionID,
+				"toolCall": map[string]any{
+					"toolCallId": toolCall["id"],
+					"title":      toolCall["name"],
+					"kind":       acp.ToolKind(stringOf(toolCall, "name")),
+				},
+				"options": []any{
+					map[string]any{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+					map[string]any{"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
+				},
+			})
+			if rpcErr != nil || result == nil {
+				return map[string]any{"blocked": true, "reason": "permission request failed"}
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(result, &resp); err != nil {
+				return map[string]any{"blocked": true, "reason": "invalid permission response"}
+			}
+			outcome, _ := resp["outcome"].(map[string]any)
+			if outcome == nil {
+				return map[string]any{"blocked": true, "reason": "invalid permission response"}
+			}
+			decision, _ := outcome["outcome"].(string)
+			if decision == "selected" {
+				return nil
+			}
+			reason := "rejected"
+			if decision == "cancelled" {
+				reason = "cancelled"
+			}
+			return map[string]any{"blocked": true, "reason": reason}
 		}
-		var resp map[string]any
-		if err := json.Unmarshal(result, &resp); err != nil {
-			return map[string]any{"blocked": true, "reason": "invalid permission response"}
-		}
-		if approved, _ := resp["approved"].(bool); approved {
-			return nil
-		}
-		reason := "rejected"
-		if r, _ := resp["reason"].(string); r != "" {
-			reason = r
-		}
-		return map[string]any{"blocked": true, "reason": reason}
-	}
 }
 
 // pushAndWait 推送一个 IngressEvent 到内核循环，等待 ready/error 帧，
