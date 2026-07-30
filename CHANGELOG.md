@@ -2,6 +2,49 @@
 
 All notable changes to relay are documented here.
 
+## v0.3.0 - 2026-07-30
+
+This release migrates relay's external protocol from a custom JSONL ingress/egress
+format to the Agent Client Protocol v1 (ACP), a JSON-RPC 2.0 / NDJSON standard
+shared among agent runtimes. The internal kernel engine and all existing session
+storage remain compatible — sessions created by v0.2.x open and operate normally
+under the new protocol. **Breaking:** `--mode rpc` is no longer the recommended
+external interface; use `--mode acp`. The rpc mode is retained internally for
+testing but removed from the help text.
+
+### Added
+
+- `--mode acp`: ACP v1 JSON-RPC 2.0 server over stdio, implementing the full
+  method set (`initialize`, `session/new`, `session/load`, `session/prompt`,
+  `session/cancel`, `session/set_config_option`, `_relay/rewind`,
+  `_relay/navigate`, `_relay/edit`, `_relay/tree`, `_relay/fork`).
+- `session/request_permission` reverse request: PreToolUse hook bridges to the
+  client for permission approval before tool execution.
+- `_relay/compaction` notification: emitted during turn and on load replay when
+  compaction events are encountered.
+- `internal/acp` package: production frame layer, server, replay mapping, and
+  turn bridge (spike-validated design, 9/9 PASS).
+- e2e ACP test harness (14 tests covering the full method set) with fake model
+  server integration.
+
+### Changed
+
+- `--mode rpc` removed from help text; the internal ingress/egress pipeline is
+  retained for the ACP turn bridge and test session fabrication.
+- Fork lineage: `parentSession` now stores the session ID (UUID) instead of the
+  absolute session directory path (BL-0003).
+- Model-stream diagnostic output (`kernel/model-stream.jsonl`) is now gated on
+  `RELAY_KERNEL_DEBUG=1` (BL-0006).
+- Design doc `11-kernel-io.md` marked superseded by ACP v1.
+
+### Fixed
+
+- `frame.Result any + omitempty` bug: empty result objects (`{}`) were dropped
+  from the wire, violating JSON-RPC response shape. Result/Params now use
+  `json.RawMessage`.
+- Session/new race: concurrent first calls could bypass the once-per-process
+  binding check. Decision and creation now hold the state lock.
+
 ## v0.2.1 - 2026-07-29
 
 Hotfix for the v0.2.0 release pipeline. The `v0.2.0` tag was withdrawn before
