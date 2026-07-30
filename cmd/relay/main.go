@@ -29,7 +29,7 @@ func run() int {
 	flags.SetOutput(os.Stderr)
 	agentName := flags.String("agent", "", "Agent profile name under ~/.relay/agents/")
 	sessionAlias := flags.String("session", "", "Session ID to resume or create")
-	mode := flags.String("mode", "interactive", "Mode (interactive, print, stream-json, rpc)")
+	mode := flags.String("mode", "interactive", "Mode (interactive, print, stream-json, acp)")
 	resumeMode := flags.Bool("resume", false, "Resume the most recent session")
 	resumeShort := flags.Bool("r", false, "Resume the most recent session")
 	continueMode := flags.Bool("continue", false, "Continue the most recent session")

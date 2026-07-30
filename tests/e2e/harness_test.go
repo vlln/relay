@@ -426,3 +426,10 @@ func readFileBytes(t *testing.T, path string) []byte {
 	}
 	return data
 }
+
+// prompt sends a prompt event through the rpc client and waits for turn completion.
+// Used by ACP e2e tests to fabricate session history before binding via ACP.
+func prompt(t *testing.T, client *rpcClient, content string) {
+	t.Helper()
+	client.waitSync(client.send(map[string]any{"type": "prompt", "content": content}))
+}
