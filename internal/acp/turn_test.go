@@ -89,12 +89,12 @@ func boundStateWithTurn(id, cwd string, turn acp.TurnDriver) *acp.SessionState {
 		ConfigOptions: func() []any {
 			return []any{
 				map[string]any{"id": "model", "currentValue": "m1", "options": []any{
-					map[string]any{"id": "m1", "name": "m1"},
-					map[string]any{"id": "m2", "name": "m2"},
+					map[string]any{"value": "m1", "name": "m1"},
+					map[string]any{"value": "m2", "name": "m2"},
 				}},
 				map[string]any{"id": "thought_level", "currentValue": "low", "options": []any{
-					map[string]any{"id": "low", "name": "low"},
-					map[string]any{"id": "high", "name": "high"},
+					map[string]any{"value": "low", "name": "low"},
+					map[string]any{"value": "high", "name": "high"},
 				}},
 			}
 		},

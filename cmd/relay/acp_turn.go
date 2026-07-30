@@ -631,3 +631,26 @@ func toolResultTextOf(content any) string {
 		return ""
 	}
 }
+
+// isBashTool 判断是否为 bash 工具（terminal 渲染）。
+func isBashTool(name string) bool { return name == "bash" }
+
+// toolTitle 提取工具调用标题：bash 用命令文本，其他用工具名。
+func toolTitle(name string, input any) string {
+	if name == "bash" {
+		if m, ok := input.(map[string]any); ok {
+			if cmd, _ := m["command"].(string); cmd != "" {
+				return cmd
+			}
+		}
+	}
+	return name
+}
+
+// bashExitCode 从 tool_result 块提取退出码。
+func bashExitCode(bm map[string]any) int {
+	if isErr, _ := bm["is_error"].(bool); isErr {
+		return 1
+	}
+	return 0
+}

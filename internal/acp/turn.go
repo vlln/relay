@@ -190,7 +190,7 @@ func validateConfigValue(configOptionsFn func() []any, configID, value string) *
 		}
 		choices, _ := om["options"].([]any)
 		for _, choice := range choices {
-			if cm, _ := choice.(map[string]any); cm != nil && cm["id"] == value {
+			if cm, _ := choice.(map[string]any); cm != nil && cm["value"] == value {
 				return nil
 			}
 		}

@@ -198,11 +198,11 @@ func configOptions(engine *session.KernelEngine, initial bool) []any {
 		}
 		sort.Strings(aliases)
 		for _, alias := range aliases {
-			modelChoices = append(modelChoices, map[string]any{"id": alias, "name": alias})
+			modelChoices = append(modelChoices, map[string]any{"value": alias, "name": alias})
 		}
 		if target, err := registry.Resolve(cfg.Model); err == nil {
 			for _, level := range target.Capabilities.SupportedReasoningLevels {
-				thoughtChoices = append(thoughtChoices, map[string]any{"id": level, "name": level})
+				thoughtChoices = append(thoughtChoices, map[string]any{"value": level, "name": level})
 			}
 		}
 	}
