@@ -173,5 +173,5 @@ func (s *Server) handleSessionLoad(raw json.RawMessage) (any, *ErrorObj) {
 			return nil, rpcErrData(ErrInternalError, "replay write failed", err.Error())
 		}
 	}
-	return map[string]any{}, nil
+	return nil, nil
 }

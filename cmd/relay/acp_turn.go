@@ -496,6 +496,7 @@ func (d *acpTurnDriver) onMessageEntry(entry map[string]any) {
 	role, _ := msg["role"].(string)
 	messageID := stringOf(entry, "id")
 	blocks, _ := msg["content"].([]any)
+		var toolName string
 
 	for _, b := range blocks {
 		bm, _ := b.(map[string]any)
@@ -519,22 +520,34 @@ func (d *acpTurnDriver) onMessageEntry(entry map[string]any) {
 			})
 		case "tool_use":
 			toolCallID := stringOf(bm, "id")
-			toolName := stringOf(bm, "name")
+			toolName = stringOf(bm, "name")
 			d.mu.Lock()
 			if d.openToolCalls != nil {
 				d.openToolCalls[toolCallID] = true
 			}
 			d.mu.Unlock()
-			// 内核无单独的执行开始事件：pending 首发、紧接合成
-			// in_progress（record 落盘即执行开始），终态由 tool_result 给出。
-			d.emitUpdate(map[string]any{
+			title := toolTitle(toolName, bm["input"])
+			kind := acp.ToolKind(toolName)
+			update := map[string]any{
 				"sessionUpdate": "tool_call",
 				"toolCallId":    toolCallID,
-				"title":         toolName,
-				"kind":          acp.ToolKind(toolName),
+				"title":         title,
+				"kind":          kind,
 				"status":        "pending",
 				"rawInput":      bm["input"],
-			})
+			}
+			if isBashTool(toolName) {
+				update["content"] = []any{
+					map[string]any{"type": "terminal", "terminalId": toolCallID},
+				}
+				update["_meta"] = map[string]any{
+					"terminal_info": map[string]any{
+						"terminal_id": toolCallID,
+						"cwd":         d.engine.EventLog.CWD(),
+					},
+				}
+			}
+			d.emitUpdate(update)
 			d.emitToolCallUpdate(map[string]any{
 				"toolCallId": toolCallID,
 				"status":     "in_progress",
@@ -550,17 +563,27 @@ func (d *acpTurnDriver) onMessageEntry(entry map[string]any) {
 				delete(d.openToolCalls, toolCallID)
 			}
 			d.mu.Unlock()
-			d.emitToolCallUpdate(map[string]any{
+			toolUpdate := map[string]any{
 				"toolCallId": toolCallID,
 				"status":     status,
-				"content": []any{
+			}
+			if isBashTool(toolName) {
+				toolUpdate["_meta"] = map[string]any{
+					"terminal_exit": map[string]any{
+						"terminal_id": toolCallID,
+						"exit_code":   bashExitCode(bm),
+					},
+				}
+			} else {
+				toolUpdate["content"] = []any{
 					map[string]any{
 						"type":    "content",
 						"content": map[string]any{"type": "text", "text": toolResultTextOf(bm["content"])},
 					},
-				},
-				"rawOutput": bm["content"],
-			})
+				}
+				toolUpdate["rawOutput"] = bm["content"]
+			}
+			d.emitToolCallUpdate(toolUpdate)
 		}
 	}
 
