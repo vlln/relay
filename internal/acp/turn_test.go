@@ -22,7 +22,47 @@ type stubTurnDriver struct {
 	configValue    string
 	configResult   []any
 	configRPCErr   *acp.ErrorObj
+
+	rewindCalls    int
+	rewindTarget   string
+	rewindSumm     bool
+	rewindHead     any
+	rewindRPCErr   *acp.ErrorObj
+	navigateCalls  int
+	navigateTarget string
+	navigateHead   any
+	navigateRPCErr *acp.ErrorObj
+	editCalls      int
+	editTarget     string
+	editContent    any
+	editHead       any
+	editRPCErr     *acp.ErrorObj
+	treeResult     any
+	forkID         string
+	forkRPCErr     *acp.ErrorObj
 }
+
+func (d *stubTurnDriver) Rewind(_ context.Context, targetID string, summarize bool) (any, *acp.ErrorObj) {
+	d.rewindCalls++
+	d.rewindTarget = targetID
+	d.rewindSumm = summarize
+	return d.rewindHead, d.rewindRPCErr
+}
+
+func (d *stubTurnDriver) Navigate(_ context.Context, targetID string) (any, *acp.ErrorObj) {
+	d.navigateCalls++
+	d.navigateTarget = targetID
+	return d.navigateHead, d.navigateRPCErr
+}
+
+func (d *stubTurnDriver) Edit(_ context.Context, targetID string) (any, any, *acp.ErrorObj) {
+	d.editCalls++
+	d.editTarget = targetID
+	return d.editContent, d.editHead, d.editRPCErr
+}
+
+func (d *stubTurnDriver) Tree() any                     { return d.treeResult }
+func (d *stubTurnDriver) Fork() (string, *acp.ErrorObj) { return d.forkID, d.forkRPCErr }
 
 func (d *stubTurnDriver) Prompt(_ context.Context, content string) (string, any, *acp.ErrorObj) {
 	d.promptCalls++

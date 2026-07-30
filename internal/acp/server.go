@@ -153,6 +153,16 @@ func (s *Server) callHandler(ctx context.Context, method string, params json.Raw
 		return s.handleSessionCancel(params)
 	case "session/set_config_option":
 		return s.handleSetConfigOption(params)
+	case "_relay/rewind":
+		return s.handleRelayRewind(ctx, params)
+	case "_relay/navigate":
+		return s.handleRelayNavigate(ctx, params)
+	case "_relay/edit":
+		return s.handleRelayEdit(ctx, params)
+	case "_relay/tree":
+		return s.handleRelayTree(params)
+	case "_relay/fork":
+		return s.handleRelayFork(ctx, params)
 	default:
 		return nil, rpcErr(ErrMethodNotFound, "Method not found: "+method)
 	}

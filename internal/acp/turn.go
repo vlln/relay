@@ -20,6 +20,22 @@ type TurnDriver interface {
 	// thought_level → model_options_change），返回变更后的完整
 	// 配置状态（§8.1 形状）。configId/value 由 server 侧先行校验。
 	SetConfig(configID, value string) (configOptions []any, rpcErr *ErrorObj)
+
+	// Rewind 把活跃叶移到 targetId（RewriteToUserMessage），可选
+	// summarize 产生 branch_summary。返回 head（§10.2 形状）。
+	// turn 进行中返回 -32003 busy。
+	Rewind(ctx context.Context, targetID string, summarize bool) (head any, rpcErr *ErrorObj)
+	// Navigate 把 HEAD 移到 targetId（空串 = 分支起点哨兵，§10.4）。
+	// 返回 head。turn 进行中返回 -32003 busy。
+	Navigate(ctx context.Context, targetID string) (head any, rpcErr *ErrorObj)
+	// Edit 把 HEAD 移到 targetId 的前驱位置，返回原内容 + head（§10.5）。
+	// turn 进行中返回 -32003 busy。
+	Edit(ctx context.Context, targetID string) (content any, head any, rpcErr *ErrorObj)
+	// Tree 返回会话树投影（activeLeafId + nodes，§10.3）。只读，turn 中可调用。
+	Tree() any
+	// Fork 创建新会话副本（active path 全量复制），返回新会话 id（§10.5）。
+	// turn 进行中返回 -32003 busy。
+	Fork() (newSessionID string, rpcErr *ErrorObj)
 }
 
 // --- session/prompt（interface-0001 §6） ---
@@ -177,4 +193,129 @@ func validateConfigValue(configOptionsFn func() []any, configID, value string) *
 		return rpcErr(ErrInvalidParams, "Invalid params: value not in declared options: "+value)
 	}
 	return rpcErr(ErrInvalidParams, "Invalid params: unknown configId: "+configID)
+}
+
+// --- _relay/rewind（interface-0001 §10.1） ---
+
+type rewindParams struct {
+	SessionID string `json:"sessionId"`
+	TargetID  string `json:"targetId"`
+	Summarize bool   `json:"summarize"`
+}
+
+func (s *Server) handleRelayRewind(ctx context.Context, raw json.RawMessage) (any, *ErrorObj) {
+	var p rewindParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, rpcErr(ErrInvalidParams, "Invalid params: "+err.Error())
+	}
+	bound, _ := s.boundSession()
+	if bound == nil || bound.ID != p.SessionID {
+		return nil, rpcErr(ErrResourceNotFound, "Resource not found: "+p.SessionID)
+	}
+	if bound.Turn == nil {
+		return nil, rpcErr(ErrInternalError, "session runtime unavailable")
+	}
+	head, rpcErr := bound.Turn.Rewind(ctx, p.TargetID, p.Summarize)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	return map[string]any{"head": head}, nil
+}
+
+// --- _relay/navigate（interface-0001 §10.4） ---
+
+type navigateParams struct {
+	SessionID string `json:"sessionId"`
+	TargetID  string `json:"targetId"`
+}
+
+func (s *Server) handleRelayNavigate(ctx context.Context, raw json.RawMessage) (any, *ErrorObj) {
+	var p navigateParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, rpcErr(ErrInvalidParams, "Invalid params: "+err.Error())
+	}
+	bound, _ := s.boundSession()
+	if bound == nil || bound.ID != p.SessionID {
+		return nil, rpcErr(ErrResourceNotFound, "Resource not found: "+p.SessionID)
+	}
+	if bound.Turn == nil {
+		return nil, rpcErr(ErrInternalError, "session runtime unavailable")
+	}
+	head, rpcErr := bound.Turn.Navigate(ctx, p.TargetID)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	return map[string]any{"head": head}, nil
+}
+
+// --- _relay/edit（interface-0001 §10.5） ---
+
+type editParams struct {
+	SessionID string `json:"sessionId"`
+	TargetID  string `json:"targetId"`
+}
+
+func (s *Server) handleRelayEdit(ctx context.Context, raw json.RawMessage) (any, *ErrorObj) {
+	var p editParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, rpcErr(ErrInvalidParams, "Invalid params: "+err.Error())
+	}
+	bound, _ := s.boundSession()
+	if bound == nil || bound.ID != p.SessionID {
+		return nil, rpcErr(ErrResourceNotFound, "Resource not found: "+p.SessionID)
+	}
+	if bound.Turn == nil {
+		return nil, rpcErr(ErrInternalError, "session runtime unavailable")
+	}
+	content, head, rpcErr := bound.Turn.Edit(ctx, p.TargetID)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	return map[string]any{"content": content, "head": head}, nil
+}
+
+// --- _relay/tree（interface-0001 §10.3） ---
+
+type treeParams struct {
+	SessionID string `json:"sessionId"`
+}
+
+func (s *Server) handleRelayTree(raw json.RawMessage) (any, *ErrorObj) {
+	var p treeParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, rpcErr(ErrInvalidParams, "Invalid params: "+err.Error())
+	}
+	bound, _ := s.boundSession()
+	if bound == nil || bound.ID != p.SessionID {
+		return nil, rpcErr(ErrResourceNotFound, "Resource not found: "+p.SessionID)
+	}
+	if bound.Turn == nil {
+		return nil, rpcErr(ErrInternalError, "session runtime unavailable")
+	}
+	return bound.Turn.Tree(), nil
+}
+
+// --- _relay/fork（interface-0001 §10.5） ---
+
+type forkParams struct {
+	SessionID string `json:"sessionId"`
+}
+
+func (s *Server) handleRelayFork(ctx context.Context, raw json.RawMessage) (any, *ErrorObj) {
+	var p forkParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, rpcErr(ErrInvalidParams, "Invalid params: "+err.Error())
+	}
+	bound, _ := s.boundSession()
+	if bound == nil || bound.ID != p.SessionID {
+		return nil, rpcErr(ErrResourceNotFound, "Resource not found: "+p.SessionID)
+	}
+	if bound.Turn == nil {
+		return nil, rpcErr(ErrInternalError, "session runtime unavailable")
+	}
+	newSessionID, rpcErr := bound.Turn.Fork()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	return map[string]any{"newSessionId": newSessionID}, nil
 }

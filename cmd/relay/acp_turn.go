@@ -41,6 +41,7 @@ type acpTurnDriver struct {
 	configMu     sync.Mutex
 	configReqKey string
 	configDone   chan turnOutcome
+	trajHook     func(map[string]any) bool
 }
 
 type turnOutcome struct {
@@ -186,11 +187,199 @@ func (d *acpTurnDriver) SetConfig(configID, value string) ([]any, *acp.ErrorObj)
 
 const acpConfigTimeout = 10 * time.Second
 
+// --- _relay/* 扩展方法（容器 0007 Plan 03） ---
+
+func (d *acpTurnDriver) Rewind(ctx context.Context, targetID string, summarize bool) (any, *acp.ErrorObj) {
+	d.mu.Lock()
+	if d.prompting {
+		d.mu.Unlock()
+		return nil, &acp.ErrorObj{Code: -32003, Message: "busy: turn already running"}
+	}
+	d.mu.Unlock()
+	return d.pushAndWait(ctx, &contracts.IngressEvent{
+		ID:        fmt.Sprintf("acp-rewind-%d", d.reqSeq.Add(1)),
+		Type:      contracts.IngressTypeRewind,
+		TargetID:  targetID,
+		EntryID:   targetID,
+		Summarize: summarize,
+	}, func() any {
+		branch, recordID := d.engine.EventLog.Head()
+		if recordID == "" && branch != "" {
+			recordID = d.engine.EventLog.ActiveLeafID()
+		}
+		return map[string]any{"branch": branch, "recordId": recordID}
+	})
+}
+
+func (d *acpTurnDriver) Navigate(ctx context.Context, targetID string) (any, *acp.ErrorObj) {
+	d.mu.Lock()
+	if d.prompting {
+		d.mu.Unlock()
+		return nil, &acp.ErrorObj{Code: -32003, Message: "busy: turn already running"}
+	}
+	d.mu.Unlock()
+	return d.pushAndWait(ctx, &contracts.IngressEvent{
+		ID:       fmt.Sprintf("acp-navigate-%d", d.reqSeq.Add(1)),
+		Type:     contracts.IngressTypeNavigate,
+		TargetID: targetID,
+		EntryID:  targetID,
+	}, func() any {
+		branch, recordID := d.engine.EventLog.Head()
+		if recordID == "" && branch != "" {
+			recordID = d.engine.EventLog.ActiveLeafID()
+		}
+		return map[string]any{"branch": branch, "recordId": recordID}
+	})
+}
+
+func (d *acpTurnDriver) Edit(ctx context.Context, targetID string) (any, any, *acp.ErrorObj) {
+	d.mu.Lock()
+	if d.prompting {
+		d.mu.Unlock()
+		return nil, nil, &acp.ErrorObj{Code: -32003, Message: "busy: turn already running"}
+	}
+	d.mu.Unlock()
+	reqKey := fmt.Sprintf("acp-edit-%d", d.reqSeq.Add(1))
+	var editContent any
+	_, rpcErr := d.pushAndWaitWithResult(ctx, &contracts.IngressEvent{
+		ID:       reqKey,
+		Type:     contracts.IngressTypeEdit,
+		TargetID: targetID,
+		EntryID:  targetID,
+	}, func(ev map[string]any) bool {
+		// 捕获 edit 轨迹事件中的 content。
+		if ev["type"] == "edit" && stringOf(ev, "id") == reqKey {
+			editContent = ev["content"]
+			return true
+		}
+		return false
+	})
+	if rpcErr != nil {
+		return nil, nil, rpcErr
+	}
+	branch, recordID := d.engine.EventLog.Head()
+	if recordID == "" && branch != "" {
+		recordID = d.engine.EventLog.ActiveLeafID()
+	}
+	head := map[string]any{"branch": branch, "recordId": recordID}
+	return editContent, head, nil
+}
+
+func (d *acpTurnDriver) Tree() any {
+	branch, recordID := d.engine.EventLog.Head()
+	if recordID == "" && branch != "" {
+		recordID = d.engine.EventLog.ActiveLeafID()
+	}
+	return map[string]any{
+		"activeLeafId": d.engine.EventLog.ActiveLeafID(),
+		"nodes":        d.engine.EventLog.TreeNodes(),
+	}
+}
+
+func (d *acpTurnDriver) Fork() (string, *acp.ErrorObj) {
+	d.mu.Lock()
+	if d.prompting {
+		d.mu.Unlock()
+		return "", &acp.ErrorObj{Code: -32003, Message: "busy: turn already running"}
+	}
+	d.mu.Unlock()
+	reqKey := fmt.Sprintf("acp-fork-%d", d.reqSeq.Add(1))
+	var newSessionID string
+	_, rpcErr := d.pushAndWaitWithResult(context.Background(), &contracts.IngressEvent{
+		ID:   reqKey,
+		Type: contracts.IngressTypeFork,
+	}, func(ev map[string]any) bool {
+		// fork 轨迹事件带 newSessionId。
+		if stringOf(ev, "id") == reqKey && ev["type"] == "fork" {
+			if sid, _ := ev["newSessionId"].(string); sid != "" {
+				newSessionID = sid
+				return true
+			}
+		}
+		return false
+	})
+	if rpcErr != nil {
+		return "", rpcErr
+	}
+	return newSessionID, nil
+}
+
+// pushAndWait 推送一个 IngressEvent 到内核循环，等待 ready/error 帧，
+// 成功时调 onSuccess 提取响应数据。ctx 超时/取消时返回 -32603。
+func (d *acpTurnDriver) pushAndWait(ctx context.Context, evt *contracts.IngressEvent, onSuccess func() any) (any, *acp.ErrorObj) {
+	reqKey := evt.ID
+	done := make(chan turnOutcome, 1)
+	d.configMu.Lock()
+	d.configReqKey = reqKey
+	d.configDone = done
+	d.configMu.Unlock()
+	defer func() {
+		d.configMu.Lock()
+		d.configReqKey = ""
+		d.configMu.Unlock()
+	}()
+
+	d.input <- session.IngressResult{Event: evt}
+
+	select {
+	case outcome := <-done:
+		switch outcome.kind {
+		case "busy":
+			return nil, &acp.ErrorObj{Code: -32003, Message: "busy: " + outcome.message}
+		case "error":
+			return nil, &acp.ErrorObj{Code: -32603, Message: outcome.message}
+		}
+		return onSuccess(), nil
+	case <-ctx.Done():
+		return nil, &acp.ErrorObj{Code: -32603, Message: "operation canceled: " + ctx.Err().Error()}
+	}
+}
+
+// pushAndWaitWithResult 与 pushAndWait 相同，但额外通过 onTrajectory
+// 回调捕获轨迹事件（返回 true 表示已提取所需数据）。成功返回 nil result。
+func (d *acpTurnDriver) pushAndWaitWithResult(ctx context.Context, evt *contracts.IngressEvent, onTrajectory func(ev map[string]any) bool) (any, *acp.ErrorObj) {
+	reqKey := evt.ID
+	done := make(chan turnOutcome, 1)
+	// 注册轨迹事件钩子：在 routeCompletion 之前，OnEvent 调用 onTrajectory。
+	d.configMu.Lock()
+	d.configReqKey = reqKey
+	d.configDone = done
+	d.trajHook = onTrajectory
+	d.configMu.Unlock()
+	defer func() {
+		d.configMu.Lock()
+		d.configReqKey = ""
+		d.trajHook = nil
+		d.configMu.Unlock()
+	}()
+
+	d.input <- session.IngressResult{Event: evt}
+
+	select {
+	case outcome := <-done:
+		switch outcome.kind {
+		case "busy":
+			return nil, &acp.ErrorObj{Code: -32003, Message: "busy: " + outcome.message}
+		case "error":
+			return nil, &acp.ErrorObj{Code: -32603, Message: outcome.message}
+		}
+		return nil, nil
+	case <-ctx.Done():
+		return nil, &acp.ErrorObj{Code: -32603, Message: "operation canceled: " + ctx.Err().Error()}
+	}
+}
+
 // --- egress sink：内核事件 → ACP notification / 调用完成 ---
 
 // OnEvent 实现 contracts.EgressSink。内核事件循环的锁内调用（lockedEgressSink），
 // 本方法不得阻塞。
 func (d *acpTurnDriver) OnEvent(ev map[string]any) {
+	d.configMu.Lock()
+	hook := d.trajHook
+	d.configMu.Unlock()
+	if hook != nil {
+		hook(ev)
+	}
 	eventType, _ := ev["type"].(string)
 	switch eventType {
 	case "message":
