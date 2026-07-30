@@ -1,6 +1,6 @@
 ## Plan 05：旧协议移除 + e2e 重写
 
-- **状态**：in_progress
+- **状态**：done
 - **容器**：0007-acp-migration
 - **对应 backlog**：BL-0007（旧协议移除）
 
