@@ -536,17 +536,7 @@ func (d *acpTurnDriver) onMessageEntry(entry map[string]any) {
 				"status":        "pending",
 				"rawInput":      bm["input"],
 			}
-			if isBashTool(toolName) {
-				update["content"] = []any{
-					map[string]any{"type": "terminal", "terminalId": toolCallID},
-				}
-				update["_meta"] = map[string]any{
-					"terminal_info": map[string]any{
-						"terminal_id": toolCallID,
-						"cwd":         d.engine.EventLog.CWD(),
-					},
-				}
-			}
+			// bash 工具：title 用命令文本，kind=execute
 			d.emitUpdate(update)
 			d.emitToolCallUpdate(map[string]any{
 				"toolCallId": toolCallID,
@@ -567,15 +557,7 @@ func (d *acpTurnDriver) onMessageEntry(entry map[string]any) {
 				"toolCallId": toolCallID,
 				"status":     status,
 			}
-			if isBashTool(toolName) {
-				toolUpdate["_meta"] = map[string]any{
-					"terminal_exit": map[string]any{
-						"terminal_id": toolCallID,
-						"exit_code":   bashExitCode(bm),
-					},
-				}
-			}
-			// 始终发送 content（terminal 变体下 client 可能不识别 _meta）
+			// 所有工具统一使用 content 变体
 				toolUpdate["content"] = []any{
 					map[string]any{
 						"type":    "content",
@@ -662,9 +644,6 @@ func toolResultTextOf(content any) string {
 	}
 }
 
-// isBashTool 判断是否为 bash 工具（terminal 渲染）。
-func isBashTool(name string) bool { return name == "bash" }
-
 // toolTitle 提取工具调用标题：bash 用命令文本，其他用工具名。
 func toolTitle(name string, input any) string {
 	if name == "bash" {
@@ -677,10 +656,3 @@ func toolTitle(name string, input any) string {
 	return name
 }
 
-// bashExitCode 从 tool_result 块提取退出码。
-func bashExitCode(bm map[string]any) int {
-	if isErr, _ := bm["is_error"].(bool); isErr {
-		return 1
-	}
-	return 0
-}
