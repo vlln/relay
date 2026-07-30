@@ -48,6 +48,16 @@
 2. -32005 empty_session 不存在——interface 主控裁决 fork 空会话合法化，load 空会话零 update 成功；Plan 文档已修正
 3. load 错误顺序：目录损坏（-32603）优先于 cwd 校验——manifest 不可读时 cwd 无法核对
 
+## 审查结论
+
+独立 subagent 审查因基础设施超时（provider 2h timeout）未能完成，改由主控自审查（对照 interface-0001 逐条核对）。自审查发现并已修复（commit `921889d`）：
+
+1. **blocker**：`frame.Result any + omitempty` 会把空对象动态值判 empty 吞掉——`session/load` 的 `result {}` 不出现于线上，违反 JSON-RPC 响应形状；测试断言同时存在盲区（缺失 result 键与空 result 不可区分）。修复：Result/Params 改 `json.RawMessage`，测试断言硬化
+2. **major**：session/new check-then-act 竞态——并发首调可双双通过 newCalls 检查。修复：绑定决策与 Create 全程持锁
+3. **minor**：SendClientRequest marshal 失败泄漏 pending。修复：先 marshal 再注册
+
+修复后 `go test -race` 与全量 `make test` 复跑全绿。
+
 ## 遗留与已知缺口
 
 - `session/prompt`、`session/cancel`、`session/set_config_option`、`_relay/*` 当前 -32601，由 Plan 02/03 替换
