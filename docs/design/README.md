@@ -16,7 +16,7 @@ title: "relay 设计文档"
 - [08-hook.md](./design/08-hook.md) — 循环各阶段的声明式干预
 - [09-skill.md](./design/09-skill.md) — 技能作为系统注入源,声明引用 + 中央存储
 - [10-ipc.md](./design/10-ipc.md) — 部件与内核通信的 JSONL 底座
-- [11-kernel-io.md](./design/11-kernel-io.md) — caller 驱动与观测内核的 ingress/egress 契约
+- [11-kernel-io.md](./design/11-kernel-io.md) — caller 驱动与观测内核的 ingress/egress 契约（**superseded by ACP v1，v0.3.0 起沿用仅为历史记录**）
 - [12-orchestration-boundary.md](./design/12-orchestration-boundary.md) — 为何多 agent 编排在内核之外
 - [13-compaction.md](./design/13-compaction.md) — 压缩的机制与策略边界
 - [14-cli.md](./design/14-cli.md) — CLI 作为内核的薄壳 caller:flags、模式、会话生命周期

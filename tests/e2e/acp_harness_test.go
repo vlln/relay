@@ -348,3 +348,19 @@ func (env *e2eEnv) startRelayACP(t *testing.T, args ...string) (*acpClient, *exe
 	})
 	return newACPClient(t, stdout, stdin), cmd
 }
+
+// mustInitialize sends initialize and fails the test on error.
+func (c *acpClient) mustInitialize(t *testing.T) {
+	t.Helper()
+	result, acpErr := c.call("initialize", map[string]any{"protocolVersion": 1})
+	if acpErr != nil {
+		t.Fatalf("initialize: %v", acpErr)
+	}
+	var initResult map[string]any
+	if err := json.Unmarshal(result, &initResult); err != nil {
+		t.Fatalf("initialize result: %v", err)
+	}
+	if initResult["protocolVersion"].(float64) != 1 {
+		t.Fatalf("protocolVersion = %v, want 1", initResult["protocolVersion"])
+	}
+}

@@ -208,6 +208,18 @@ func (s *SessionStore) Name() string {
 	return s.manifest.Name
 }
 
+// Head returns the current HEAD position (branch + recordId).
+// recordId is the resolved concrete id (empty string = branch root sentinel).
+func (s *SessionStore) Head() (branch, recordID string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	branch, recordID = s.manifest.HEAD.Branch, ""
+	if s.manifest.HEAD.RecordID != nil {
+		recordID = *s.manifest.HEAD.RecordID
+	}
+	return
+}
+
 // SetName persists the session name to the manifest (atomic write) and returns
 // the synthesized v1-shaped session_info event for egress (never persisted).
 func (s *SessionStore) SetName(name string) (map[string]any, error) {

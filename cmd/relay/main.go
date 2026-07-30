@@ -17,6 +17,9 @@ import (
 	"relay/internal/session"
 )
 
+// version 是二进制版本（release 构建经 -ldflags "-X main.version=..." 注入）。
+var version = "dev"
+
 func main() {
 	os.Exit(run())
 }
@@ -26,7 +29,7 @@ func run() int {
 	flags.SetOutput(os.Stderr)
 	agentName := flags.String("agent", "", "Agent profile name under ~/.relay/agents/")
 	sessionAlias := flags.String("session", "", "Session ID to resume or create")
-	mode := flags.String("mode", "interactive", "Mode (interactive, print, stream-json, rpc)")
+	mode := flags.String("mode", "interactive", "Mode (interactive, print, stream-json, acp)")
 	resumeMode := flags.Bool("resume", false, "Resume the most recent session")
 	resumeShort := flags.Bool("r", false, "Resume the most recent session")
 	continueMode := flags.Bool("continue", false, "Continue the most recent session")
@@ -50,7 +53,7 @@ func run() int {
 		*mode = "print"
 	}
 	switch *mode {
-	case "interactive", "print", "stream-json", "rpc":
+	case "interactive", "print", "stream-json", "rpc", "acp":
 	default:
 		reportError(fmt.Errorf("unsupported mode %q", *mode))
 		return 1
@@ -58,6 +61,10 @@ func run() int {
 	positionalPrompt := strings.TrimSpace(strings.Join(flags.Args(), " "))
 	if *mode == "rpc" && positionalPrompt != "" {
 		reportError(fmt.Errorf("rpc mode does not accept positional prompts"))
+		return 1
+	}
+	if *mode == "acp" && positionalPrompt != "" {
+		reportError(fmt.Errorf("acp mode does not accept positional prompts"))
 		return 1
 	}
 	if *mode == "print" || *mode == "stream-json" {
@@ -87,6 +94,20 @@ func run() int {
 	effectiveRoot := relayHome + "/.cache/effective-profiles"
 	_ = os.Setenv("RELAY_EFFECTIVE_PROFILE_ROOT", effectiveRoot)
 	sessionsRoot := relayHome + "/sessions"
+
+	// ACP 模式：会话绑定与创建由 ACP 方法驱动（interface-0001 §1），
+	// 不走下方 CLI 会话解析与引擎创建路径。
+	if *mode == "acp" {
+		boundPath, forkSource, err := resolveACPBoundPath(
+			sessionsRoot, *sessionAlias, strings.TrimSpace(*forkSession),
+			*continueMode || *continueShort || *resumeMode || *resumeShort,
+		)
+		if err != nil {
+			reportError(err)
+			return 1
+		}
+		return runACP(*agentName, boundPath, forkSource, scopeSearchPath, effectiveRoot, sessionsRoot)
+	}
 
 	var profilePath string
 	var sessionPath string

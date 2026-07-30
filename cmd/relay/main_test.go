@@ -288,7 +288,7 @@ func TestForkFlagCreatesForkedSessionBeforeModelInit(t *testing.T) {
 	}
 	header := forkLog.Header()
 	lineage, _ := header["lineage"].(map[string]any)
-	if lineage["parentSession"] != sourceSessionDir {
+	if lineage["parentSession"] != "source" {
 		t.Fatalf("fork header = %#v", header)
 	}
 }
