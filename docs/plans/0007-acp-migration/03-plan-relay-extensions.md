@@ -1,6 +1,6 @@
 ## Plan 03：`_relay/*` 扩展方法 + permission 桥接
 
-- **状态**：in_progress
+- **状态**：done
 - **容器**：0007-acp-migration
 - **对应 backlog**：BL-0007（relay 扩展五方法 + permission 桥接）
 
