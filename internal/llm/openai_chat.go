@@ -83,14 +83,10 @@ func normalizeOpenAIChatMessages(system string, messages []contracts.ContextMess
 					if block.Type != "tool_result" {
 						continue
 					}
-					input := block.Input
-					if input == nil {
-						input = map[string]any{}
-					}
 					result = append(result, map[string]any{
 						"role":         "tool",
-						"tool_call_id": input["tool_use_id"],
-						"content":      input["content"],
+						"tool_call_id": block.ToolUseID,
+						"content":      block.Content,
 					})
 				}
 				if len(blocks) > 0 {
