@@ -72,7 +72,11 @@ func (c *Client) doStreamPost(ctx context.Context, endpoint string, body any, he
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-	url := strings.TrimRight(c.cfg.BaseURL, "/") + endpoint
+	base := strings.TrimRight(c.cfg.BaseURL, "/")
+	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(endpoint, "/v1/") {
+		endpoint = strings.TrimPrefix(endpoint, "/v1")
+	}
+	url := base + endpoint
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
