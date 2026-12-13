@@ -1,0 +1,151 @@
+// Package provider implements thin, direct vendor HTTP/SSE streaming adapters
+// for Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses.
+package provider
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"relay/internal/profile"
+	"relay/internal/trace"
+)
+
+type Delta struct {
+	BlockIndex int    `json:"block_index"`
+	BlockType  string `json:"block_type"`
+	Text       string `json:"text"`
+}
+
+type ActionResult struct {
+	Content    []trace.Block
+	StopReason string
+	ResponseID string
+	Usage      *trace.Usage
+}
+
+type Client struct {
+	cfg  profile.ProviderConfig
+	http *http.Client
+}
+
+func NewClient(prof *profile.EffectiveProfile) *Client {
+	timeout := 120 * time.Second
+	if prof.Manifest.Options.TimeoutMs > 0 {
+		timeout = time.Duration(prof.Manifest.Options.TimeoutMs) * time.Millisecond
+	}
+	return &Client{
+		cfg:  prof.Manifest.Provider,
+		http: &http.Client{Timeout: timeout},
+	}
+}
+
+func (c *Client) apiKey() string {
+	if c.cfg.APIKeyEnv == "" {
+		return ""
+	}
+	return os.Getenv(c.cfg.APIKeyEnv)
+}
+
+func (c *Client) Stream(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
+	switch c.cfg.Protocol {
+	case profile.ProtocolAnthropic:
+		return c.streamAnthropic(ctx, req, onDelta)
+	case profile.ProtocolOpenAIChat:
+		return c.streamOpenAIChat(ctx, req, onDelta)
+	case profile.ProtocolOpenAIResponses:
+		return c.streamOpenAIResponses(ctx, req, onDelta)
+	default:
+		return ActionResult{}, fmt.Errorf("unsupported protocol %q", c.cfg.Protocol)
+	}
+}
+
+func (c *Client) doStreamPost(ctx context.Context, endpoint string, body any, headers map[string]string) (*http.Response, error) {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("marshal request: %w", err)
+	}
+	url := strings.TrimRight(c.cfg.BaseURL, "/") + endpoint
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	for k, v := range c.cfg.Headers {
+		httpReq.Header.Set(k, v)
+	}
+	for k, v := range headers {
+		if v != "" {
+			httpReq.Header.Set(k, v)
+		}
+	}
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		resp.Body.Close()
+		return nil, fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+	return resp, nil
+}
+
+// readSSE streams SSE data events from r, invoking onEvent(eventType, data).
+// Returns io.ErrUnexpectedEOF if the underlying connection errors mid-stream.
+func readSSE(r io.Reader, onEvent func(eventType, data string) error) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var eventType string
+	var dataLines []string
+
+	flush := func() error {
+		if len(dataLines) == 0 {
+			eventType = ""
+			return nil
+		}
+		data := strings.Join(dataLines, "\n")
+		ev := eventType
+		eventType = ""
+		dataLines = nil
+		return onEvent(ev, data)
+	}
+
+	for {
+		line, err := br.ReadString('\n')
+		if len(line) > 0 {
+			trimmed := strings.TrimRight(line, "\r\n")
+			if trimmed == "" {
+				if ferr := flush(); ferr != nil {
+					return ferr
+				}
+			} else if strings.HasPrefix(trimmed, "event:") {
+				eventType = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
+			} else if strings.HasPrefix(trimmed, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(trimmed, "data:")))
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				if ferr := flush(); ferr != nil {
+					return ferr
+				}
+				return nil
+			}
+			return fmt.Errorf("stream read error: %w", err)
+		}
+	}
+}
+
+func emitDelta(cb func(Delta), idx int, blockType, text string) {
+	if cb != nil && text != "" {
+		cb(Delta{BlockIndex: idx, BlockType: blockType, Text: text})
+	}
+}

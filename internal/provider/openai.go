@@ -1,0 +1,346 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+
+	"relay/internal/trace"
+)
+
+func (c *Client) bearerHeaders() map[string]string {
+	if k := c.apiKey(); k != "" {
+		return map[string]string{"Authorization": "Bearer " + k}
+	}
+	return nil
+}
+
+func parseArgsJSON(raw string) map[string]any {
+	var inp map[string]any
+	if raw != "" {
+		_ = json.Unmarshal([]byte(raw), &inp)
+	}
+	if inp == nil {
+		return map[string]any{}
+	}
+	return inp
+}
+
+func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
+	var msgs []map[string]any
+	if req.System != "" {
+		msgs = append(msgs, map[string]any{"role": "system", "content": req.System})
+	}
+	for _, m := range req.Messages {
+		if m.Role == "user" {
+			var textParts []string
+			for _, b := range m.Content {
+				switch b.Type {
+				case trace.BlockToolResult:
+					msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": b.ToolUseID, "content": b.Content})
+				case trace.BlockText:
+					textParts = append(textParts, b.Text)
+				}
+			}
+			if len(textParts) > 0 {
+				msgs = append(msgs, map[string]any{"role": "user", "content": strings.Join(textParts, "\n")})
+			}
+			continue
+		}
+		var textParts []string
+		var toolCalls []map[string]any
+		for _, b := range m.Content {
+			switch b.Type {
+			case trace.BlockText:
+				textParts = append(textParts, b.Text)
+			case trace.BlockToolUse:
+				argBytes, _ := json.Marshal(b.Input)
+				toolCalls = append(toolCalls, map[string]any{
+					"id": b.ID, "type": "function",
+					"function": map[string]any{"name": b.Name, "arguments": string(argBytes)},
+				})
+			}
+		}
+		am := map[string]any{"role": "assistant", "content": strings.Join(textParts, "")}
+		if len(toolCalls) > 0 {
+			am["tool_calls"] = toolCalls
+		}
+		msgs = append(msgs, am)
+	}
+
+	payload := map[string]any{
+		"model": req.Model, "messages": msgs, "stream": true,
+		"stream_options": map[string]any{"include_usage": true},
+	}
+	if req.Options.MaxTokens > 0 {
+		payload["max_tokens"] = req.Options.MaxTokens
+	}
+	if req.Options.Temperature != nil {
+		payload["temperature"] = *req.Options.Temperature
+	}
+	if req.Options.TopP != nil {
+		payload["top_p"] = *req.Options.TopP
+	}
+	if len(req.Options.StopSequences) > 0 {
+		payload["stop"] = req.Options.StopSequences
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			tools = append(tools, map[string]any{
+				"type":     "function",
+				"function": map[string]any{"name": t.Name, "description": t.Description, "parameters": t.Parameters},
+			})
+		}
+		payload["tools"] = tools
+	}
+
+	resp, err := c.doStreamPost(ctx, "/v1/chat/completions", payload, c.bearerHeaders())
+	if err != nil {
+		return ActionResult{}, err
+	}
+	defer resp.Body.Close()
+
+	var result ActionResult
+	var textBuf, thinkBuf strings.Builder
+	type pendingCall struct{ id, name, args string }
+	calls := make(map[int]*pendingCall)
+	maxCallIdx, sawDone := -1, false
+
+	err = readSSE(resp.Body, func(_ string, data string) error {
+		if data == "[DONE]" {
+			sawDone = true
+			return nil
+		}
+		var chunk map[string]any
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return fmt.Errorf("openai_chat SSE JSON: %w", err)
+		}
+		if id, ok := chunk["id"].(string); ok && id != "" {
+			result.ResponseID = id
+		}
+		if u, ok := chunk["usage"].(map[string]any); ok {
+			result.Usage = &trace.Usage{
+				Input: intFromAny(u["prompt_tokens"]), Output: intFromAny(u["completion_tokens"]), TotalTokens: intFromAny(u["total_tokens"]),
+			}
+		}
+		choices, _ := chunk["choices"].([]any)
+		if len(choices) == 0 {
+			return nil
+		}
+		ch0, _ := choices[0].(map[string]any)
+		if fr, ok := ch0["finish_reason"].(string); ok && fr != "" {
+			result.StopReason = fr
+		}
+		delta, _ := ch0["delta"].(map[string]any)
+		if rc, ok := delta["reasoning_content"].(string); ok && rc != "" {
+			thinkBuf.WriteString(rc)
+			emitDelta(onDelta, 0, trace.BlockThinking, rc)
+		}
+		if txt, ok := delta["content"].(string); ok && txt != "" {
+			textBuf.WriteString(txt)
+			emitDelta(onDelta, 0, trace.BlockText, txt)
+		}
+		if tcs, ok := delta["tool_calls"].([]any); ok {
+			for _, rawTC := range tcs {
+				tc, _ := rawTC.(map[string]any)
+				idx := intFromAny(tc["index"])
+				if idx > maxCallIdx {
+					maxCallIdx = idx
+				}
+				pc := calls[idx]
+				if pc == nil {
+					pc = &pendingCall{}
+					calls[idx] = pc
+				}
+				if id, ok := tc["id"].(string); ok && id != "" {
+					pc.id = id
+				}
+				if fn, ok := tc["function"].(map[string]any); ok {
+					if name, ok := fn["name"].(string); ok {
+						pc.name += name
+					}
+					if args, ok := fn["arguments"].(string); ok {
+						pc.args += args
+					}
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if !sawDone {
+		return ActionResult{}, fmt.Errorf("openai_chat stream ended prematurely: %w", io.ErrUnexpectedEOF)
+	}
+
+	if thinkBuf.Len() > 0 {
+		result.Content = append(result.Content, trace.Block{Type: trace.BlockThinking, Text: thinkBuf.String()})
+	}
+	if textBuf.Len() > 0 {
+		result.Content = append(result.Content, trace.Block{Type: trace.BlockText, Text: textBuf.String()})
+	}
+	for i := 0; i <= maxCallIdx; i++ {
+		if pc, ok := calls[i]; ok {
+			result.Content = append(result.Content, trace.Block{
+				Type: trace.BlockToolUse, ID: pc.id, Name: pc.name, Input: parseArgsJSON(pc.args),
+			})
+		}
+	}
+	return result, nil
+}
+
+func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
+	var inputItems []map[string]any
+	for _, m := range req.Messages {
+		if m.Role == "user" {
+			var textParts []string
+			for _, b := range m.Content {
+				switch b.Type {
+				case trace.BlockToolResult:
+					inputItems = append(inputItems, map[string]any{"type": "function_call_output", "call_id": b.ToolUseID, "output": b.Content})
+				case trace.BlockText:
+					textParts = append(textParts, b.Text)
+				}
+			}
+			if len(textParts) > 0 {
+				inputItems = append(inputItems, map[string]any{"type": "message", "role": "user", "content": strings.Join(textParts, "\n")})
+			}
+			continue
+		}
+		for _, b := range m.Content {
+			switch b.Type {
+			case trace.BlockText:
+				inputItems = append(inputItems, map[string]any{"type": "message", "role": "assistant", "content": b.Text})
+			case trace.BlockToolUse:
+				argBytes, _ := json.Marshal(b.Input)
+				inputItems = append(inputItems, map[string]any{"type": "function_call", "call_id": b.ID, "name": b.Name, "arguments": string(argBytes)})
+			}
+		}
+	}
+
+	payload := map[string]any{"model": req.Model, "input": inputItems, "stream": true}
+	if req.System != "" {
+		payload["instructions"] = req.System
+	}
+	if req.Options.MaxTokens > 0 {
+		payload["max_output_tokens"] = req.Options.MaxTokens
+	}
+	if req.Options.Temperature != nil {
+		payload["temperature"] = *req.Options.Temperature
+	}
+	if req.Options.Reasoning != nil && req.Options.Reasoning.Effort != "" {
+		payload["reasoning"] = map[string]any{"effort": req.Options.Reasoning.Effort}
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "parameters": t.Parameters})
+		}
+		payload["tools"] = tools
+	}
+
+	resp, err := c.doStreamPost(ctx, "/v1/responses", payload, c.bearerHeaders())
+	if err != nil {
+		return ActionResult{}, err
+	}
+	defer resp.Body.Close()
+
+	var result ActionResult
+	var textBuf, thinkBuf strings.Builder
+	type pendingFC struct{ callID, name, args string }
+	fcs := make(map[string]*pendingFC)
+	var fcOrder []string
+	sawCompleted := false
+
+	upsertFC := func(item map[string]any) *pendingFC {
+		itemID, _ := item["id"].(string)
+		callID, _ := item["call_id"].(string)
+		if itemID == "" {
+			itemID = callID
+		}
+		fc := fcs[itemID]
+		if fc == nil {
+			fc = &pendingFC{}
+			fcs[itemID] = fc
+			fcOrder = append(fcOrder, itemID)
+		}
+		if callID != "" {
+			fc.callID = callID
+		}
+		if name, _ := item["name"].(string); name != "" {
+			fc.name = name
+		}
+		if args, _ := item["arguments"].(string); args != "" {
+			fc.args = args
+		}
+		return fc
+	}
+
+	err = readSSE(resp.Body, func(evType, data string) error {
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			return fmt.Errorf("openai_responses SSE JSON: %w", err)
+		}
+		t, _ := ev["type"].(string)
+		if t == "" {
+			t = evType
+		}
+		switch t {
+		case "response.output_text.delta":
+			d, _ := ev["delta"].(string)
+			textBuf.WriteString(d)
+			emitDelta(onDelta, 0, trace.BlockText, d)
+		case "response.reasoning_summary_text.delta":
+			d, _ := ev["delta"].(string)
+			thinkBuf.WriteString(d)
+			emitDelta(onDelta, 0, trace.BlockThinking, d)
+		case "response.output_item.added", "response.output_item.done":
+			if item, ok := ev["item"].(map[string]any); ok && item["type"] == "function_call" {
+				upsertFC(item)
+			}
+		case "response.function_call_arguments.delta":
+			if fc := fcs[ev["item_id"].(string)]; fc != nil {
+				d, _ := ev["delta"].(string)
+				fc.args += d
+			}
+		case "response.completed":
+			sawCompleted = true
+			if r, ok := ev["response"].(map[string]any); ok {
+				result.ResponseID, _ = r["id"].(string)
+				result.StopReason, _ = r["status"].(string)
+				if u, ok := r["usage"].(map[string]any); ok {
+					result.Usage = &trace.Usage{
+						Input: intFromAny(u["input_tokens"]), Output: intFromAny(u["output_tokens"]), TotalTokens: intFromAny(u["total_tokens"]),
+					}
+				}
+			}
+		case "error", "response.failed":
+			return fmt.Errorf("openai_responses error: %s", data)
+		}
+		return nil
+	})
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if !sawCompleted {
+		return ActionResult{}, fmt.Errorf("openai_responses stream ended prematurely: %w", io.ErrUnexpectedEOF)
+	}
+
+	if thinkBuf.Len() > 0 {
+		result.Content = append(result.Content, trace.Block{Type: trace.BlockThinking, Text: thinkBuf.String()})
+	}
+	if textBuf.Len() > 0 {
+		result.Content = append(result.Content, trace.Block{Type: trace.BlockText, Text: textBuf.String()})
+	}
+	for _, itemID := range fcOrder {
+		fc := fcs[itemID]
+		result.Content = append(result.Content, trace.Block{
+			Type: trace.BlockToolUse, ID: fc.callID, Name: fc.name, Input: parseArgsJSON(fc.args),
+		})
+	}
+	return result, nil
+}

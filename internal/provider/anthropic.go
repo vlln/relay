@@ -1,0 +1,184 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+
+	"relay/internal/trace"
+)
+
+func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
+	maxTokens := req.Options.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 4096
+	}
+	msgs := make([]map[string]any, 0, len(req.Messages))
+	for _, m := range req.Messages {
+		blocks := make([]map[string]any, 0, len(m.Content))
+		for _, b := range m.Content {
+			switch b.Type {
+			case trace.BlockText:
+				blocks = append(blocks, map[string]any{"type": "text", "text": b.Text})
+			case trace.BlockThinking:
+				tb := map[string]any{"type": "thinking", "thinking": b.Text}
+				if b.Signature != "" {
+					tb["signature"] = b.Signature
+				}
+				blocks = append(blocks, tb)
+			case trace.BlockToolUse:
+				inp := b.Input
+				if inp == nil {
+					inp = map[string]any{}
+				}
+				blocks = append(blocks, map[string]any{"type": "tool_use", "id": b.ID, "name": b.Name, "input": inp})
+			case trace.BlockToolResult:
+				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": b.ToolUseID, "content": b.Content, "is_error": b.IsError})
+			}
+		}
+		msgs = append(msgs, map[string]any{"role": m.Role, "content": blocks})
+	}
+
+	payload := map[string]any{"model": req.Model, "max_tokens": maxTokens, "messages": msgs, "stream": true}
+	if req.System != "" {
+		payload["system"] = req.System
+	}
+	if req.Options.Temperature != nil {
+		payload["temperature"] = *req.Options.Temperature
+	}
+	if req.Options.TopP != nil {
+		payload["top_p"] = *req.Options.TopP
+	}
+	if len(req.Options.StopSequences) > 0 {
+		payload["stop_sequences"] = req.Options.StopSequences
+	}
+	if req.Options.Reasoning != nil && req.Options.Reasoning.Enabled && req.Options.Reasoning.BudgetTokens > 0 {
+		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": req.Options.Reasoning.BudgetTokens}
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			schema := t.Parameters
+			if schema == nil {
+				schema = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			tools = append(tools, map[string]any{"name": t.Name, "description": t.Description, "input_schema": schema})
+		}
+		payload["tools"] = tools
+	}
+
+	resp, err := c.doStreamPost(ctx, "/v1/messages", payload, map[string]string{
+		"x-api-key": c.apiKey(), "anthropic-version": "2023-06-01",
+	})
+	if err != nil {
+		return ActionResult{}, err
+	}
+	defer resp.Body.Close()
+
+	var result ActionResult
+	var usage trace.Usage
+	var hasUsage, sawStop bool
+	blocks := make(map[int]*trace.Block)
+	jsonBufs := make(map[int]string)
+	maxIdx := -1
+
+	err = readSSE(resp.Body, func(_, data string) error {
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+			return fmt.Errorf("anthropic SSE JSON: %w", err)
+		}
+		switch t, _ := ev["type"].(string); t {
+		case "message_start":
+			if msg, ok := ev["message"].(map[string]any); ok {
+				result.ResponseID, _ = msg["id"].(string)
+				if u, ok := msg["usage"].(map[string]any); ok {
+					usage.Input, usage.CacheRead, usage.CacheWrite = intFromAny(u["input_tokens"]), intFromAny(u["cache_read_input_tokens"]), intFromAny(u["cache_creation_input_tokens"])
+					hasUsage = true
+				}
+			}
+		case "content_block_start":
+			idx := intFromAny(ev["index"])
+			if idx > maxIdx {
+				maxIdx = idx
+			}
+			cb, _ := ev["content_block"].(map[string]any)
+			bt, _ := cb["type"].(string)
+			b := &trace.Block{Type: bt}
+			switch bt {
+			case "text":
+				b.Text, _ = cb["text"].(string)
+			case "thinking":
+				b.Text, _ = cb["thinking"].(string)
+			case "tool_use":
+				b.ID, _ = cb["id"].(string)
+				b.Name, _ = cb["name"].(string)
+			}
+			blocks[idx] = b
+		case "content_block_delta":
+			idx := intFromAny(ev["index"])
+			b := blocks[idx]
+			if b == nil {
+				return nil
+			}
+			d, _ := ev["delta"].(map[string]any)
+			switch dt, _ := d["type"].(string); dt {
+			case "text_delta":
+				txt, _ := d["text"].(string)
+				b.Text += txt
+				emitDelta(onDelta, idx, trace.BlockText, txt)
+			case "thinking_delta":
+				txt, _ := d["thinking"].(string)
+				b.Text += txt
+				emitDelta(onDelta, idx, trace.BlockThinking, txt)
+			case "signature_delta":
+				sig, _ := d["signature"].(string)
+				b.Signature += sig
+			case "input_json_delta":
+				pj, _ := d["partial_json"].(string)
+				jsonBufs[idx] += pj
+			}
+		case "message_delta":
+			if d, ok := ev["delta"].(map[string]any); ok {
+				if sr, ok := d["stop_reason"].(string); ok && sr != "" {
+					result.StopReason = sr
+				}
+			}
+			if u, ok := ev["usage"].(map[string]any); ok {
+				usage.Output = intFromAny(u["output_tokens"])
+				hasUsage = true
+			}
+		case "message_stop":
+			sawStop = true
+		case "error":
+			return fmt.Errorf("anthropic stream error: %s", data)
+		}
+		return nil
+	})
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if !sawStop {
+		return ActionResult{}, fmt.Errorf("anthropic stream ended prematurely: %w", io.ErrUnexpectedEOF)
+	}
+	for i := 0; i <= maxIdx; i++ {
+		if b, ok := blocks[i]; ok {
+			if b.Type == trace.BlockToolUse {
+				b.Input = parseArgsJSON(jsonBufs[i])
+			}
+			result.Content = append(result.Content, *b)
+		}
+	}
+	if hasUsage {
+		usage.TotalTokens = usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite
+		result.Usage = &usage
+	}
+	return result, nil
+}
+
+func intFromAny(v any) int {
+	if f, ok := v.(float64); ok {
+		return int(f)
+	}
+	return 0
+}

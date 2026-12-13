@@ -1,0 +1,53 @@
+// relay-compact is a minimal reference external Compaction Operator.
+// It reads egress JSONL from stdin and emits an `append(kind="compaction")` RPC frame
+// on stdout whenever an action's total_tokens exceeds --threshold.
+// It intentionally imports zero internal relay packages.
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+)
+
+func main() {
+	threshold := flag.Int("threshold", 100000, "token threshold to trigger compaction")
+	summary := flag.String("summary", "Compacted prior conversation history.", "summary text to emit")
+	flag.Parse()
+
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	enc := json.NewEncoder(os.Stdout)
+
+	var lastActionID string
+	for sc.Scan() {
+		var ev map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			continue
+		}
+		if ev["type"] != "trace" {
+			continue
+		}
+		entry, _ := ev["entry"].(map[string]any)
+		if entry == nil || entry["type"] != "action" {
+			continue
+		}
+		id, _ := entry["id"].(string)
+		lastActionID = id
+		usage, _ := entry["usage"].(map[string]any)
+		if usage == nil {
+			continue
+		}
+		total, _ := usage["total_tokens"].(float64)
+		if int(total) >= *threshold && lastActionID != "" {
+			_ = enc.Encode(map[string]any{
+				"type":          "append",
+				"kind":          "compaction",
+				"summary":       fmt.Sprintf("%s (triggered at %d tokens)", *summary, int(total)),
+				"first_kept_id": lastActionID,
+			})
+		}
+	}
+}

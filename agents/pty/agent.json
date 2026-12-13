@@ -1,5 +1,0 @@
-{
-  "name": "pty",
-  "description": "PTY-based runnable relay agent profile for end-to-end kernel testing.",
-  "version": "2026-06-18"
-}
