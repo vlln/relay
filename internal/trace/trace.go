@@ -320,20 +320,42 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 		}
 	}
 
+	var lastActionToolUseIDs map[string]bool
 	for i, e := range window {
 		switch e.Type {
 		case TypeObservation:
 			if e.IsEphemeral() && i < lastActionIdx {
 				continue
 			}
-			if blocks := projectObservationBlocks(e); len(blocks) > 0 {
+			blocks := projectObservationBlocks(e)
+			if e.Source == SourceTool {
+				var valid []Block
+				for _, b := range blocks {
+					if b.Type != BlockToolResult || lastActionToolUseIDs[b.ToolUseID] {
+						valid = append(valid, b)
+					}
+				}
+				blocks = valid
+			}
+			if len(blocks) > 0 {
 				messages = appendMessage(messages, "user", blocks)
 			}
+			lastActionToolUseIDs = nil
 		case TypeAction:
+			lastActionToolUseIDs = nil
 			if len(e.Content) > 0 {
 				messages = appendMessage(messages, "assistant", e.Content)
+				for _, b := range e.Content {
+					if b.Type == BlockToolUse {
+						if lastActionToolUseIDs == nil {
+							lastActionToolUseIDs = make(map[string]bool)
+						}
+						lastActionToolUseIDs[b.ID] = true
+					}
+				}
 				if missing := missingToolResults(e.Content, window[i+1:]); len(missing) > 0 {
 					messages = appendMessage(messages, "user", missing)
+					lastActionToolUseIDs = nil
 				}
 			}
 		}
