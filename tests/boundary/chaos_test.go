@@ -1,14 +1,18 @@
 package boundary_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -161,4 +165,111 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 	if !strings.Contains(capturedReq, "call_orphan") || !strings.Contains(capturedReq, "interrupted") {
 		t.Fatalf("expected synthesized interrupted tool_result for call_orphan, got: %s", capturedReq)
 	}
+}
+
+// Probe 8: Cross-platform stdin EOF cleanup contract — when parent relay process is
+// killed with SIGKILL mid-tool, ext/relay-tool-shell observes stdin EOF, kills its
+// active bash child process group (including background grandchild), and exits cleanly.
+func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := filepath.Join(tmp, "relay")
+	toolBin := filepath.Join(tmp, "relay-tool-shell")
+	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
+		t.Fatalf("build relay: %v\n%s", err, out)
+	}
+	if out, err := exec.Command("go", "build", "-o", toolBin, "../../ext/relay-tool-shell").CombinedOutput(); err != nil {
+		t.Fatalf("build relay-tool-shell: %v\n%s", err, out)
+	}
+
+	pidFile := filepath.Join(tmp, "grandchild.pid")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		cmdStr := fmt.Sprintf("sleep 30 & echo $! > %s; wait", pidFile)
+		inJSON, _ := json.Marshal(map[string]any{"cmd": cmdStr})
+		partialJSON, _ := json.Marshal(string(inJSON))
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_eof\",\"name\":\"bash\",\"input\":{}}}\n\n")
+		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":%s}}\n\n", partialJSON)
+		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n")
+		fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	profDir := filepath.Join(tmp, "prof")
+	sessDir := filepath.Join(tmp, "sess")
+	_ = os.MkdirAll(profDir, 0755)
+	manifest := map[string]any{
+		"version": 2, "name": "eof-test",
+		"provider": map[string]any{"protocol": "anthropic", "base_url": srv.URL, "model": "m"},
+		"tools": []map[string]any{{
+			"name": "shell", "command": toolBin, "timeout_ms": 15000,
+			"declarations": []map[string]any{{"name": "bash"}},
+		}},
+	}
+	mb, _ := json.Marshal(manifest)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), mb, 0644)
+
+	cmd := exec.Command(relayBin, "rpc", "-profile", profDir, "-session", sessDir)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+
+	// Drain ready frame.
+	var ready map[string]any
+	if err := json.NewDecoder(stdout).Decode(&ready); err != nil {
+		t.Fatalf("read ready: %v", err)
+	}
+	enc := json.NewEncoder(stdin)
+	_ = enc.Encode(map[string]any{"id": "1", "type": "append", "content": "spawn sleep"})
+	_ = enc.Encode(map[string]any{"id": "2", "type": "run"})
+
+	// Wait for grandchild PID to be written.
+	var gcPID int
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(pidFile); err == nil && strings.TrimSpace(string(b)) != "" {
+			_, _ = fmt.Sscanf(strings.TrimSpace(string(b)), "%d", &gcPID)
+			if gcPID > 0 {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if gcPID == 0 {
+		t.Fatalf("grandchild pid never appeared")
+	}
+
+	// Hard SIGKILL relay itself!
+	if err := syscall.Kill(cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL relay: %v", err)
+	}
+	_ = cmd.Wait()
+
+	// Grandchild must die automatically via ext/relay-tool-shell's stdin EOF watchdog (zero manual kill).
+	deadDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadDeadline) {
+		if err := syscall.Kill(gcPID, 0); err != nil {
+			return
+		}
+		if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", gcPID)); err == nil && strings.Contains(string(stat), ") Z ") {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(gcPID, syscall.SIGKILL)
+	t.Fatalf("grandchild PID %d survived parent SIGKILL (stdin EOF watchdog failed)", gcPID)
 }

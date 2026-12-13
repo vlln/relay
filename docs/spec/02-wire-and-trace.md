@@ -266,7 +266,8 @@ Every external tool runtime is a long-lived child process launched by the kernel
 { "call_id": "call_1", "content": "total 16\n...", "is_error": false }
 ```
 
-### 4.3 Lifecycle & Isolation
-- Tool processes are started in their own process group (`Setpgid` on Unix; Job Object with `KILL_ON_JOB_CLOSE` on Windows).
-- On `abort` or tool timeout (`timeout_ms`), the kernel kills the entire process group and restarts the tool process lazily on the next call (or shuts it down cleanly on session exit).
-- The kernel never inspects or rewrites tool `input` or `content` semantics.
+### 4.3 Lifecycle, Ordering & Cross-Platform Isolation
+- **Process-group isolation**: Tool processes are started in their own process group (`Setpgid` on Unix; Job Object on Windows). On `abort` or tool timeout (`timeout_ms`), the kernel kills the entire process group and restarts the tool process lazily on the next call.
+- **Cross-platform `stdin` EOF cleanup contract**: Because the OS unconditionally closes the pipe write end whenever `relay` exits (including `SIGTERM` or `SIGKILL`), tool processes **MUST** monitor `stdin` asynchronously for EOF, immediately cancel any active execution, terminate their own child process groups, and exit cleanly. This guarantees leak-free cleanup across Linux, macOS, and Windows without OS-specific parent-death syscalls.
+- **Deterministic serial execution**: Multiple `tool_use` blocks in a single `action` are executed strictly in emitted order by the kernel. Because the kernel never inspects tool `input` semantics, serial execution structurally eliminates cross-tool side-effect races (such as concurrent edits to the same file or `write` followed by `bash`) and preserves 100% deterministic replay.
+- **Zero semantic inspection**: The kernel never inspects or rewrites tool `input` or `content` semantics.

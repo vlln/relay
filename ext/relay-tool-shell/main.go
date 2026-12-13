@@ -1,14 +1,17 @@
 // relay-tool-shell is a minimal reference external tool speaking the resident-jsonl contract.
-// It intentionally imports zero internal relay packages.
+// It intentionally imports zero internal relay packages and monitors stdin EOF for
+// cross-platform cleanup even if the parent relay process is killed with SIGKILL.
 package main
 
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"time"
 )
 
 type request struct {
@@ -24,33 +27,49 @@ type response struct {
 }
 
 func main() {
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	enc := json.NewEncoder(os.Stdout)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	for sc.Scan() {
-		var req request
-		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
-			continue
+	reqCh := make(chan request, 1)
+	go func() {
+		defer close(reqCh)
+		defer cancel() // stdin EOF (including parent SIGKILL) cancels any active command
+		sc := bufio.NewScanner(os.Stdin)
+		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			var req request
+			if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+				continue
+			}
+			reqCh <- req
 		}
-		content, isErr := dispatch(req.Name, req.Input)
+	}()
+
+	enc := json.NewEncoder(os.Stdout)
+	for req := range reqCh {
+		content, isErr := dispatch(ctx, req.Name, req.Input)
+		if ctx.Err() != nil {
+			return
+		}
 		_ = enc.Encode(response{CallID: req.CallID, Content: content, IsError: isErr})
 	}
 }
 
-func dispatch(name string, input map[string]any) (string, bool) {
+func dispatch(ctx context.Context, name string, input map[string]any) (string, bool) {
 	switch name {
 	case "bash":
 		cmdStr, _ := input["cmd"].(string)
 		if cmdStr == "" {
 			return "missing cmd", true
 		}
-		cmd := exec.Command("sh", "-c", cmdStr)
+		cmd := exec.CommandContext(ctx, "sh", "-c", cmdStr)
+		configureProcGroup(cmd)
+		cmd.Cancel = func() error { return killGroup(cmd) }
+		cmd.WaitDelay = 200 * time.Millisecond
 		var buf bytes.Buffer
 		cmd.Stdout = &buf
 		cmd.Stderr = &buf
-		err := cmd.Run()
-		if err != nil {
+		if err := cmd.Run(); err != nil {
 			return fmt.Sprintf("%s\nexit error: %v", buf.String(), err), true
 		}
 		return buf.String(), false
