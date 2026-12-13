@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -194,5 +195,200 @@ done
 			t.Fatalf("expected completed on retry after 429, got %#v", ev2)
 		}
 		time.Sleep(10 * time.Millisecond)
+	})
+}
+
+// TestBlindEvalContracts locks the design decisions and wire consistency contracts
+// surfaced by the 3-target blind evaluation:
+// 1. Streaming abort commits action(stop_reason="aborted") with partial text.
+// 2. Fresh ready.active_leaf_id is null; observation.ephemeral is always explicit.
+// 3. Fork preserves parent_profile_fingerprint; `relay project` outputs exact request & dataset.
+func TestBlindEvalContracts(t *testing.T) {
+	t.Run("StreamingAbortCommitsAbortedActionAndWireConsistency", func(t *testing.T) {
+		sentFirst := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			fmt.Fprint(w, "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"part-1 \"}}]}\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-sentFirst:
+			default:
+				close(sentFirst)
+			}
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+
+		tmp := t.TempDir()
+		profDir := filepath.Join(tmp, "prof")
+		sessDir := filepath.Join(tmp, "sess")
+		writeFrozenProfile(t, profDir, "openai_chat", srv.URL+"/v1", "m-abort", "sys", false)
+
+		cmd := exec.Command(relayBin, "rpc", "-profile", profDir, "-session", sessDir)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+
+		dec := json.NewDecoder(stdout)
+		var ready map[string]any
+		if err := dec.Decode(&ready); err != nil {
+			t.Fatalf("decode ready: %v", err)
+		}
+		if val, exists := ready["active_leaf_id"]; !exists || val != nil {
+			t.Fatalf("expected fresh ready.active_leaf_id == null, got %#v", ready)
+		}
+
+		enc := json.NewEncoder(stdin)
+		_ = enc.Encode(map[string]any{"id": "1", "type": "append", "content": "slow prompt"})
+		_ = enc.Encode(map[string]any{"id": "2", "type": "run"})
+
+		<-sentFirst
+		var sawObsEphemeral bool
+		var abortedAction map[string]any
+		var turnEnd map[string]any
+		abortedSent := false
+		for {
+			var ev map[string]any
+			if err := dec.Decode(&ev); err != nil {
+				t.Fatalf("decode event: %v", err)
+			}
+			if ev["type"] == "trace" {
+				entry := ev["entry"].(map[string]any)
+				if entry["type"] == "observation" {
+					if v, ok := entry["ephemeral"]; ok && v == false {
+						sawObsEphemeral = true
+					}
+				}
+				if entry["type"] == "action" {
+					abortedAction = entry
+				}
+			}
+			if ev["type"] == "delta" && !abortedSent {
+				abortedSent = true
+				_ = enc.Encode(map[string]any{"id": "3", "type": "abort"})
+			}
+			if ev["type"] == "turn_end" {
+				turnEnd = ev
+				break
+			}
+		}
+
+		if !sawObsEphemeral {
+			t.Fatalf("expected explicit ephemeral: false on observation trace frame")
+		}
+		if abortedAction == nil || abortedAction["stop_reason"] != "aborted" {
+			t.Fatalf("expected committed action(stop_reason=aborted), got %#v", abortedAction)
+		}
+		content, _ := abortedAction["content"].([]any)
+		if len(content) != 1 || content[0].(map[string]any)["text"] != "part-1 " {
+			t.Fatalf("expected partial text preserved on aborted action, got %#v", abortedAction)
+		}
+		if turnEnd["status"] != "aborted" || turnEnd["active_leaf_id"] != abortedAction["id"] {
+			t.Fatalf("expected turn_end aborted pointing to aborted action, got %#v", turnEnd)
+		}
+	})
+
+	t.Run("ForkParentFingerprintAndProjectCLI", func(t *testing.T) {
+		turn := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			turn++
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, openAIChatTextSSE(fmt.Sprintf("reply-%d", turn)))
+		}))
+		defer srv.Close()
+
+		tmp := t.TempDir()
+		profA := filepath.Join(tmp, "profA")
+		profB := filepath.Join(tmp, "profB")
+		sessA := filepath.Join(tmp, "sessA")
+		sessB := filepath.Join(tmp, "sessB")
+		writeFrozenProfile(t, profA, "openai_chat", srv.URL+"/v1", "model-a", "sys-a", false)
+		writeFrozenProfile(t, profB, "openai_chat", srv.URL+"/v1", "model-b", "sys-b", false)
+
+		// Turn 1 on sessA.
+		sA := startRPCSession(t, profA, sessA)
+		sA.send(map[string]any{"type": "append", "content": "q1"})
+		sA.send(map[string]any{"type": "run"})
+		if ev := sA.waitForType("turn_end"); ev["status"] != "completed" {
+			t.Fatalf("sessA turn 1 failed: %#v", ev)
+		}
+		sA.close()
+
+		rawA, err := os.ReadFile(filepath.Join(sessA, "events.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hdrA map[string]any
+		_ = json.Unmarshal([]byte(strings.SplitN(string(rawA), "\n", 2)[0]), &hdrA)
+		fpA := hdrA["profile_fingerprint"].(string)
+
+		// Fork sessA -> sessB with profB.
+		forkOut, err := exec.Command(relayBin, "fork", "-from", sessA, "-to", sessB, "-profile", profB).CombinedOutput()
+		if err != nil {
+			t.Fatalf("relay fork failed: %v: %s", err, forkOut)
+		}
+		var forkRes map[string]any
+		if err := json.Unmarshal(forkOut, &forkRes); err != nil {
+			t.Fatalf("unmarshal fork output: %v", err)
+		}
+		if forkRes["parent_profile_fingerprint"] != fpA {
+			t.Fatalf("expected parent_profile_fingerprint=%q, got %#v", fpA, forkRes)
+		}
+
+		// Turn 2 on sessB.
+		sB := startRPCSession(t, profB, sessB)
+		sB.send(map[string]any{"type": "append", "content": "q2"})
+		sB.send(map[string]any{"type": "run"})
+		if ev := sB.waitForType("turn_end"); ev["status"] != "completed" {
+			t.Fatalf("sessB turn 2 failed: %#v", ev)
+		}
+		sB.close()
+
+		// Verify `relay project -mode request`.
+		reqOut, err := exec.Command(relayBin, "project", "-profile", profB, "-session", sessB, "-mode", "request").CombinedOutput()
+		if err != nil {
+			t.Fatalf("relay project request failed: %v: %s", err, reqOut)
+		}
+		var projReq map[string]any
+		if err := json.Unmarshal(reqOut, &projReq); err != nil {
+			t.Fatalf("unmarshal project request: %v", err)
+		}
+		if projReq["system"] != "sys-b" || len(projReq["messages"].([]any)) != 4 {
+			t.Fatalf("unexpected projected request: %#v", projReq)
+		}
+
+		// Verify `relay project -mode dataset`.
+		dsOut, err := exec.Command(relayBin, "project", "-profile", profB, "-session", sessB, "-mode", "dataset").CombinedOutput()
+		if err != nil {
+			t.Fatalf("relay project dataset failed: %v: %s", err, dsOut)
+		}
+		lines := strings.Split(strings.TrimSpace(string(dsOut)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 dataset rows, got %d: %s", len(lines), dsOut)
+		}
+		var row0, row1 map[string]any
+		_ = json.Unmarshal([]byte(lines[0]), &row0)
+		_ = json.Unmarshal([]byte(lines[1]), &row1)
+		if int(row0["loss_mask"].(float64)) != 0 || int(row1["loss_mask"].(float64)) != 1 {
+			t.Fatalf("expected loss_mask 0 then 1, got %v and %v", row0["loss_mask"], row1["loss_mask"])
+		}
+		if row0["parent_profile_fingerprint"] != fpA {
+			t.Fatalf("expected dataset row parent_profile_fingerprint=%q, got %#v", fpA, row0["parent_profile_fingerprint"])
+		}
+		if len(row0["request"].(map[string]any)["messages"].([]any)) != 1 || len(row1["request"].(map[string]any)["messages"].([]any)) != 3 {
+			t.Fatalf("expected 1 and 3 prompt messages for row0/row1, got %#v / %#v", row0["request"], row1["request"])
+		}
 	})
 }

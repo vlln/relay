@@ -54,7 +54,7 @@ func TestMultiSessionChaosAndZeroGoroutineLeak(t *testing.T) {
 					_, _ = k.Append(trace.Entry{
 						Type:      trace.TypeObservation,
 						Source:    "worker:chaos",
-						Ephemeral: rng.Intn(2) == 0,
+						Ephemeral: trace.BoolPtr(rng.Intn(2) == 0),
 						Content:   []trace.Block{{Type: trace.BlockText, Text: "ping"}},
 					})
 				case 1:
@@ -116,4 +116,49 @@ func FuzzRPCFrameHandling(f *testing.F) {
 		safe := strings.ReplaceAll(stream, `"run"`, `"noop"`)
 		k.ServeRPC(strings.NewReader(safe))
 	})
+}
+
+// Probe 7: Simulated SIGKILL right after action(tool_use) is committed (no tool_result on disk).
+// Verifies Project() deterministically synthesizes an interrupted tool_result so restart + run succeeds.
+func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
+	var capturedReq string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b := make([]byte, 32*1024)
+		n, _ := r.Body.Read(b)
+		capturedReq = string(b[:n])
+		writeSSEText(w, "recovered-from-sigkill")
+	}))
+	defer srv.Close()
+
+	prof := makeProfile(t, srv.URL, nil)
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	log, err := trace.OpenOrCreate(path, "sigkill-sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate state left on disk by kill -9 right after action(tool_use) was fsynced.
+	if _, err := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "run tool"}}},
+		trace.Entry{Type: trace.TypeAction, StopReason: "tool_use", Content: []trace.Block{{Type: trace.BlockToolUse, ID: "call_orphan", Name: "bash", Input: map[string]any{"cmd": "sleep 99"}}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen as a brand-new process and run.
+	reopened, err := trace.OpenOrCreate(path, "sigkill-sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := newMemSink()
+	k := kernel.New(prof, reopened, tool.NewManager(prof), provider.NewClient(prof), sink)
+	defer k.Close()
+
+	k.Run()
+	ev := sink.waitTurnEnd(t, 3*time.Second)
+	if ev["status"] != "completed" {
+		t.Fatalf("expected clean recovery after SIGKILL orphan tool_use, got %#v", ev)
+	}
+	if !strings.Contains(capturedReq, "call_orphan") || !strings.Contains(capturedReq, "interrupted") {
+		t.Fatalf("expected synthesized interrupted tool_result for call_orphan, got: %s", capturedReq)
+	}
 }

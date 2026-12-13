@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 
 	"relay/internal/profile"
@@ -154,7 +156,7 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 		k.mu.Unlock()
 
 		k.emitTrace(committed)
-		k.emit(map[string]any{"type": "turn_end", "status": status, "active_leaf_id": leaf, "error": errMsg})
+		k.emit(map[string]any{"type": "turn_end", "status": status, "active_leaf_id": nullableID(leaf), "error": errMsg})
 	}
 	finishErr := func(err error) {
 		msg := err.Error()
@@ -182,11 +184,26 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 
 		// Pure deterministic projection & streaming inference.
 		req := trace.Project(k.Profile, k.Log.ActivePath())
+		partials := make(map[int]*partialBlock)
 		res, err := k.Provider.Stream(ctx, req, func(d provider.Delta) {
+			if d.BlockType == trace.BlockText || d.BlockType == trace.BlockThinking {
+				pb := partials[d.BlockIndex]
+				if pb == nil {
+					pb = &partialBlock{blockType: d.BlockType}
+					partials[d.BlockIndex] = pb
+				}
+				pb.buf.WriteString(d.Text)
+			}
 			k.emit(map[string]any{"type": "delta", "block_index": d.BlockIndex, "block_type": d.BlockType, "text": d.Text})
 		})
 		if err != nil {
 			if ctx.Err() != nil {
+				committed, appendErr := k.Log.Append(trace.Entry{
+					Type: trace.TypeAction, Content: collectPartialBlocks(partials), StopReason: "aborted",
+				})
+				if appendErr == nil {
+					k.emitTrace(committed)
+				}
 				finish("aborted", nil)
 				return
 			}
@@ -255,7 +272,38 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 		k.mu.Unlock()
 
 		k.emitTrace(trailing)
-		k.emit(map[string]any{"type": "turn_end", "status": "completed", "active_leaf_id": leaf, "error": nil})
+		k.emit(map[string]any{"type": "turn_end", "status": "completed", "active_leaf_id": nullableID(leaf), "error": nil})
 		return
 	}
+}
+
+type partialBlock struct {
+	blockType string
+	buf       strings.Builder
+}
+
+func collectPartialBlocks(partials map[int]*partialBlock) []trace.Block {
+	if len(partials) == 0 {
+		return nil
+	}
+	idxs := make([]int, 0, len(partials))
+	for idx := range partials {
+		idxs = append(idxs, idx)
+	}
+	sort.Ints(idxs)
+	blocks := make([]trace.Block, 0, len(idxs))
+	for _, idx := range idxs {
+		pb := partials[idx]
+		if text := pb.buf.String(); text != "" {
+			blocks = append(blocks, trace.Block{Type: pb.blockType, Text: text})
+		}
+	}
+	return blocks
+}
+
+func nullableID(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
 }

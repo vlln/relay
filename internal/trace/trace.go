@@ -54,14 +54,15 @@ type Usage struct {
 }
 
 type SessionHeader struct {
-	Type               string  `json:"type"`
-	Version            int     `json:"version"`
-	ID                 string  `json:"id"`
-	TS                 string  `json:"ts"`
-	ProfileFingerprint string  `json:"profile_fingerprint"`
-	ParentSession      *string `json:"parent_session"`
-	ForkedFrom         *string `json:"forked_from"`
-	ForkBoundary       *string `json:"fork_boundary"`
+	Type                     string  `json:"type"`
+	Version                  int     `json:"version"`
+	ID                       string  `json:"id"`
+	TS                       string  `json:"ts"`
+	ProfileFingerprint       string  `json:"profile_fingerprint"`
+	ParentSession            *string `json:"parent_session"`
+	ParentProfileFingerprint *string `json:"parent_profile_fingerprint"`
+	ForkedFrom               *string `json:"forked_from"`
+	ForkBoundary             *string `json:"fork_boundary"`
 }
 
 type Entry struct {
@@ -70,7 +71,7 @@ type Entry struct {
 	ParentID    *string `json:"parent_id"`
 	TS          string  `json:"ts"`
 	Source      string  `json:"source,omitempty"`
-	Ephemeral   bool    `json:"ephemeral,omitempty"`
+	Ephemeral   *bool   `json:"ephemeral,omitempty"`
 	Content     []Block `json:"content,omitempty"`
 	StopReason  string  `json:"stop_reason,omitempty"`
 	ResponseID  string  `json:"response_id,omitempty"`
@@ -80,6 +81,9 @@ type Entry struct {
 	FirstKeptID string  `json:"first_kept_id,omitempty"`
 	TargetID    *string `json:"target_id,omitempty"`
 }
+
+func BoolPtr(v bool) *bool        { return &v }
+func (e Entry) IsEphemeral() bool { return e.Ephemeral != nil && *e.Ephemeral }
 
 type ModelMessage struct {
 	Role    string  `json:"role"`
@@ -214,6 +218,9 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 		if e.TS == "" {
 			e.TS = NowTS()
 		}
+		if e.Type == TypeObservation && e.Ephemeral == nil {
+			e.Ephemeral = BoolPtr(false)
+		}
 		if curLeaf != "" {
 			p := curLeaf
 			e.ParentID = &p
@@ -316,7 +323,7 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 	for i, e := range window {
 		switch e.Type {
 		case TypeObservation:
-			if e.Ephemeral && i < lastActionIdx {
+			if e.IsEphemeral() && i < lastActionIdx {
 				continue
 			}
 			if blocks := projectObservationBlocks(e); len(blocks) > 0 {
@@ -325,6 +332,9 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 		case TypeAction:
 			if len(e.Content) > 0 {
 				messages = appendMessage(messages, "assistant", e.Content)
+				if missing := missingToolResults(e.Content, window[i+1:]); len(missing) > 0 {
+					messages = appendMessage(messages, "user", missing)
+				}
 			}
 		}
 	}
@@ -333,6 +343,24 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 		System: prof.System, Messages: messages, Tools: prof.AllToolDeclarations(),
 		Model: prof.Manifest.Provider.Model, Options: prof.Manifest.Options,
 	}
+}
+
+func missingToolResults(actionBlocks []Block, rest []Entry) []Block {
+	answered := map[string]bool{}
+	if len(rest) > 0 && rest[0].Type == TypeObservation && rest[0].Source == SourceTool {
+		for _, b := range rest[0].Content {
+			if b.Type == BlockToolResult {
+				answered[b.ToolUseID] = true
+			}
+		}
+	}
+	var synth []Block
+	for _, b := range actionBlocks {
+		if b.Type == BlockToolUse && !answered[b.ID] {
+			synth = append(synth, Block{Type: BlockToolResult, ToolUseID: b.ID, Content: "interrupted", IsError: true})
+		}
+	}
+	return synth
 }
 
 func projectObservationBlocks(e Entry) []Block {
@@ -365,12 +393,13 @@ func appendMessage(msgs []ModelMessage, role string, blocks []Block) []ModelMess
 }
 
 type ForkResult struct {
-	SessionID          string `json:"session_id"`
-	SessionDir         string `json:"session_dir"`
-	ProfileFingerprint string `json:"profile_fingerprint"`
-	ParentSession      string `json:"parent_session"`
-	ForkedFrom         string `json:"forked_from"`
-	ForkBoundary       string `json:"fork_boundary"`
+	SessionID                string `json:"session_id"`
+	SessionDir               string `json:"session_dir"`
+	ProfileFingerprint       string `json:"profile_fingerprint"`
+	ParentSession            string `json:"parent_session"`
+	ParentProfileFingerprint string `json:"parent_profile_fingerprint"`
+	ForkedFrom               string `json:"forked_from"`
+	ForkBoundary             string `json:"fork_boundary"`
 }
 
 // Fork creates a new immutable session by copying PathToRoot(targetID) from srcEventsPath
@@ -425,6 +454,7 @@ func Fork(srcEventsPath, dstSessionDir, targetID, newProfileDir string, stripThi
 	}
 
 	parentID := srcLog.Header().ID
+	parentFP := srcLog.Header().ProfileFingerprint
 	var forkedFromPtr, boundaryPtr *string
 	if targetID != "" {
 		f := targetID
@@ -439,7 +469,8 @@ func Fork(srcEventsPath, dstSessionDir, targetID, newProfileDir string, stripThi
 	hdr := SessionHeader{
 		Type: TypeSession, Version: 2, ID: newSessionID, TS: NowTS(),
 		ProfileFingerprint: newProf.Fingerprint, ParentSession: &parentID,
-		ForkedFrom: forkedFromPtr, ForkBoundary: boundaryPtr,
+		ParentProfileFingerprint: &parentFP,
+		ForkedFrom:               forkedFromPtr, ForkBoundary: boundaryPtr,
 	}
 	records := make([]any, 0, 1+len(copied))
 	records = append(records, hdr)
@@ -451,7 +482,8 @@ func Fork(srcEventsPath, dstSessionDir, targetID, newProfileDir string, stripThi
 	}
 	res := ForkResult{
 		SessionID: newSessionID, SessionDir: dstSessionDir,
-		ProfileFingerprint: newProf.Fingerprint, ParentSession: parentID, ForkedFrom: targetID,
+		ProfileFingerprint: newProf.Fingerprint, ParentSession: parentID,
+		ParentProfileFingerprint: parentFP, ForkedFrom: targetID,
 	}
 	if boundaryPtr != nil {
 		res.ForkBoundary = *boundaryPtr

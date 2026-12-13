@@ -62,6 +62,11 @@ The kernel runtime never reads raw `SYSTEM.d/`, `extends` inheritance chains, or
 
 *Note*: API keys themselves are **never** embedded in `manifest.json`; only the environment variable name (`api_key_env`) is declared so `profile_fingerprint` contains no secrets.
 
+**Provider HTTP Endpoints** (`base_url` trailing `/v1` is normalized to avoid `/v1/v1` duplication):
+- `anthropic`: `POST {base_url}/v1/messages` (`stream: true`)
+- `openai_chat`: `POST {base_url}/v1/chat/completions` (`stream: true`, `stream_options.include_usage: true`)
+- `openai_responses`: `POST {base_url}/v1/responses` (`stream: true`)
+
 ### 1.2 `profile_fingerprint` Algorithm
 
 `profile_fingerprint` is a deterministic `sha256:<hex>` digest computed over the canonicalized profile content:
@@ -89,13 +94,16 @@ Format: UTF-8 NDJSON (one JSON object per line, `\n`-terminated, fsynced on appe
   "ts": "2026-12-13T18:00:00.000000Z",
   "profile_fingerprint": "sha256:9f86d081...",
   "parent_session": null,
+  "parent_profile_fingerprint": null,
   "forked_from": null,
   "fork_boundary": null
 }
 ```
 
+- `id`: session identifier (defaults to the `-session` directory basename).
 - When created via `relay fork`:
   - `parent_session`: source session ID (string).
+  - `parent_profile_fingerprint`: source session's `profile_fingerprint` (string, `null` for non-forked sessions).
   - `forked_from`: source entry ID in `parent_session` where the fork occurred.
   - `fork_boundary`: ID of the last copied entry inside **this** session (loss-mask boundary: `<= fork_boundary` is inherited context, `> fork_boundary` is on-policy).
 
@@ -124,7 +132,7 @@ Every non-header entry carries:
 ```
 
 - `source`: non-empty string (`"user"`, `"tool"`, `"worker:42"`, `"cron:daily"`, etc.).
-- `ephemeral`: boolean (default `false`).
+- `ephemeral`: boolean, always serialized explicitly (`false` or `true`) on `observation` entries.
 - `content`: array of typed blocks (`text`, `tool_result`, `image`, etc.). Tool results use `source: "tool"` with blocks:
   ```json
   { "type": "tool_result", "tool_use_id": "call_1", "content": "...", "is_error": false }
@@ -185,7 +193,9 @@ Every non-header entry carries:
 
 ## 3. Kernel RPC Protocol (Full-Duplex JSONL)
 
-Transport-agnostic NDJSON framing (default: `stdin` → kernel, `stdout` → caller). Every ingress frame may include an opaque `"id"` string; the kernel echoes `"id"` on the corresponding acknowledgement or error frame.
+Transport-agnostic NDJSON framing (default: `stdin` → kernel, `stdout` → caller). Every ingress frame may include an opaque `"id"` string; the kernel echoes `"id"` on the corresponding acknowledgement or error frame. Closing `stdin` (EOF) or sending `SIGTERM`/`SIGINT` waits for clean convergence and exits gracefully.
+
+**CLI Invocation**: `relay rpc -profile <effective-profile-dir> -session <session-dir>` (see also `relay build`, `relay fork`, `relay project`, `relay chat`).
 
 ### 3.1 Ingress Frames (4 Verbs)
 
@@ -213,11 +223,11 @@ Transport-agnostic NDJSON framing (default: `stdin` → kernel, `stdout` → cal
 
 ### 3.2 Egress Frames
 
-1. **`ready`** (emitted once after session load + header mirror):
+1. **`ready`** (emitted once after session load; historical entries are **not** replayed over RPC — clients read `<session-dir>/events.jsonl` directly for history. `active_leaf_id` is `null` on a fresh session):
    ```json
-   { "type": "ready", "session_id": "...", "profile_fingerprint": "sha256:...", "active_leaf_id": "..." }
+   { "type": "ready", "session_id": "...", "profile_fingerprint": "sha256:...", "active_leaf_id": null }
    ```
-2. **`ack`** (echoes `id` for `append`, `run`, `abort`, `checkout`):
+2. **`ack`** (echoes `id` and verb-specific metadata: `append` → `queued`, `run` → `already_running`, `abort` → `aborted`, `checkout` → `active_leaf_id`):
    ```json
    { "type": "ack", "id": "req-1", "verb": "append", "queued": true }
    ```

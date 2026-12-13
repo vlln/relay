@@ -96,12 +96,12 @@ func RunChat(cfg ChatConfig) error {
 }
 
 type rpcClient struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	mu        sync.Mutex
-	turnDone  chan struct{}
-	readDone  chan struct{}
-	closed    bool
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	mu       sync.Mutex
+	turnDone chan struct{}
+	readDone chan struct{}
+	closed   bool
 }
 
 func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient, error) {

@@ -5,7 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"relay/internal/cli"
 	"relay/internal/compiler"
@@ -29,6 +31,8 @@ func main() {
 		err = cmdBuild(os.Args[2:])
 	case "fork":
 		err = cmdFork(os.Args[2:])
+	case "project":
+		err = cmdProject(os.Args[2:])
 	case "chat":
 		err = cmdChat(os.Args[2:])
 	default:
@@ -42,7 +46,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: relay <rpc|build|fork|chat> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: relay <rpc|build|fork|project|chat> [flags]")
 }
 
 func cmdRPC(args []string) error {
@@ -71,6 +75,16 @@ func cmdRPC(args []string) error {
 	sink := kernel.NewJSONLSink(os.Stdout)
 	k := kernel.New(prof, log, tools, prov, sink)
 	defer k.Close()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		if _, ok := <-sigCh; ok {
+			k.Close()
+			os.Exit(0)
+		}
+	}()
+	defer signal.Stop(sigCh)
 
 	k.ServeRPC(os.Stdin)
 	return nil
@@ -134,4 +148,68 @@ func cmdChat(args []string) error {
 		In:         os.Stdin,
 		Out:        os.Stdout,
 	})
+}
+
+func cmdProject(args []string) error {
+	fs := flag.NewFlagSet("project", flag.ContinueOnError)
+	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
+	sessionDir := fs.String("session", "", "session directory")
+	entryID := fs.String("at", "", "optional entry id (defaults to active leaf)")
+	mode := fs.String("mode", "request", "output mode: request | dataset")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *profileDir == "" || *sessionDir == "" {
+		return fmt.Errorf("project requires --profile and --session")
+	}
+	prof, err := profile.Load(*profileDir)
+	if err != nil {
+		return err
+	}
+	log, err := trace.Open(filepath.Join(*sessionDir, "events.jsonl"))
+	if err != nil {
+		return err
+	}
+	target := *entryID
+	if target == "" {
+		target = log.ActiveLeafID()
+	}
+	path := log.PathToRoot(target)
+	if target != "" && len(path) == 0 {
+		return fmt.Errorf("entry %q not found in session", target)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	switch *mode {
+	case "request":
+		return enc.Encode(trace.Project(prof, path))
+	case "dataset":
+		hdr := log.Header()
+		passedBoundary := hdr.ForkBoundary == nil || *hdr.ForkBoundary == ""
+		for i, e := range path {
+			if e.Type == trace.TypeAction {
+				mask := 0
+				if passedBoundary {
+					mask = 1
+				}
+				row := map[string]any{
+					"session_id":                 hdr.ID,
+					"entry_id":                   e.ID,
+					"profile_fingerprint":        hdr.ProfileFingerprint,
+					"parent_profile_fingerprint": hdr.ParentProfileFingerprint,
+					"loss_mask":                  mask,
+					"request":                    trace.Project(prof, path[:i]),
+					"action":                     e,
+				}
+				if err := enc.Encode(row); err != nil {
+					return err
+				}
+			}
+			if !passedBoundary && hdr.ForkBoundary != nil && e.ID == *hdr.ForkBoundary {
+				passedBoundary = true
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported mode %q (want request or dataset)", *mode)
+	}
 }

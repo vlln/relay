@@ -10,7 +10,7 @@
 `relay` ships as a **single static, zero-dependency binary** suitable for read-only container drop-in (`-v ./relay:/usr/local/bin/relay:ro`). Internally, packages enforce a strict one-way dependency DAG — **no package may import upward, and no global mutable state is permitted**:
 
 ```
-cmd/relay (CLI dispatcher: build | fork | rpc | chat)
+cmd/relay (CLI dispatcher: build | fork | project | rpc | chat)
   ├── internal/compiler   # Build-time only: extends, SYSTEM.d, skills -> frozen EffectiveProfile
   ├── internal/kernel     # Runtime core: Mailbox, 4-verb event loop, Step atomicity, abort balancing
   │     ├── internal/trace     # events.jsonl tear-safe I/O, tree index, pure Project(), static Fork()
@@ -21,7 +21,7 @@ cmd/relay (CLI dispatcher: build | fork | rpc | chat)
 ```
 
 ### Hard Boundary Rules
-1. **`internal/kernel` target budget**: ≤ 600 LOC; total runtime core (`trace` + `profile` + `tool` + `provider` + `kernel`) ≤ 2,000 LOC.
+1. **`internal/kernel` target budget**: ≤ 600 LOC; runtime core (`trace` + `profile` + `tool` + `provider` + `kernel`) kept compact (~2,000 LOC soft guideline, prioritizing clarity and idiomatic `gofmt` over artificial line compression).
 2. **Compiler isolation**: `internal/kernel` and `internal/profile` MUST NOT import `internal/compiler`. The runtime never sees raw profile source trees.
 3. **Provider restraint**: `internal/provider` translates `ModelRequest` ↔ direct vendor HTTP/SSE streams (Anthropic Messages, OpenAI Chat, OpenAI Responses). It contains **no** multi-vendor routing pools, **no** alias registries, and **no** hidden retry heuristics — transport errors surface explicitly to the trace and egress.
 4. **Zero Hooks**: No hook slots, no script discovery, no `RunContext` side-channels.

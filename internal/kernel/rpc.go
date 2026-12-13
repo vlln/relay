@@ -46,7 +46,7 @@ func (k *Kernel) ServeRPC(in io.Reader) {
 	hdr := k.Log.Header()
 	k.emit(map[string]any{
 		"type": "ready", "session_id": hdr.ID,
-		"profile_fingerprint": hdr.ProfileFingerprint, "active_leaf_id": k.Log.ActiveLeafID(),
+		"profile_fingerprint": hdr.ProfileFingerprint, "active_leaf_id": nullableID(k.Log.ActiveLeafID()),
 	})
 	br := bufio.NewReaderSize(in, 64*1024)
 	for {
@@ -93,7 +93,7 @@ func (k *Kernel) handleFrame(raw string) {
 			k.emitError(f.ID, code, err.Error())
 			return
 		}
-		k.emitAck(f.ID, "checkout", map[string]any{"active_leaf_id": k.Log.ActiveLeafID()})
+		k.emitAck(f.ID, "checkout", map[string]any{"active_leaf_id": nullableID(k.Log.ActiveLeafID())})
 	default:
 		k.emitError(f.ID, "invalid_frame", fmt.Sprintf("unknown verb %q", f.Type))
 	}
@@ -114,7 +114,7 @@ func parseAppendEntry(f ingressFrame) (trace.Entry, error) {
 		if err != nil {
 			return trace.Entry{}, err
 		}
-		return trace.Entry{Type: trace.TypeObservation, Source: src, Ephemeral: f.Ephemeral, Content: blocks}, nil
+		return trace.Entry{Type: trace.TypeObservation, Source: src, Ephemeral: trace.BoolPtr(f.Ephemeral), Content: blocks}, nil
 	case trace.TypeCompaction:
 		if strings.TrimSpace(f.Summary) == "" {
 			return trace.Entry{}, fmt.Errorf("compaction requires non-empty summary")

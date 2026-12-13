@@ -23,7 +23,7 @@ Relay v2 is a pure **event-sourced state machine** for a single Agent session. A
 
 | Type | Role | Causal Semantics |
 | :--- | :--- | :--- |
-| `session` | Root header | Declares immutable `profile_fingerprint` and optional fork lineage (`parent_session`, `forked_from`, `fork_boundary`). |
+| `session` | Root header | Declares immutable `profile_fingerprint` and optional fork lineage (`parent_session`, `parent_profile_fingerprint`, `forked_from`, `fork_boundary`). |
 | `observation` | External input | Any fact entering the Agent's view: human input, tool results, async worker callbacks, cron triggers, branch summaries. Carries `source`, `content`, and 1-bit `ephemeral`. |
 | `action` | Model output | One LLM inference response: `content` (`text`, `thinking`, `tool_use`), `stop_reason`, `usage`, `response_id`, `error`. |
 | `compaction` | Projection cut | Declares `summary` and `first_kept_id`. Truncates projected history prior to `first_kept_id` without deleting historical entries. |
@@ -88,18 +88,20 @@ In all modern LLM APIs, an `action` containing `tool_use` blocks MUST be immedia
    - `source == "user"` projects directly as a standard user turn.
    - `source == "tool"` projects its `tool_result` blocks directly as tool results.
    - Any other `source` (e.g., `worker:42`, `cron:daily`, `system:branch_summary`) projects wrapped in a deterministic boundary tag:
-     `<event source="{source}" ts="{ts}">{content}</event>`
-4. **Provider Conformance**: Adjacent user-role messages (e.g., multiple batched `append`s or `tool_result` followed by an async `observation`) are coalesced deterministically at the provider wire boundary without altering `events.jsonl`.
+     `<event source="{source}" ts="{ts}">\n{content}\n</event>`
+4. **Provider Conformance & Crash Self-Healing**: Adjacent user-role messages (e.g., multiple batched `append`s or `tool_result` followed by an async `observation`) are coalesced deterministically at the provider wire boundary without altering `events.jsonl`. If an `action` containing `tool_use` blocks is not immediately followed by matching `tool_result` blocks (e.g., after a hard `SIGKILL` crash), `Project()` synthesizes `tool_result(is_error=true, content="interrupted")` purely in projection so subsequent inference remains wire-valid without mutating `events.jsonl`.
 
 ---
 
 ## 6. Hard Interrupt (`abort`) & Trace Self-Consistency
 
 When `abort` cancels a running Step:
-1. **During LLM Streaming**: Cancel the HTTP context. If partial content was not committed, emit `turn_end(status="aborted")` and return to `Idle` (or commit an explicit `action(stop_reason="aborted")` if partial output is preserved).
+1. **During LLM Streaming**: Cancel the HTTP context and commit an explicit `action(stop_reason="aborted")` containing any partial `text`/`thinking` blocks streamed before cancellation (or empty `content` if aborted before the first token), emit its `trace` frame, then emit `turn_end(status="aborted")` and return to `Idle`.
 2. **During Tool Execution**: Terminate the tool's process group (Unix `Setpgid` / Windows Job Object). Because the preceding `action` with `tool_use` is already committed in `events.jsonl`, the kernel **MUST commit a synthetic `observation(source="tool")` containing `tool_result(is_error=true, content="aborted")` for every uncompleted `tool_use_id`** before transitioning to `Idle`.
 
-**Invariant**: After any `abort`, `ActivePath` is guaranteed to remain wire-valid for immediate subsequent `run` calls.
+3. **Provider Errors (e.g., HTTP 429/500, TCP Drop)**: Surface an `error(code="provider_error")` frame and `turn_end(status="error")` **without** committing a failed `action` to `events.jsonl`. `active_leaf_id` remains at the prior `observation`, allowing user space to retry explicitly via `run` without needing `checkout`.
+
+**Invariant**: After any `abort`, provider error, or hard `SIGKILL` crash, `ActivePath` is guaranteed to remain wire-valid for immediate subsequent `run` calls.
 
 ---
 
