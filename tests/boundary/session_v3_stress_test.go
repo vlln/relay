@@ -513,10 +513,19 @@ func BenchmarkSessionV3ProjectFoldedVsUnfolded(b *testing.B) {
 	}
 
 	unfoldedPath := log.ActivePath()
-	b.Run("Unfolded_100x128KiB", func(b *testing.B) {
+	b.Run("Unfolded_100x128KiB_ColdDisk", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
 			_ = trace.ProjectWithBlobs(prof, unfoldedPath, log.ReadBlob)
+		}
+	})
+	b.Run("Unfolded_100x128KiB_Cached", func(b *testing.B) {
+		// Warm once (verifies SHA-256 on first read)
+		_ = trace.ProjectWithBlobStrings(prof, unfoldedPath, log.ReadBlobStringCached)
+		b.ResetTimer()
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = trace.ProjectWithBlobStrings(prof, unfoldedPath, log.ReadBlobStringCached)
 		}
 	})
 
@@ -525,10 +534,12 @@ func BenchmarkSessionV3ProjectFoldedVsUnfolded(b *testing.B) {
 		b.Fatal(err)
 	}
 	foldedPath := log.ActivePath()
-	b.Run("Level1Folded_99of100", func(b *testing.B) {
+	b.Run("Level1Folded_99of100_Cached", func(b *testing.B) {
+		_ = trace.ProjectWithBlobStrings(prof, foldedPath, log.ReadBlobStringCached)
+		b.ResetTimer()
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
-			_ = trace.ProjectWithBlobs(prof, foldedPath, log.ReadBlob)
+			_ = trace.ProjectWithBlobStrings(prof, foldedPath, log.ReadBlobStringCached)
 		}
 	})
 }

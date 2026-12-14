@@ -4,7 +4,7 @@
 package trace
 
 import (
-	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -141,16 +142,66 @@ type ModelRequest struct {
 	Options  profile.Options           `json:"options"`
 }
 
+const defaultBlobCacheBytes = 32 * 1024 * 1024 // 32 MiB bounded cache for immutable verified CAS blobs
+
+type blobCache struct {
+	mu       sync.RWMutex
+	maxBytes int
+	curBytes int
+	items    map[string]string
+	order    []string
+}
+
+func newBlobCache(maxBytes int) *blobCache {
+	return &blobCache{maxBytes: maxBytes, items: make(map[string]string)}
+}
+
+func (c *blobCache) get(k string) (string, bool) {
+	c.mu.RLock()
+	v, ok := c.items[k]
+	c.mu.RUnlock()
+	return v, ok
+}
+
+func (c *blobCache) put(k string, v string) {
+	if len(v) > c.maxBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.items[k]; exists {
+		return
+	}
+	for c.curBytes+len(v) > c.maxBytes && len(c.order) > 0 {
+		evict := c.order[0]
+		c.order = c.order[1:]
+		if old, ok := c.items[evict]; ok {
+			c.curBytes -= len(old)
+			delete(c.items, evict)
+		}
+	}
+	c.items[k] = v
+	c.order = append(c.order, k)
+	c.curBytes += len(v)
+}
+
+var encodeBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+}
+
 type Log struct {
-	mu            sync.RWMutex
-	dir           string
-	lockFile      *os.File
-	blobThreshold int
-	header        SessionHeader
-	branches      map[string][]Entry // branchName -> linear entries loaded on demand or active chain
-	branchLoaded  map[string]bool
-	byID          map[string]entryLoc
-	activeLeafID  string
+	mu               sync.RWMutex
+	dir              string
+	lockFile         *os.File
+	activeFile       *os.File
+	activeFileBranch string
+	blobThreshold    int
+	blobCache        *blobCache
+	header           SessionHeader
+	branches         map[string][]Entry // branchName -> linear entries loaded on demand or active chain
+	branchLoaded     map[string]bool
+	byID             map[string]entryLoc
+	activeLeafID     string
 }
 
 type entryLoc struct {
@@ -178,12 +229,18 @@ func (l *Log) SetBlobThreshold(n int) {
 // Dir returns the session directory path.
 func (l *Log) Dir() string { return l.dir }
 
-// Close releases the OS-level exclusive session lock (if held).
+// Close releases the active branch file descriptor and OS-level exclusive session lock.
 func (l *Log) Close() error {
 	l.mu.Lock()
 	f := l.lockFile
 	l.lockFile = nil
+	af := l.activeFile
+	l.activeFile = nil
+	l.activeFileBranch = ""
 	l.mu.Unlock()
+	if af != nil {
+		_ = af.Close()
+	}
 	return releaseSessionLock(f)
 }
 
@@ -221,6 +278,7 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 			dir:           dir,
 			lockFile:      lockFile,
 			blobThreshold: DefaultBlobThreshold,
+			blobCache:     newBlobCache(defaultBlobCacheBytes),
 			header:        hdr,
 			branches:      map[string][]Entry{"main": nil},
 			branchLoaded:  map[string]bool{"main": true},
@@ -267,6 +325,7 @@ func Open(path string) (*Log, error) {
 	l := &Log{
 		dir:           dir,
 		blobThreshold: DefaultBlobThreshold,
+		blobCache:     newBlobCache(defaultBlobCacheBytes),
 		header:        hdr,
 		branches:      make(map[string][]Entry),
 		branchLoaded:  make(map[string]bool),
@@ -320,7 +379,7 @@ func (l *Log) loadBranchLocked(branch string) error {
 		return nil
 	}
 	p := l.branchPath(branch)
-	f, err := os.Open(p)
+	data, err := os.ReadFile(p)
 	if os.IsNotExist(err) {
 		l.branches[branch] = nil
 		l.branchLoaded[branch] = true
@@ -329,27 +388,31 @@ func (l *Log) loadBranchLocked(branch string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	var rawLines []string
-	for sc.Scan() {
-		if line := strings.TrimSpace(sc.Text()); line != "" {
-			rawLines = append(rawLines, line)
+	approxLines := bytes.Count(data, []byte{'\n'}) + 1
+	entries := make([]Entry, 0, approxLines)
+	lineNum := 0
+	rest := data
+	for len(rest) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(rest, '\n'); nl >= 0 {
+			line = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			line = rest
+			rest = nil
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return fmt.Errorf("scan %s: %w", p, err)
-	}
-	entries := make([]Entry, 0, len(rawLines))
-	for i, line := range rawLines {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		lineNum++
 		var e Entry
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			if i == len(rawLines)-1 {
+		if err := json.Unmarshal(line, &e); err != nil {
+			if len(bytes.TrimSpace(rest)) == 0 {
 				break // tear-safe: discard incomplete trailing line
 			}
-			return fmt.Errorf("corrupted JSON at line %d of %s: %w", i+1, p, err)
+			return fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, p, err)
 		}
 		l.byID[e.ID] = entryLoc{branch: branch, idx: len(entries)}
 		entries = append(entries, e)
@@ -496,7 +559,6 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 	}
 
 	committed := make([]Entry, 0, len(entries))
-	raw := make([]any, 0, len(entries))
 
 	for _, e := range entries {
 		if e.ID == "" {
@@ -537,7 +599,6 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 			activeIDs[e.ID] = true
 		}
 		committed = append(committed, e)
-		raw = append(raw, e)
 	}
 
 	// If HEAD points to an interior node or root checkout, mint a new branch BEFORE appending (Invariant 2).
@@ -568,7 +629,7 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 		mintedBranch = newBranch
 	}
 
-	if err := appendLinesFsync(l.branchPath(targetBranch), raw); err != nil {
+	if err := l.appendBranchEntriesLocked(targetBranch, committed); err != nil {
 		if mintedBranch != "" {
 			delete(l.header.Branches, mintedBranch)
 			delete(l.branches, mintedBranch)
@@ -585,6 +646,50 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 		l.activeLeafID = e.ID
 	}
 	return committed, nil
+}
+
+func (l *Log) appendBranchEntriesLocked(branch string, entries []Entry) error {
+	if l.activeFile == nil || l.activeFileBranch != branch {
+		if l.activeFile != nil {
+			_ = l.activeFile.Close()
+			l.activeFile = nil
+			l.activeFileBranch = ""
+		}
+		p := l.branchPath(branch)
+		f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			if os.IsNotExist(err) {
+				if mkErr := os.MkdirAll(filepath.Dir(p), 0o755); mkErr != nil {
+					return mkErr
+				}
+				f, err = os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		l.activeFile = f
+		l.activeFileBranch = branch
+	}
+
+	buf := encodeBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= 1024*1024 {
+			encodeBufPool.Put(buf)
+		}
+	}()
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	for i := range entries {
+		if err := enc.Encode(&entries[i]); err != nil {
+			return err
+		}
+	}
+	if _, err := l.activeFile.Write(buf.Bytes()); err != nil {
+		return err
+	}
+	return l.activeFile.Sync()
 }
 
 func (l *Log) nextBranchNameLocked() string {
@@ -655,6 +760,30 @@ func (l *Log) ReadBlob(sha256Hex string) ([]byte, error) {
 		return nil, fmt.Errorf("corrupt blob %s: sha256 mismatch (got %s)", sha256Hex, got)
 	}
 	return data, nil
+}
+
+// ReadBlobStringCached returns immutable CAS blob text from an in-memory bounded cache
+// (zero-copy on cache hit), verifying SHA-256 via ReadBlob on the first disk miss.
+func (l *Log) ReadBlobStringCached(sha256Hex string) (string, error) {
+	if l.blobCache != nil {
+		if s, ok := l.blobCache.get(sha256Hex); ok {
+			return s, nil
+		}
+	}
+	data, err := l.ReadBlob(sha256Hex)
+	if err != nil {
+		return "", err
+	}
+	s := string(data)
+	if l.blobCache != nil {
+		l.blobCache.put(sha256Hex, s)
+	}
+	return s, nil
+}
+
+// Project projects the active causal path using the bounded immutable CAS blob string cache.
+func (l *Log) Project(prof *profile.EffectiveProfile) ModelRequest {
+	return ProjectWithBlobStrings(prof, l.ActivePath(), l.ReadBlobStringCached)
 }
 
 func (l *Log) ActivePath() []Entry {
@@ -769,7 +898,21 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 // - Level 2 (first_kept_id + summary): entries strictly before first_kept_id are replaced by
 //   <compaction_summary>.
 func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) ([]byte, error)) ModelRequest {
-	var messages []ModelMessage
+	var readStr func(string) (string, error)
+	if readBlob != nil {
+		readStr = func(h string) (string, error) {
+			b, err := readBlob(h)
+			if err != nil {
+				return "", err
+			}
+			return string(b), nil
+		}
+	}
+	return ProjectWithBlobStrings(prof, activePath, readStr)
+}
+
+func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
+	messages := make([]ModelMessage, 0, len(activePath))
 	startIdx, lastCutIdx := 0, -1
 	var latestFoldID string
 	for i, e := range activePath {
@@ -875,19 +1018,40 @@ func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBl
 	}
 }
 
-func hydrateBlocks(in []Block, folded bool, readBlob func(sha256 string) ([]byte, error)) []Block {
+func formatFoldedBlobRef(ref *BlobRef) string {
+	var sb strings.Builder
+	sb.Grow(len(ref.SHA256) + len(ref.Preview) + 40)
+	sb.WriteString("[blob_ref sha256=")
+	sb.WriteString(ref.SHA256)
+	sb.WriteString(" bytes=")
+	sb.WriteString(strconv.Itoa(ref.ByteLength))
+	sb.WriteString(" folded]\n")
+	sb.WriteString(ref.Preview)
+	return sb.String()
+}
+
+func hydrateBlocks(in []Block, folded bool, readBlob func(sha256 string) (string, error)) []Block {
+	hasBlob := false
+	for i := range in {
+		if in[i].BlobRef != nil {
+			hasBlob = true
+			break
+		}
+	}
+	if !hasBlob {
+		return in
+	}
 	out := make([]Block, len(in))
 	for i, b := range in {
 		if b.BlobRef != nil {
 			var resolved string
 			if !folded && readBlob != nil {
-				if raw, err := readBlob(b.BlobRef.SHA256); err == nil {
-					resolved = string(raw)
+				if s, err := readBlob(b.BlobRef.SHA256); err == nil {
+					resolved = s
 				}
 			}
 			if resolved == "" {
-				resolved = fmt.Sprintf("[blob_ref sha256=%s bytes=%d folded]\n%s",
-					b.BlobRef.SHA256, b.BlobRef.ByteLength, b.BlobRef.Preview)
+				resolved = formatFoldedBlobRef(b.BlobRef)
 			}
 			if b.Type == BlockToolResult {
 				b.Content = resolved

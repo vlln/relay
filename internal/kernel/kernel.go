@@ -228,7 +228,7 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		}
 
 		// Pure deterministic projection & streaming inference.
-		req := trace.ProjectWithBlobs(k.Profile, k.Log.ActivePath(), k.Log.ReadBlob)
+		req := k.Log.Project(k.Profile)
 		partials := make(map[partialKey]*partialBlock)
 		res, err := k.Provider.Stream(ctx, req, func(d provider.Delta) {
 			if d.BlockType == trace.BlockText || d.BlockType == trace.BlockThinking {
