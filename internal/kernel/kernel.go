@@ -190,7 +190,12 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 
 		k.emitTrace(committed)
 		if drainErr != nil {
-			k.emit(map[string]any{"type": "error", "code": "storage_error", "message": drainErr.Error()})
+			msg := drainErr.Error()
+			k.emit(map[string]any{"type": "error", "code": "storage_error", "message": msg})
+			if errMsg == nil {
+				status = "error"
+				errMsg = &msg
+			}
 		}
 		ev := map[string]any{
 			"type":           "turn_end",
@@ -306,7 +311,10 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 
 		k.emitTrace(trailing)
 		if drainErr != nil {
-			k.emit(map[string]any{"type": "error", "code": "storage_error", "message": drainErr.Error()})
+			msg := drainErr.Error()
+			k.emit(map[string]any{"type": "error", "code": "storage_error", "message": msg})
+			k.emit(map[string]any{"type": "turn_end", "status": "error", "active_leaf_id": nullableID(leaf), "error": &msg})
+			return
 		}
 		k.emit(map[string]any{"type": "turn_end", "status": "completed", "active_leaf_id": nullableID(leaf), "error": nil})
 		return

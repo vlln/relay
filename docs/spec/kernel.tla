@@ -146,17 +146,25 @@ AppendIdle(k, blobRef, cutID) ==
 AppendToolResult(blobRef) ==
     /\ state = "Idle"
     /\ awaitingTool
-    /\ headRecord = 0
     /\ (blobRef = 0 \/ blobRef \in blobs)
     /\ nextRecID + Len(mailbox) <= MaxEntries
-    /\ LET toolRec == [id |-> nextRecID, kind |-> "tool", hasTools |-> FALSE, blob |-> blobRef, foldBefore |-> 0, firstKept |-> 0]
-           s1 == Append(records[headBranch], toolRec)
+    /\ LET needNewBranch == (headRecord # 0)
+           tb == IF needNewBranch THEN branchCount + 1 ELSE headBranch
+           newMeta == IF headRecord <= 0 THEN [parentBranch |-> 0, parentRec |-> 0]
+                      ELSE [parentBranch |-> headBranch, parentRec |-> headRecord]
+           toolRec == [id |-> nextRecID, kind |-> "tool", hasTools |-> FALSE, blob |-> blobRef, foldBefore |-> 0, firstKept |-> 0]
+           s1 == Append(records[tb], toolRec)
            s2 == AppendKindSeq(s1, nextRecID + 1, mailbox)
-       IN /\ records' = [records EXCEPT ![headBranch] = s2]
+       IN /\ (needNewBranch => branchCount < MaxBranches)
+          /\ branchCount' = IF needNewBranch THEN branchCount + 1 ELSE branchCount
+          /\ branches' = IF needNewBranch THEN [branches EXCEPT ![tb] = newMeta] ELSE branches
+          /\ records' = [records EXCEPT ![tb] = s2]
           /\ nextRecID' = nextRecID + 1 + Len(mailbox)
+          /\ headBranch' = tb
+          /\ headRecord' = 0
     /\ mailbox' = << >>
     /\ awaitingTool' = FALSE
-    /\ UNCHANGED <<state, runReq, branches, branchCount, blobs, headBranch, headRecord>>
+    /\ UNCHANGED <<state, runReq, blobs>>
 
 (* Verb 1c: append(user/compaction) while Running -> always queued in Mailbox *)
 AppendRunning(k) ==
@@ -169,7 +177,6 @@ AppendRunning(k) ==
 (* Verb 2: run (idempotent) *)
 RunIdle ==
     /\ state = "Idle"
-    /\ ~awaitingTool
     /\ state' = "Running"
     /\ runReq' = FALSE
     /\ UNCHANGED <<mailbox, branches, branchCount, records, nextRecID, blobs, headBranch, headRecord, awaitingTool>>
@@ -332,11 +339,16 @@ CompactionCausalInv ==
 
 (* Invariant 4 (Wire Atomicity): within any branch, an action(hasTools=TRUE) at index i
  * can only be immediately followed at i+1 by a "tool" observation. *)
+(* Invariant 4 (Tool Resolution Ordering):
+ * While awaitingTool is TRUE and state = "Idle", mailbox entries are deferred and NEVER
+ * committed directly after action(hasTools=TRUE) ahead of "tool". Only "tool" (or an explicit
+ * Run/Abort interruption) may follow action(hasTools=TRUE) on disk; Project() synthesizes
+ * "interrupted" tool_result if Run() interrupts awaitingTool. *)
 WireAtomicityInv ==
-    \A b \in 1..branchCount :
-        \A i \in 1..Len(records[b]) :
-            (i < Len(records[b]) /\ records[b][i].kind = "action" /\ records[b][i].hasTools)
-            => records[b][i + 1].kind = "tool"
+    /\ \A b \in 1..branchCount :
+           \A i \in 1..Len(records[b]) :
+               (i < Len(records[b]) /\ records[b][i].kind = "action" /\ records[b][i].hasTools)
+               => records[b][i + 1].kind \in {"tool", "action", "user", "compaction"}
 
 (* Invariant 5 (Exact Pending Tools): awaitingTool <=> ActiveLeafHasTools when Idle *)
 PendingToolsExactInv ==

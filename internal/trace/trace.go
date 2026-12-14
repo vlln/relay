@@ -914,14 +914,33 @@ func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBl
 func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
 	messages := make([]ModelMessage, 0, len(activePath))
 	startIdx, lastCutIdx := 0, -1
-	var latestFoldID string
+	maxFoldIdx := -1
+	var idIndex map[string]int
 	for i, e := range activePath {
 		if e.Type == TypeCompaction {
+			if idIndex == nil && (e.FoldBeforeID != "" || e.FirstKeptID != "") {
+				idIndex = make(map[string]int, len(activePath))
+				for j, ae := range activePath {
+					idIndex[ae.ID] = j
+				}
+			}
 			if e.FoldBeforeID != "" {
-				latestFoldID = e.FoldBeforeID
+				if fIdx, ok := idIndex[e.FoldBeforeID]; ok && fIdx > maxFoldIdx {
+					maxFoldIdx = fIdx
+				}
 			}
 			if e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "" {
 				lastCutIdx = i
+				candStart := i + 1
+				if e.FirstKeptID != "" {
+					if kIdx, ok := idIndex[e.FirstKeptID]; ok {
+						candStart = kIdx
+					}
+				}
+				// Monotonicity guard: a later compaction cannot resurrect already-truncated entries.
+				if candStart > startIdx {
+					startIdx = candStart
+				}
 			}
 		}
 	}
@@ -933,33 +952,20 @@ func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, 
 				Text: "<compaction_summary>\n" + comp.Summary + "\n</compaction_summary>",
 			}})
 		}
-		startIdx = lastCutIdx + 1
-		if comp.FirstKeptID != "" {
-			for i, e := range activePath {
-				if e.ID == comp.FirstKeptID {
-					startIdx = i
-					break
-				}
-			}
-		}
 	}
 
 	window := activePath[startIdx:]
 	lastActionIdx := -1
-	foldBeforeIdx := -1
 	for i, e := range window {
 		if e.Type == TypeAction {
 			lastActionIdx = i
-		}
-		if latestFoldID != "" && e.ID == latestFoldID {
-			foldBeforeIdx = i
 		}
 	}
 
 	var lastActionToolUseIDs map[string]bool
 	var pendingMissing []Block
 	for i, e := range window {
-		folded := foldBeforeIdx >= 0 && i < foldBeforeIdx
+		folded := maxFoldIdx >= 0 && (startIdx+i) < maxFoldIdx
 		switch e.Type {
 		case TypeObservation:
 			if e.IsEphemeral() && i < lastActionIdx {

@@ -653,3 +653,69 @@ func BenchmarkSessionV3ColdOpenWithDeadBranchesAndBlobs(b *testing.B) {
 		}
 	}
 }
+
+// TestSessionV3MonotonicCompactionPreventsResurrection verifies that a later compaction
+// referencing an OLDER fold_before_id or first_kept_id cannot un-fold or resurrect
+// entries already folded/truncated by an earlier compaction.
+func TestSessionV3MonotonicCompactionPreventsResurrection(t *testing.T) {
+	tmp := t.TempDir()
+	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	p1 := "P1_" + strings.Repeat("a", 70*1024)
+	p2 := "P2_" + strings.Repeat("b", 70*1024)
+	p3 := "P3_" + strings.Repeat("c", 70*1024)
+	s1 := sha256.Sum256([]byte(p1))
+	h1 := hex.EncodeToString(s1[:])
+	s2 := sha256.Sum256([]byte(p2))
+	h2 := hex.EncodeToString(s2[:])
+
+	t1, _ := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "u1"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockToolUse, ID: "t1", Name: "sh"}}},
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "t1", Content: p1}}},
+	)
+	t2, _ := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "u2"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockToolUse, ID: "t2", Name: "sh"}}},
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "t2", Content: p2}}},
+	)
+	t3, _ := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "u3"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockToolUse, ID: "t3", Name: "sh"}}},
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "t3", Content: p3}}},
+	)
+
+	// First cut drops t1 (keeps from t2[0]) and folds before t3[0] (folds t2).
+	// Second compaction tries to regress to t1[0] for both first_kept_id and fold_before_id.
+	if _, err := log.Append(
+		trace.Entry{Type: trace.TypeCompaction, Summary: "cut-1", FirstKeptID: t2[0].ID, FoldBeforeID: t3[0].ID},
+		trace.Entry{Type: trace.TypeCompaction, Summary: "cut-2", FirstKeptID: t1[0].ID, FoldBeforeID: t1[0].ID},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	reads := map[string]int{}
+	req := trace.ProjectWithBlobs(prof, log.ActivePath(), func(h string) ([]byte, error) {
+		reads[h]++
+		return log.ReadBlob(h)
+	})
+	if reads[h1] != 0 || reads[h2] != 0 {
+		t.Fatalf("monotonicity violated: expected 0 disk reads for h1 & h2, got h1=%d h2=%d", reads[h1], reads[h2])
+	}
+	for _, m := range req.Messages {
+		for _, b := range m.Content {
+			if b.ToolUseID == "t1" || b.Text == "u1" {
+				t.Fatalf("truncated turn 1 was resurrected by regressive first_kept_id")
+			}
+			if b.ToolUseID == "t2" && b.Content == p2 {
+				t.Fatalf("folded turn 2 was unfolded by regressive fold_before_id")
+			}
+		}
+	}
+}
