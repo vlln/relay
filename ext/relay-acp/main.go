@@ -38,13 +38,32 @@ type jsonRPCErr struct {
 	Message string `json:"message"`
 }
 
+type acpMCPServer struct {
+	Name    string `json:"name"`
+	Command string `json:"command,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	URL     string `json:"url,omitempty"`
+	Env     []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"env,omitempty"`
+	Headers []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"headers,omitempty"`
+}
+
 type acpServer struct {
 	ctx         context.Context
 	relayBin    string
+	mcpBin      string
 	profileDir  string
 	sessionsDir string
 	toolsCfg    string
 	autoApprove bool
+
+	clientFSRead  bool
+	clientFSWrite bool
 
 	outMu    sync.Mutex
 	pendMu   sync.Mutex
@@ -57,6 +76,7 @@ type acpServer struct {
 type acpSession struct {
 	id          string
 	dir         string
+	cwd         string
 	rpc         *relayRPC
 	reg         *runtime.Registry
 	promptMu    sync.Mutex
@@ -184,6 +204,20 @@ func (s *acpServer) requestPermission(ctx context.Context, sess *acpSession, cal
 }
 
 func (s *acpServer) handleInitialize(id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		ClientCapabilities struct {
+			FS struct {
+				ReadTextFile  bool `json:"readTextFile"`
+				WriteTextFile bool `json:"writeTextFile"`
+			} `json:"fs"`
+		} `json:"clientCapabilities"`
+	}
+	if len(params) > 0 {
+		_ = json.Unmarshal(params, &p)
+	}
+	s.clientFSRead = p.ClientCapabilities.FS.ReadTextFile
+	s.clientFSWrite = p.ClientCapabilities.FS.WriteTextFile
+
 	s.sendResult(id, map[string]any{
 		"protocolVersion": 1,
 		"agentInfo": map[string]any{
@@ -191,34 +225,134 @@ func (s *acpServer) handleInitialize(id json.RawMessage, params json.RawMessage)
 			"version": "3.0.0",
 		},
 		"agentCapabilities": map[string]any{
-			"loadSession": false,
+			"loadSession": true,
 		},
 	})
 }
 
-func (s *acpServer) handleSessionNew(id json.RawMessage, params json.RawMessage) {
-	var p struct {
-		CWD string `json:"cwd"`
-	}
-	if len(params) > 0 {
-		_ = json.Unmarshal(params, &p)
-	}
-	sessID := "sess_" + randHex(8)
-	sessDir := filepath.Join(s.sessionsDir, sessID)
-	if err := os.MkdirAll(sessDir, 0o755); err != nil {
-		s.sendError(id, -32000, fmt.Sprintf("create session dir: %v", err))
-		return
-	}
+func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMCPServer) (*acpSession, error) {
+	cwd = strings.TrimSpace(cwd)
 	reg := runtime.NewRegistry()
-	reg.RegisterBuiltinsInDir(60*time.Second, strings.TrimSpace(p.CWD))
+	reg.RegisterBuiltinsInDir(60*time.Second, cwd)
 	reg.RegisterSkills(filepath.Join(s.profileDir, "skills"))
+
+	resolveAbs := func(p string) string {
+		if p == "" {
+			return ""
+		}
+		if !filepath.IsAbs(p) && cwd != "" {
+			p = filepath.Join(cwd, p)
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs
+		}
+		return p
+	}
+
+	// Delegate file read/write to ACP client when advertised so IDEs can provide native buffers & diff views.
+	if s.clientFSRead {
+		reg.Register("read_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
+			path, _ := input["path"].(string)
+			resp, err := s.callClient(ctx, "fs/read_text_file", map[string]any{
+				"sessionId": sessID,
+				"path":      resolveAbs(path),
+			})
+			if err != nil {
+				return "", true, err
+			}
+			if resp.Error != nil {
+				return resp.Error.Message, true, nil
+			}
+			raw, _ := json.Marshal(resp.Result)
+			var out struct {
+				Content string `json:"content"`
+			}
+			if err := json.Unmarshal(raw, &out); err != nil {
+				return string(raw), false, nil
+			}
+			return out.Content, false, nil
+		})
+	}
+	if s.clientFSWrite {
+		reg.Register("write_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
+			path, _ := input["path"].(string)
+			content, _ := input["content"].(string)
+			resp, err := s.callClient(ctx, "fs/write_text_file", map[string]any{
+				"sessionId": sessID,
+				"path":      resolveAbs(path),
+				"content":   content,
+			})
+			if err != nil {
+				return "", true, err
+			}
+			if resp.Error != nil {
+				return resp.Error.Message, true, nil
+			}
+			return "ok", false, nil
+		})
+	}
+
 	if s.toolsCfg != "" {
 		if err := reg.LoadExternalFile(s.toolsCfg); err != nil {
 			reg.Close()
-			s.sendError(id, -32000, fmt.Sprintf("load tools config: %v", err))
-			return
+			return nil, fmt.Errorf("load tools config: %w", err)
 		}
 	}
+
+	// Auto-attach ACP session mcpServers via relay-mcp bridge when available.
+	if len(mcpServers) > 0 && s.mcpBin != "" {
+		for _, ms := range mcpServers {
+			var bridgeArgs []string
+			if ms.URL != "" {
+				bridgeArgs = append(bridgeArgs, "--url", ms.URL)
+				for _, h := range ms.Headers {
+					bridgeArgs = append(bridgeArgs, "--header", h.Name+": "+h.Value)
+				}
+			} else if ms.Command != "" {
+				if cwd != "" {
+					bridgeArgs = append(bridgeArgs, "--cwd", cwd)
+				}
+				bridgeArgs = append(bridgeArgs, "--", ms.Command)
+				bridgeArgs = append(bridgeArgs, ms.Args...)
+			} else {
+				continue
+			}
+			listArgs := append([]string{"--list-tools"}, bridgeArgs...)
+			listCmd := exec.Command(s.mcpBin, listArgs...)
+			envMap := make(map[string]string)
+			if len(ms.Env) > 0 {
+				listCmd.Env = os.Environ()
+				for _, e := range ms.Env {
+					listCmd.Env = append(listCmd.Env, e.Name+"="+e.Value)
+					envMap[e.Name] = e.Value
+				}
+			}
+			out, err := listCmd.Output()
+			if err != nil {
+				continue
+			}
+			var decls []struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(out, &decls) != nil || len(decls) == 0 {
+				continue
+			}
+			toolNames := make([]string, 0, len(decls))
+			for _, d := range decls {
+				toolNames = append(toolNames, d.Name)
+			}
+			reg.RegisterExternal("", runtime.ExternalToolConfig{
+				Name:          ms.Name,
+				Command:       s.mcpBin,
+				Args:          bridgeArgs,
+				Env:           envMap,
+				TimeoutMs:     60000,
+				CancelGraceMs: 300,
+				Tools:         toolNames,
+			})
+		}
+	}
+
 	rpc, err := startRelayRPC(s.relayBin, s.profileDir, sessDir, func(blockType, text string) {
 		switch blockType {
 		case "text":
@@ -235,20 +369,136 @@ func (s *acpServer) handleSessionNew(id json.RawMessage, params json.RawMessage)
 	})
 	if err != nil {
 		reg.Close()
-		s.sendError(id, -32000, fmt.Sprintf("start relay rpc: %v", err))
-		return
+		return nil, fmt.Errorf("start relay rpc: %w", err)
 	}
 	sess := &acpSession{
 		id:          sessID,
 		dir:         sessDir,
+		cwd:         cwd,
 		rpc:         rpc,
 		reg:         reg,
 		allowAlways: make(map[string]bool),
 	}
 	s.sessMu.Lock()
+	if prev, ok := s.sessions[sessID]; ok {
+		prev.reg.Close()
+		prev.rpc.stop()
+	}
 	s.sessions[sessID] = sess
 	s.sessMu.Unlock()
+	return sess, nil
+}
+
+func (s *acpServer) handleSessionNew(id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		CWD        string         `json:"cwd"`
+		MCPServers []acpMCPServer `json:"mcpServers"`
+	}
+	if len(params) > 0 {
+		_ = json.Unmarshal(params, &p)
+	}
+	sessID := "sess_" + randHex(8)
+	sessDir := filepath.Join(s.sessionsDir, sessID)
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		s.sendError(id, -32000, fmt.Sprintf("create session dir: %v", err))
+		return
+	}
+	if _, err := s.setupSession(sessID, sessDir, p.CWD, p.MCPServers); err != nil {
+		s.sendError(id, -32000, err.Error())
+		return
+	}
 	s.sendResult(id, map[string]any{"sessionId": sessID})
+}
+
+func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		SessionID  string         `json:"sessionId"`
+		CWD        string         `json:"cwd"`
+		MCPServers []acpMCPServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
+		s.sendError(id, -32602, "session/load requires sessionId")
+		return
+	}
+	if strings.ContainsAny(p.SessionID, `/\`) || p.SessionID == "." || p.SessionID == ".." {
+		s.sendError(id, -32602, "invalid sessionId")
+		return
+	}
+	sessDir := filepath.Join(s.sessionsDir, p.SessionID)
+	eventsPath := filepath.Join(sessDir, "events.jsonl")
+	log, err := trace.Open(eventsPath)
+	if err != nil {
+		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
+		return
+	}
+	path := log.PathToRoot(log.ActiveLeafID())
+
+	// Replay active timeline back to client as ACP session/update notifications before responding.
+	for _, e := range path {
+		switch e.Type {
+		case trace.TypeObservation:
+			if e.Source == "user" {
+				for _, b := range e.Content {
+					if b.Type == trace.BlockText && b.Text != "" {
+						s.sendUpdate(p.SessionID, map[string]any{
+							"sessionUpdate": "user_message_chunk",
+							"content":       map[string]any{"type": "text", "text": b.Text},
+						})
+					}
+				}
+			} else if e.Source == "tool" {
+				for _, b := range e.Content {
+					if b.Type == trace.BlockToolResult {
+						st := "completed"
+						if b.IsError {
+							st = "failed"
+						}
+						s.sendUpdate(p.SessionID, map[string]any{
+							"sessionUpdate": "tool_call_update",
+							"toolCallId":    b.ToolUseID,
+							"status":        st,
+							"content": []map[string]any{
+								{"type": "content", "content": map[string]any{"type": "text", "text": b.Content}},
+							},
+						})
+					}
+				}
+			}
+		case trace.TypeAction:
+			for _, b := range e.Content {
+				switch b.Type {
+				case trace.BlockThinking:
+					if b.Text != "" {
+						s.sendUpdate(p.SessionID, map[string]any{
+							"sessionUpdate": "agent_thought_chunk",
+							"content":       map[string]any{"type": "text", "text": b.Text},
+						})
+					}
+				case trace.BlockText:
+					if b.Text != "" {
+						s.sendUpdate(p.SessionID, map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"content":       map[string]any{"type": "text", "text": b.Text},
+						})
+					}
+				case trace.BlockToolUse:
+					s.sendUpdate(p.SessionID, map[string]any{
+						"sessionUpdate": "tool_call",
+						"toolCallId":    b.ID,
+						"title":         b.Name,
+						"status":        "pending",
+						"rawInput":      b.Input,
+					})
+				}
+			}
+		}
+	}
+
+	if _, err := s.setupSession(p.SessionID, sessDir, p.CWD, p.MCPServers); err != nil {
+		s.sendError(id, -32000, err.Error())
+		return
+	}
+	s.sendResult(id, map[string]any{})
 }
 
 func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessage) {
@@ -559,8 +809,22 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+func defaultMCPBin() string {
+	if exe, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(exe), "relay-mcp")
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	if p, err := exec.LookPath("relay-mcp"); err == nil {
+		return p
+	}
+	return ""
+}
+
 func main() {
 	relayBin := flag.String("relay", "relay", "path to relay binary")
+	mcpBin := flag.String("mcp-bin", defaultMCPBin(), "optional path to relay-mcp binary for ACP session mcpServers")
 	profileDir := flag.String("profile", "", "frozen EffectiveProfile directory")
 	sessionsDir := flag.String("sessions-dir", filepath.Join(os.TempDir(), "relay-acp-sessions"), "directory to store Relay session traces")
 	toolsCfg := flag.String("tools", "", "optional external resident-jsonl tools JSON config")
@@ -568,7 +832,7 @@ func main() {
 	flag.Parse()
 
 	if *profileDir == "" {
-		fmt.Fprintln(os.Stderr, "usage: relay-acp --profile <effective-profile-dir> [--relay <bin>] [--sessions-dir <dir>] [--tools <tools.json>] [--auto-approve]")
+		fmt.Fprintln(os.Stderr, "usage: relay-acp --profile <effective-profile-dir> [--relay <bin>] [--mcp-bin <bin>] [--sessions-dir <dir>] [--tools <tools.json>] [--auto-approve]")
 		os.Exit(2)
 	}
 
@@ -576,6 +840,7 @@ func main() {
 	srv := &acpServer{
 		ctx:         srvCtx,
 		relayBin:    *relayBin,
+		mcpBin:      *mcpBin,
 		profileDir:  *profileDir,
 		sessionsDir: *sessionsDir,
 		toolsCfg:    *toolsCfg,
@@ -597,7 +862,7 @@ func main() {
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
 			continue
 		}
-		// Response to an Agent-initiated request (e.g., session/request_permission).
+		// Response to an Agent-initiated request (e.g., session/request_permission, fs/read_text_file).
 		if msg.Method == "" && len(msg.ID) > 0 {
 			var idStr string
 			if err := json.Unmarshal(msg.ID, &idStr); err == nil {
@@ -618,6 +883,8 @@ func main() {
 			srv.handleInitialize(msg.ID, msg.Params)
 		case "session/new":
 			srv.handleSessionNew(msg.ID, msg.Params)
+		case "session/load":
+			srv.handleSessionLoad(msg.ID, msg.Params)
 		case "session/prompt":
 			wg.Add(1)
 			go func(id, params json.RawMessage) {

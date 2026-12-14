@@ -1,28 +1,42 @@
-// Command relay-mcp bridges any standard stdio MCP (Model Context Protocol) server
-// to Relay v3's Layer 1 `resident-jsonl` tool protocol, and can export MCP tool
+// Command relay-mcp bridges any standard stdio or Streamable HTTP MCP (Model Context Protocol)
+// server to Relay v3's Layer 1 `resident-jsonl` tool protocol, and can export MCP tool
 // schemas as Relay v3 `ToolDeclaration` JSON for `relay build`.
 //
 // Usage:
 //
 //	relay-mcp [--prefix <ns>] [--cwd <dir>] [--list-tools] [--] <mcp-cmd> [args...]
+//	relay-mcp --url <https://...> [--header "Authorization: Bearer ..."] [--prefix <ns>] [--list-tools]
 package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 var errMCPClosed = errors.New("mcp server closed stdout")
+
+type headerList []string
+
+func (h *headerList) String() string { return strings.Join(*h, ", ") }
+func (h *headerList) Set(v string) error {
+	if strings.TrimSpace(v) != "" {
+		*h = append(*h, v)
+	}
+	return nil
+}
 
 type rpcMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -38,7 +52,16 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
-type mcpClient struct {
+type mcpTransport interface {
+	handshake(ctx context.Context) error
+	call(ctx context.Context, method string, params any) (int64, rpcMessage, error)
+	done() <-chan struct{}
+	close()
+}
+
+// --- Stdio MCP Transport ---
+
+type stdioMCP struct {
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
 	writeMu  sync.Mutex
@@ -50,7 +73,7 @@ type mcpClient struct {
 	closed   bool
 }
 
-func startMCP(command string, args []string, cwd string) (*mcpClient, error) {
+func startStdioMCP(command string, args []string, cwd string) (*stdioMCP, error) {
 	cmd := exec.Command(command, args...)
 	if cwd != "" {
 		cmd.Dir = cwd
@@ -69,7 +92,7 @@ func startMCP(command string, args []string, cwd string) (*mcpClient, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	c := &mcpClient{
+	c := &stdioMCP{
 		cmd:      cmd,
 		stdin:    stdin,
 		pending:  make(map[int64]chan rpcMessage),
@@ -105,7 +128,7 @@ func startMCP(command string, args []string, cwd string) (*mcpClient, error) {
 	return c, nil
 }
 
-func (c *mcpClient) writeJSON(v any) error {
+func (c *stdioMCP) writeJSON(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -117,11 +140,11 @@ func (c *mcpClient) writeJSON(v any) error {
 	return err
 }
 
-func (c *mcpClient) notify(method string, params any) error {
+func (c *stdioMCP) notify(method string, params any) error {
 	return c.writeJSON(rpcMessage{JSONRPC: "2.0", Method: method, Params: params})
 }
 
-func (c *mcpClient) call(ctx context.Context, method string, params any) (int64, rpcMessage, error) {
+func (c *stdioMCP) call(ctx context.Context, method string, params any) (int64, rpcMessage, error) {
 	id := c.nextID.Add(1)
 	ch := make(chan rpcMessage, 1)
 	c.pendMu.Lock()
@@ -151,7 +174,7 @@ func (c *mcpClient) call(ctx context.Context, method string, params any) (int64,
 	}
 }
 
-func (c *mcpClient) handshake(ctx context.Context) error {
+func (c *stdioMCP) handshake(ctx context.Context) error {
 	_, resp, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
@@ -166,7 +189,9 @@ func (c *mcpClient) handshake(ctx context.Context) error {
 	return c.notify("notifications/initialized", map[string]any{})
 }
 
-func (c *mcpClient) close() {
+func (c *stdioMCP) done() <-chan struct{} { return c.readDone }
+
+func (c *stdioMCP) close() {
 	c.closeMu.Lock()
 	if c.closed {
 		c.closeMu.Unlock()
@@ -179,6 +204,130 @@ func (c *mcpClient) close() {
 	<-c.readDone
 	_ = c.cmd.Wait()
 }
+
+// --- Streamable HTTP MCP Transport ---
+
+type httpMCP struct {
+	url       string
+	headers   map[string]string
+	client    *http.Client
+	nextID    atomic.Int64
+	sessMu    sync.RWMutex
+	sessionID string
+	closedCh  chan struct{}
+}
+
+func newHTTPMCP(endpoint string, rawHeaders []string) *httpMCP {
+	hdrs := make(map[string]string)
+	for _, h := range rawHeaders {
+		if k, v, ok := strings.Cut(h, ":"); ok {
+			hdrs[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	return &httpMCP{
+		url:      endpoint,
+		headers:  hdrs,
+		client:   &http.Client{Timeout: 120 * time.Second},
+		closedCh: make(chan struct{}),
+	}
+}
+
+func (h *httpMCP) post(ctx context.Context, payload any) (*http.Response, error) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range h.headers {
+		req.Header.Set(k, v)
+	}
+	h.sessMu.RLock()
+	sid := h.sessionID
+	h.sessMu.RUnlock()
+	if sid != "" {
+		req.Header.Set("Mcp-Session-Id", sid)
+	}
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if newSID := resp.Header.Get("Mcp-Session-Id"); newSID != "" {
+		h.sessMu.Lock()
+		h.sessionID = newSID
+		h.sessMu.Unlock()
+	}
+	return resp, nil
+}
+
+func (h *httpMCP) call(ctx context.Context, method string, params any) (int64, rpcMessage, error) {
+	id := h.nextID.Add(1)
+	resp, err := h.post(ctx, rpcMessage{JSONRPC: "2.0", ID: &id, Method: method, Params: params})
+	if err != nil {
+		return id, rpcMessage{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return id, rpcMessage{}, fmt.Errorf("mcp http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") {
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data == "" {
+				continue
+			}
+			var msg rpcMessage
+			if json.Unmarshal([]byte(data), &msg) == nil && msg.ID != nil && *msg.ID == id {
+				return id, msg, nil
+			}
+		}
+		if err := sc.Err(); err != nil {
+			return id, rpcMessage{}, err
+		}
+		return id, rpcMessage{}, fmt.Errorf("mcp sse stream ended without response for id %d", id)
+	}
+	var msg rpcMessage
+	if err := json.NewDecoder(resp.Body).Decode(&msg); err != nil {
+		return id, rpcMessage{}, fmt.Errorf("decode mcp http response: %w", err)
+	}
+	return id, msg, nil
+}
+
+func (h *httpMCP) handshake(ctx context.Context) error {
+	_, resp, err := h.call(ctx, "initialize", map[string]any{
+		"protocolVersion": "2024-11-05",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "relay-mcp", "version": "3.0.0"},
+	})
+	if err != nil {
+		return fmt.Errorf("mcp initialize: %w", err)
+	}
+	if resp.Error != nil {
+		return fmt.Errorf("mcp initialize error %d: %s", resp.Error.Code, resp.Error.Message)
+	}
+	r, err := h.post(ctx, rpcMessage{JSONRPC: "2.0", Method: "notifications/initialized", Params: map[string]any{}})
+	if err == nil && r != nil {
+		_ = r.Body.Close()
+	}
+	return nil
+}
+
+func (h *httpMCP) done() <-chan struct{} { return h.closedCh }
+func (h *httpMCP) close()                {}
+
+// --- Relay resident-jsonl Bridge ---
 
 type relayReq struct {
 	Type   string         `json:"type,omitempty"`
@@ -194,20 +343,29 @@ type relayResp struct {
 }
 
 func main() {
-	cwd := flag.String("cwd", "", "optional working directory for MCP server")
+	urlFlag := flag.String("url", "", "Streamable HTTP MCP server URL (alternative to stdio command)")
+	var headers headerList
+	flag.Var(&headers, "header", `repeatable HTTP header for --url mode (e.g. --header "Authorization: Bearer ...")`)
+	cwd := flag.String("cwd", "", "optional working directory for stdio MCP server")
 	prefix := flag.String("prefix", "", "optional tool name prefix")
 	listTools := flag.Bool("list-tools", false, "export MCP tools/list as Relay v3 ToolDeclaration JSON and exit")
 	flag.Parse()
 
 	args := flag.Args()
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: relay-mcp [--prefix <ns>] [--cwd <dir>] [--list-tools] [--] <mcp-cmd> [args...]")
-		os.Exit(2)
-	}
-	mcp, err := startMCP(args[0], args[1:], *cwd)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "relay-mcp: start failed: %v\n", err)
-		os.Exit(1)
+	var mcp mcpTransport
+	if *urlFlag != "" {
+		mcp = newHTTPMCP(*urlFlag, headers)
+	} else {
+		if len(args) == 0 {
+			fmt.Fprintln(os.Stderr, "usage: relay-mcp [--url <http-url> [--header 'K: V']] [--prefix <ns>] [--cwd <dir>] [--list-tools] [--] <mcp-cmd> [args...]")
+			os.Exit(2)
+		}
+		sm, err := startStdioMCP(args[0], args[1:], *cwd)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "relay-mcp: start failed: %v\n", err)
+			os.Exit(1)
+		}
+		mcp = sm
 	}
 	defer mcp.close()
 
@@ -251,9 +409,9 @@ func main() {
 		return
 	}
 
-	// Fail fast if downstream MCP server crashes so Layer 1 residentProcess detects EOF and lazily restarts.
+	// Fail fast if downstream stdio MCP server crashes so Layer 1 residentProcess detects EOF and lazily restarts.
 	go func() {
-		<-mcp.readDone
+		<-mcp.done()
 		mcp.close()
 		os.Exit(1)
 	}()
@@ -316,7 +474,11 @@ func main() {
 				if errors.Is(err, errMCPClosed) {
 					return
 				}
-				emit(relayResp{CallID: r.CallID, Content: "aborted", IsError: true})
+				if cctx.Err() != nil {
+					emit(relayResp{CallID: r.CallID, Content: "aborted", IsError: true})
+					return
+				}
+				emit(relayResp{CallID: r.CallID, Content: err.Error(), IsError: true})
 				return
 			}
 			if resp.Error != nil {

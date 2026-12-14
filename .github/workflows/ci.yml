@@ -2,69 +2,37 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, v3]
   pull_request:
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
-  relay:
-    name: Relay
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
-          cache-dependency-path: go.mod
-
-      - name: Test
-        run: go test ./...
-
+          go-version: "1.26.x"
+      - name: Verify zero external dependencies
+        shell: bash
+        run: |
+          if grep -q '^require' go.mod; then
+            echo "go.mod must have zero third-party dependencies"
+            exit 1
+          fi
       - name: Vet
         run: go vet ./...
-
-      - name: Build relay
-        run: go build -o relay ./cmd/relay
-
-  provider-gateway:
-    name: Provider Gateway
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: provider-gateway/go.mod
-          cache-dependency-path: provider-gateway/go.mod
-
-      - name: Verify standalone build
-        run: provider-gateway/scripts/verify-build.sh
-
-  containers:
-    name: Containers
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: [relay, provider-gateway]
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Verify container images
-        run: make verify-container-build
+      - name: Build relay and ext binaries
+        shell: bash
+        run: |
+          go build -o relay ./cmd/relay
+          go build -o bin/relay-tool-shell ./ext/relay-tool-shell
+          go build -o bin/relay-compact ./ext/relay-compact
+          go build -o bin/relay-mcp ./ext/relay-mcp
+          go build -o bin/relay-acp ./ext/relay-acp
+      - name: Run conformance and boundary suite with race detector
+        run: go test -count=1 -race ./tests/conformance/... ./tests/boundary/...

@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    strategy:
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            ext: ""
+            archive: tar.gz
+          - goos: darwin
+            goarch: arm64
+            ext: ""
+            archive: tar.gz
+          - goos: windows
+            goarch: amd64
+            ext: ".exe"
+            archive: zip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+      - name: Build release binaries
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w" -o "dist/relay${{ matrix.ext }}" ./cmd/relay
+          go build -trimpath -ldflags="-s -w" -o "dist/relay-mcp${{ matrix.ext }}" ./ext/relay-mcp
+          go build -trimpath -ldflags="-s -w" -o "dist/relay-acp${{ matrix.ext }}" ./ext/relay-acp
+          go build -trimpath -ldflags="-s -w" -o "dist/relay-compact${{ matrix.ext }}" ./ext/relay-compact
+          go build -trimpath -ldflags="-s -w" -o "dist/relay-tool-shell${{ matrix.ext }}" ./ext/relay-tool-shell
+      - name: Package archive
+        run: |
+          NAME="relay-${GITHUB_REF_NAME}-${{ matrix.goos }}-${{ matrix.goarch }}"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            (cd dist && zip -r "../${NAME}.zip" .)
+          else
+            tar -czf "${NAME}.tar.gz" -C dist .
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            relay-*.tar.gz
+            relay-*.zip
