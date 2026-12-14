@@ -33,6 +33,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
           go build -o "relay${EXT}" ./cmd/relay
           go build -o "bin/relay-tool-shell${EXT}" ./ext/relay-tool-shell
+          go build -o "bin/relay-tool-pty${EXT}" ./ext/relay-tool-pty
           go build -o "bin/relay-compact${EXT}" ./ext/relay-compact
           go build -o "bin/relay-mcp${EXT}" ./ext/relay-mcp
           go build -o "bin/relay-acp${EXT}" ./ext/relay-acp

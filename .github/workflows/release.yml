@@ -43,6 +43,7 @@ jobs:
           go build -trimpath -ldflags="-s -w" -o "dist/relay-acp${{ matrix.ext }}" ./ext/relay-acp
           go build -trimpath -ldflags="-s -w" -o "dist/relay-compact${{ matrix.ext }}" ./ext/relay-compact
           go build -trimpath -ldflags="-s -w" -o "dist/relay-tool-shell${{ matrix.ext }}" ./ext/relay-tool-shell
+          go build -trimpath -ldflags="-s -w" -o "dist/relay-tool-pty${{ matrix.ext }}" ./ext/relay-tool-pty
       - name: Package archive
         run: |
           NAME="relay-${GITHUB_REF_NAME}-${{ matrix.goos }}-${{ matrix.goarch }}"
