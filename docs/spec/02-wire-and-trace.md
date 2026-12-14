@@ -187,4 +187,20 @@ Managed by Layer 1 (`internal/runtime`) or an external thick host — never by L
 ### 4.3 Lifecycle & Isolation Contracts
 - **Soft Cancel with Process-Group Fallback**: On cancellation or timeout, Layer 1 sends `{"type":"cancel","call_id":...}` and waits `cancel_grace_ms` (default 200ms). Stateful tools (PTY, browser, LSP) that respond promptly keep their process and state alive; unresponsive tools are terminated via process group (`Setpgid` / Job Object) and lazily restarted on the next call.
 - **Cross-Platform `stdin` EOF Cleanup**: Tool processes **MUST** monitor `stdin` for EOF and terminate their own child process groups immediately upon parent exit (including `SIGKILL`).
-- **Approval Gating (`ApprovalFunc`)**: Layer 1 supports pre-execution gating for side-effecting tools, returning `tool_result(is_error=true, content=<reason>)` without invoking the handler when denied.
+- **Approval Gating (`ApprovalFunc`)**: Layer 1 supports pre-execution gating for side-effecting tools, returning a `tool_result(is_error=true)` control envelope without invoking the handler when denied.
+
+### 4.4 Layer 1 Control-Plane Envelope (`<relay-runtime>`)
+Following strict layered encapsulation, Layer 0 treats `tool_result.content` as an opaque string, while Layer 1 cleanly separates **data-plane tool outputs** (raw stdout/stderr or command exit errors) from **control-plane runtime events** using a uniform XML envelope:
+
+```xml
+<relay-runtime event="permission_denied" tool="bash">Tool call rejected by user. Reason: edit staging instead</relay-runtime>
+```
+
+Standard Layer 1 `event` values:
+- `permission_denied`: Rejected by `ApprovalFunc` (with optional user reason).
+- `aborted`: Interrupted via context cancellation / user abort before completion.
+- `timeout`: Exceeded configured tool execution timeout.
+- `unknown_tool`: No handler registered for the requested tool name.
+- `runtime_error`: External `resident-jsonl` process startup, write, or framing/EOF failure.
+
+Any literal `</relay-runtime>` sequence inside the body is escaped to `&lt;/relay-runtime&gt;` to preserve frame-boundary integrity. Normal command outputs and tool-level execution errors remain unwrapped so models can distinguish execution failures (fix arguments and retry) from runtime control signals (respect rejection or abort).

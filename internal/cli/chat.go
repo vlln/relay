@@ -26,19 +26,24 @@ type ChatConfig struct {
 	ProfileDir      string
 	SessionDir      string
 	ToolsConfigPath string
+	Prompt          string
 	In              io.Reader
 	Out             io.Writer
+	ErrOut          io.Writer
 }
 
-// RunChat runs an interactive REPL driving `relay rpc` (Layer 0) + `internal/runtime` (Layer 1).
-// Supports `/checkout <id>` and `/fork <new-profile-dir> <new-session-dir>`.
+// RunChat runs an interactive REPL (or single-shot `-p` prompt) driving `relay rpc` (Layer 0)
+// + `internal/runtime` (Layer 1). Supports `/checkout <id>` and `/fork <new-profile-dir> <new-session-dir>`.
 func RunChat(cfg ChatConfig) error {
-	isStdin := cfg.In == nil || cfg.In == os.Stdin
+	isStdin := cfg.Prompt == "" && (cfg.In == nil || cfg.In == os.Stdin)
 	if cfg.In == nil {
 		cfg.In = os.Stdin
 	}
 	if cfg.Out == nil {
 		cfg.Out = os.Stdout
+	}
+	if cfg.ErrOut == nil {
+		cfg.ErrOut = os.Stderr
 	}
 
 	reg := runtime.NewRegistry()
@@ -50,7 +55,7 @@ func RunChat(cfg ChatConfig) error {
 	}
 	defer reg.Close()
 
-	proc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out)
+	proc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut)
 	if err != nil {
 		return err
 	}
@@ -80,14 +85,14 @@ func RunChat(cfg ChatConfig) error {
 	var turnCancel context.CancelFunc
 	var toolWG sync.WaitGroup
 
-	if isStdin {
+	if isStdin || cfg.Prompt != "" {
 		sigCh := make(chan os.Signal, 2)
 		sigs := append([]os.Signal{os.Interrupt}, shutdownSignals...)
 		signal.Notify(sigCh, sigs...)
 		defer signal.Stop(sigCh)
 		go func() {
 			for sig := range sigCh {
-				if sig == os.Interrupt {
+				if sig == os.Interrupt && cfg.Prompt == "" {
 					turnMu.Lock()
 					tc := turnCancel
 					turnMu.Unlock()
@@ -100,7 +105,7 @@ func RunChat(cfg ChatConfig) error {
 						continue
 					}
 				}
-				// Fatal shutdown signal (SIGHUP from PTY close / SIGTERM / idle SIGINT):
+				// Fatal shutdown signal (SIGHUP from PTY close / SIGTERM / idle or -p SIGINT):
 				// cancel all active tool executions, wait for process-group cleanup, then exit cleanly.
 				cancelRun()
 				toolWG.Wait()
@@ -112,6 +117,85 @@ func RunChat(cfg ChatConfig) error {
 				os.Exit(0)
 			}
 		}()
+	}
+
+	runPrompt := func(line string) error {
+		p := getProc()
+		if err := p.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
+			return err
+		}
+		reportStatus(cfg.Out, "working")
+		tctx, tcancel := context.WithCancel(runCtx)
+		turnMu.Lock()
+		turnCancel = tcancel
+		turnMu.Unlock()
+
+		var turnErr error
+		for {
+			if err := p.send(map[string]any{"type": "run"}); err != nil {
+				turnErr = err
+				break
+			}
+			end := p.waitTurnEnd()
+			if end.Status == "closed" {
+				turnErr = fmt.Errorf("relay rpc exited unexpectedly")
+				break
+			}
+			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
+				break
+			}
+			var progMu sync.Mutex
+			lastCallID := ""
+			endsWithNL := true
+			onProgress := func(callID, name, chunk string) {
+				if chunk == "" {
+					return
+				}
+				progMu.Lock()
+				defer progMu.Unlock()
+				if callID != lastCallID {
+					if !endsWithNL {
+						fmt.Fprintln(cfg.ErrOut)
+					}
+					fmt.Fprintf(cfg.ErrOut, "[tool:%s]\n", name)
+					lastCallID = callID
+				}
+				fmt.Fprint(cfg.ErrOut, chunk)
+				endsWithNL = strings.HasSuffix(chunk, "\n")
+			}
+			toolWG.Add(1)
+			results, aborted := reg.Execute(tctx, end.PendingToolUses, nil, onProgress)
+			toolWG.Done()
+			progMu.Lock()
+			if !endsWithNL {
+				fmt.Fprintln(cfg.ErrOut)
+			}
+			progMu.Unlock()
+			if runCtx.Err() != nil {
+				break
+			}
+			if err := p.send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
+				break
+			}
+			if aborted {
+				fmt.Fprintln(cfg.ErrOut, "[aborted]")
+				break
+			}
+		}
+
+		turnMu.Lock()
+		turnCancel = nil
+		turnMu.Unlock()
+		tcancel()
+		if inTok, outTok := p.takeUsage(); inTok > 0 || outTok > 0 {
+			fmt.Fprintf(cfg.ErrOut, "[usage] in=%d out=%d\n", inTok, outTok)
+		}
+		reportStatus(cfg.Out, "idle")
+		return turnErr
+	}
+
+	if cfg.Prompt != "" {
+		return runPrompt(cfg.Prompt)
 	}
 
 	scanner := bufio.NewScanner(cfg.In)
@@ -155,7 +239,7 @@ func RunChat(cfg ChatConfig) error {
 				res.SessionID, res.ProfileFingerprint, res.ForkBoundary)
 			cfg.ProfileDir = newProfile
 			cfg.SessionDir = newSession
-			nextProc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out)
+			nextProc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut)
 			if err != nil {
 				return err
 			}
@@ -164,56 +248,15 @@ func RunChat(cfg ChatConfig) error {
 			continue
 		}
 
-		p := getProc()
-		if err := p.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
-			return err
-		}
-		reportStatus(cfg.Out, "working")
-		tctx, tcancel := context.WithCancel(runCtx)
-		turnMu.Lock()
-		turnCancel = tcancel
-		turnMu.Unlock()
-
-		var turnErr error
-		for {
-			if err := p.send(map[string]any{"type": "run"}); err != nil {
-				turnErr = err
-				break
-			}
-			end := p.waitTurnEnd()
-			if end.Status == "closed" {
-				turnErr = fmt.Errorf("relay rpc exited unexpectedly")
-				break
-			}
-			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
-				break
-			}
-			toolWG.Add(1)
-			results, aborted := reg.Execute(tctx, end.PendingToolUses, nil, nil)
-			toolWG.Done()
+		if err := runPrompt(line); err != nil {
 			if runCtx.Err() != nil {
 				break
 			}
-			if err := p.send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
-				break
-			}
-			if aborted {
-				break
-			}
+			return err
 		}
-
-		turnMu.Lock()
-		turnCancel = nil
-		turnMu.Unlock()
-		tcancel()
 		if runCtx.Err() != nil {
 			break
 		}
-		if turnErr != nil {
-			reportStatus(cfg.Out, "idle")
-			return turnErr
-		}
-		reportStatus(cfg.Out, "idle")
 	}
 	return scanner.Err()
 }
@@ -224,15 +267,18 @@ type turnEndEvent struct {
 }
 
 type rpcClient struct {
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	mu       sync.Mutex
-	turnDone chan turnEndEvent
-	readDone chan struct{}
-	closed   bool
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	mu        sync.Mutex
+	turnDone  chan turnEndEvent
+	readDone  chan struct{}
+	closed    bool
+	usageMu   sync.Mutex
+	inTokens  int
+	outTokens int
 }
 
-func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient, error) {
+func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*rpcClient, error) {
 	cmd := exec.Command(binPath, "rpc", "--profile", profileDir, "--session", sessionDir)
 	isolateChildProcess(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -243,7 +289,7 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = errOut
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -268,11 +314,22 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 			switch ev["type"] {
 			case "ready":
 				if pts, ok := ev["pending_tool_uses"].([]any); ok && len(pts) > 0 {
-					fmt.Fprintf(os.Stderr, "[chat] session has %d unresolved tool_use block(s) from prior run\n", len(pts))
+					fmt.Fprintf(errOut, "[chat] session has %d unresolved tool_use block(s) from prior run\n", len(pts))
 				}
 				select {
 				case readyCh <- struct{}{}:
 				default:
+				}
+			case "trace":
+				if entry, ok := ev["entry"].(map[string]any); ok && entry["type"] == "action" {
+					if u, ok := entry["usage"].(map[string]any); ok {
+						inTok, _ := u["input_tokens"].(float64)
+						outTok, _ := u["output_tokens"].(float64)
+						c.usageMu.Lock()
+						c.inTokens += int(inTok)
+						c.outTokens += int(outTok)
+						c.usageMu.Unlock()
+					}
 				}
 			case "delta":
 				if ev["block_type"] == "text" {
@@ -286,12 +343,15 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 				if te.Status != "awaiting_tool" {
 					fmt.Fprintln(out)
 				}
+				if te.Status == "aborted" {
+					fmt.Fprintln(errOut, "[aborted]")
+				}
 				select {
 				case c.turnDone <- te:
 				default:
 				}
 			case "error":
-				fmt.Fprintf(out, "[error:%v] %v\n", ev["code"], ev["message"])
+				fmt.Fprintf(errOut, "[error:%v] %v\n", ev["code"], ev["message"])
 			}
 		}
 	}()
@@ -305,6 +365,14 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 		}
 		return nil, err
 	}
+}
+
+func (c *rpcClient) takeUsage() (int, int) {
+	c.usageMu.Lock()
+	defer c.usageMu.Unlock()
+	in, out := c.inTokens, c.outTokens
+	c.inTokens, c.outTokens = 0, 0
+	return in, out
 }
 
 func (c *rpcClient) send(frame map[string]any) error {

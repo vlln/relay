@@ -122,18 +122,18 @@ func (p *residentProcess) call(parentCtx context.Context, callID, name string, i
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.ensureStartedLocked(); err != nil {
-		return fmt.Sprintf("tool startup failed: %v", err), true, nil
+		return FormatControlEvent("runtime_error", name, fmt.Sprintf("tool startup failed: %v", err)), true, nil
 	}
 	if input == nil {
 		input = map[string]any{}
 	}
 	reqBytes, err := json.Marshal(extRequest{CallID: callID, Name: name, Input: input})
 	if err != nil {
-		return fmt.Sprintf("marshal tool request: %v", err), true, nil
+		return FormatControlEvent("runtime_error", name, fmt.Sprintf("marshal tool request: %v", err)), true, nil
 	}
 	if _, err := p.stdin.Write(append(reqBytes, '\n')); err != nil {
 		p.cleanupLocked()
-		return fmt.Sprintf("tool write failed: %v", err), true, nil
+		return FormatControlEvent("runtime_error", name, fmt.Sprintf("tool write failed: %v", err)), true, nil
 	}
 
 	type readResult struct {
@@ -188,7 +188,7 @@ func (p *residentProcess) call(parentCtx context.Context, callID, name string, i
 		if rr.err != nil {
 			// Always kill and resync on read errors or malformed JSON so stray output cannot desync future calls.
 			p.cleanupLocked()
-			return fmt.Sprintf("tool read failed: %v", rr.err), true, nil
+			return FormatControlEvent("runtime_error", name, fmt.Sprintf("tool read failed: %v", rr.err)), true, nil
 		}
 		return rr.resp.Content, rr.resp.IsError, nil
 	}
@@ -220,9 +220,9 @@ func (p *residentProcess) call(parentCtx context.Context, callID, name string, i
 				}
 			}
 			if parentCtx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-				return fmt.Sprintf("tool timed out after %dms", p.cfg.TimeoutMs), true, nil
+				return FormatControlEvent("timeout", name, fmt.Sprintf("Tool timed out after %dms.", p.cfg.TimeoutMs)), true, nil
 			}
-			return "aborted", true, parentCtx.Err()
+			return FormatControlEvent("aborted", name, "Execution was interrupted before completion."), true, parentCtx.Err()
 
 		case chunk, ok := <-progressCh:
 			if ok && onProgress != nil {

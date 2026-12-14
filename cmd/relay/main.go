@@ -131,6 +131,7 @@ func cmdChat(args []string) error {
 	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
 	sessionDir := fs.String("session", "", "session directory")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
+	prompt := fs.String("p", "", "run a single non-interactive prompt and exit")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -146,8 +147,10 @@ func cmdChat(args []string) error {
 		ProfileDir:      *profileDir,
 		SessionDir:      *sessionDir,
 		ToolsConfigPath: *toolsCfg,
+		Prompt:          *prompt,
 		In:              os.Stdin,
 		Out:             os.Stdout,
+		ErrOut:          os.Stderr,
 	})
 }
 

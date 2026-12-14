@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,27 @@ type Handler func(ctx context.Context, callID string, input map[string]any, onPr
 
 // ApprovalFunc optionally gates tool execution before running a side-effecting tool.
 type ApprovalFunc func(ctx context.Context, call trace.Block) (allowed bool, denyReason string)
+
+var xmlAttrReplacer = strings.NewReplacer(
+	"&", "&amp;",
+	`"`, "&quot;",
+	"<", "&lt;",
+	">", "&gt;",
+)
+
+// FormatControlEvent wraps Layer 1 runtime control-plane signals in a uniform XML envelope
+// so models can cleanly distinguish runtime control events (permission denial, abort, timeout,
+// unknown tool, transport failure) from raw command stdout/stderr or bare user input.
+// Any embedded closing tag is escaped to prevent frame-boundary injection.
+func FormatControlEvent(event, toolName, body string) string {
+	safeEvent := xmlAttrReplacer.Replace(event)
+	safeTool := xmlAttrReplacer.Replace(toolName)
+	safeBody := strings.ReplaceAll(strings.TrimSpace(body), "</relay-runtime>", "&lt;/relay-runtime&gt;")
+	if safeBody == "" {
+		return fmt.Sprintf(`<relay-runtime event="%s" tool="%s" />`, safeEvent, safeTool)
+	}
+	return fmt.Sprintf(`<relay-runtime event="%s" tool="%s">%s</relay-runtime>`, safeEvent, safeTool, safeBody)
+}
 
 // Registry holds in-process handlers and external resident-jsonl tool processes.
 type Registry struct {
@@ -90,10 +112,14 @@ func (r *Registry) RegisterBuiltins(defaultTimeout time.Duration) {
 		cmd.Stderr = sw
 		if err := cmd.Run(); err != nil {
 			if ctx.Err() != nil {
-				return "aborted", true, ctx.Err()
+				return FormatControlEvent("aborted", "bash", "Execution was interrupted before completion."), true, ctx.Err()
 			}
 			if cctx.Err() != nil {
-				return fmt.Sprintf("bash timed out after %v\n%s", defaultTimeout, sw.String()), true, nil
+				msg := fmt.Sprintf("Command timed out after %v.", defaultTimeout)
+				if partial := strings.TrimSpace(sw.String()); partial != "" {
+					msg += "\n" + partial
+				}
+				return FormatControlEvent("timeout", "bash", msg), true, nil
 			}
 			return fmt.Sprintf("%s\nexit error: %v", sw.String(), err), true, nil
 		}
@@ -120,32 +146,44 @@ func (r *Registry) RegisterBuiltins(defaultTimeout time.Duration) {
 }
 
 // Execute runs all pending tool_use blocks serially with optional approval gating and live progress.
-// If ctx is cancelled mid-batch, remaining tool_use blocks receive synthetic aborted results.
+// If ctx is cancelled mid-batch, remaining tool_use blocks receive synthetic aborted control envelopes.
 func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve ApprovalFunc, onProgress func(callID, name, chunk string)) ([]trace.Block, bool) {
 	results := make([]trace.Block, 0, len(toolUses))
 	aborted := false
+	appendAborted := func(rem []trace.Block) {
+		for _, tc := range rem {
+			results = append(results, trace.Block{
+				Type:      trace.BlockToolResult,
+				ToolUseID: tc.ID,
+				Content:   FormatControlEvent("aborted", tc.Name, "Execution was interrupted before completion."),
+				IsError:   true,
+			})
+		}
+	}
 	for i, tc := range toolUses {
 		if ctx.Err() != nil {
 			aborted = true
-			for _, rem := range toolUses[i:] {
-				results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: rem.ID, Content: "aborted", IsError: true})
-			}
+			appendAborted(toolUses[i:])
 			break
 		}
 		if approve != nil {
 			allowed, reason := approve(ctx, tc)
 			if ctx.Err() != nil {
 				aborted = true
-				for _, rem := range toolUses[i:] {
-					results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: rem.ID, Content: "aborted", IsError: true})
-				}
+				appendAborted(toolUses[i:])
 				break
 			}
 			if !allowed {
-				if reason == "" {
-					reason = "denied by user"
+				body := "Tool call rejected by user."
+				if strings.TrimSpace(reason) != "" {
+					body = fmt.Sprintf("Tool call rejected by user. Reason: %s", strings.TrimSpace(reason))
 				}
-				results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: tc.ID, Content: reason, IsError: true})
+				results = append(results, trace.Block{
+					Type:      trace.BlockToolResult,
+					ToolUseID: tc.ID,
+					Content:   FormatControlEvent("permission_denied", tc.Name, body),
+					IsError:   true,
+				})
 				continue
 			}
 		}
@@ -153,7 +191,12 @@ func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve 
 		h, ok := r.handlers[tc.Name]
 		r.mu.RUnlock()
 		if !ok {
-			results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: tc.ID, Content: fmt.Sprintf("unknown tool %q", tc.Name), IsError: true})
+			results = append(results, trace.Block{
+				Type:      trace.BlockToolResult,
+				ToolUseID: tc.ID,
+				Content:   FormatControlEvent("unknown_tool", tc.Name, fmt.Sprintf("No handler registered for tool %q.", tc.Name)),
+				IsError:   true,
+			})
 			continue
 		}
 		var cb func(string)
@@ -164,9 +207,7 @@ func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve 
 		content, isErr, callErr := h(ctx, tc.ID, tc.Input, cb)
 		if callErr != nil || ctx.Err() != nil {
 			aborted = true
-			for _, rem := range toolUses[i:] {
-				results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: rem.ID, Content: "aborted", IsError: true})
-			}
+			appendAborted(toolUses[i:])
 			break
 		}
 		results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: tc.ID, Content: content, IsError: isErr})
