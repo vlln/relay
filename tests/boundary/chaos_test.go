@@ -149,6 +149,7 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 	}
 
 	// Reopen as a brand-new process and run.
+	_ = log.Close()
 	reopened, err := trace.OpenOrCreate(path, "sigkill-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
@@ -272,4 +273,85 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	}
 	_ = syscall.Kill(gcPID, syscall.SIGKILL)
 	t.Fatalf("grandchild PID %d survived parent SIGKILL (stdin EOF watchdog failed)", gcPID)
+}
+
+// Probe 10: Multi-process single-writer session lock — a second `relay rpc` attaching to
+// the same session directory fails fast with lock error, read-only `relay project` still
+// succeeds concurrently, and SIGKILL of process 1 immediately frees the lock for process 2.
+func TestMultiProcessSessionLockAndSIGKILLRelease(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
+		t.Fatalf("build relay: %v\n%s", err, out)
+	}
+
+	profDir := filepath.Join(tmp, "prof")
+	sessDir := filepath.Join(tmp, "sess")
+	_ = os.MkdirAll(profDir, 0755)
+	manifest := map[string]any{
+		"version": 2, "name": "lock-test",
+		"provider": map[string]any{"protocol": "openai_chat", "base_url": "http://127.0.0.1:1/v1", "model": "m"},
+	}
+	mb, _ := json.Marshal(manifest)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), mb, 0644)
+
+	// Start process 1 and wait for ready frame.
+	cmd1 := exec.Command(relayBin, "rpc", "-profile", profDir, "-session", sessDir)
+	stdin1, err := cmd1.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout1, err := cmd1.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd1.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin1.Close()
+		if cmd1.Process != nil {
+			_ = cmd1.Process.Kill()
+		}
+		_ = cmd1.Wait()
+	}()
+
+	var ready1 map[string]any
+	if err := json.NewDecoder(stdout1).Decode(&ready1); err != nil {
+		t.Fatalf("proc1 ready: %v", err)
+	}
+
+	// Process 2 attaching to the same session MUST fail fast with lock error.
+	out2, err := exec.Command(relayBin, "rpc", "-profile", profDir, "-session", sessDir).CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected second relay rpc to fail with session lock error, but it succeeded")
+	}
+	if !strings.Contains(string(out2), "already locked") {
+		t.Fatalf("expected 'already locked' error, got: %s", out2)
+	}
+
+	// Read-only `relay project` MUST still succeed while process 1 holds the write lock.
+	if outProj, err := exec.Command(relayBin, "project", "-profile", profDir, "-session", sessDir).CombinedOutput(); err != nil {
+		t.Fatalf("read-only relay project should succeed while locked: %v\n%s", err, outProj)
+	}
+
+	// Hard SIGKILL process 1 -> OS kernel releases flock immediately (zero stale lock).
+	if err := syscall.Kill(cmd1.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL proc1: %v", err)
+	}
+	_ = cmd1.Wait()
+
+	// Process 3 attaching to the same session MUST now succeed immediately.
+	cmd3 := exec.Command(relayBin, "rpc", "-profile", profDir, "-session", sessDir)
+	stdin3, _ := cmd3.StdinPipe()
+	stdout3, _ := cmd3.StdoutPipe()
+	if err := cmd3.Start(); err != nil {
+		t.Fatalf("proc3 start after SIGKILL: %v", err)
+	}
+	var ready3 map[string]any
+	if err := json.NewDecoder(stdout3).Decode(&ready3); err != nil {
+		t.Fatalf("proc3 ready after SIGKILL: %v", err)
+	}
+	_ = stdin3.Close()
+	_ = cmd3.Wait()
 }

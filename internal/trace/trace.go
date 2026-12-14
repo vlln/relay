@@ -101,31 +101,49 @@ type ModelRequest struct {
 type Log struct {
 	mu           sync.RWMutex
 	path         string
+	lockFile     *os.File
 	header       SessionHeader
 	entries      []Entry
 	byID         map[string]Entry
 	activeLeafID string
 }
 
-// OpenOrCreate loads an existing events.jsonl (verifying profileFingerprint) or creates a new one.
+// Close releases the OS-level exclusive session lock (if held).
+func (l *Log) Close() error {
+	l.mu.Lock()
+	f := l.lockFile
+	l.lockFile = nil
+	l.mu.Unlock()
+	return releaseSessionLock(f)
+}
+
+// OpenOrCreate acquires an exclusive OS-level session lock and loads or creates events.jsonl.
 func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
+	lockFile, err := acquireSessionLock(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		hdr := SessionHeader{
 			Type: TypeSession, Version: 2, ID: sessionID, TS: NowTS(), ProfileFingerprint: profileFingerprint,
 		}
 		if err := appendLinesFsync(path, []any{hdr}); err != nil {
+			_ = releaseSessionLock(lockFile)
 			return nil, fmt.Errorf("write session header: %w", err)
 		}
-		return &Log{path: path, header: hdr, byID: make(map[string]Entry)}, nil
+		return &Log{path: path, lockFile: lockFile, header: hdr, byID: make(map[string]Entry)}, nil
 	}
 	l, err := Open(path)
 	if err != nil {
+		_ = releaseSessionLock(lockFile)
 		return nil, err
 	}
 	if l.header.ProfileFingerprint != profileFingerprint {
+		_ = releaseSessionLock(lockFile)
 		return nil, fmt.Errorf("profile fingerprint mismatch: session has %s, loaded profile has %s",
 			l.header.ProfileFingerprint, profileFingerprint)
 	}
+	l.lockFile = lockFile
 	return l, nil
 }
 

@@ -372,7 +372,9 @@ func TestTearSafeRecovery(t *testing.T) {
 	_, _ = f.WriteString(`{"type":"observation","id":"torn","content":[{"type":"tex`)
 	_ = f.Close()
 
+	_ = log.Close()
 	reopened, err := trace.OpenOrCreate(path, "tear-sess", "sha256:abc")
+	defer reopened.Close()
 	if err != nil {
 		t.Fatalf("tear-safe reopen failed: %v", err)
 	}

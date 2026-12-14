@@ -137,6 +137,9 @@ func (k *Kernel) Close() {
 	if k.Tools != nil {
 		k.Tools.Close()
 	}
+	if k.Log != nil {
+		_ = k.Log.Close()
+	}
 }
 
 func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done chan struct{}) {

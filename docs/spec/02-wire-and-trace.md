@@ -82,7 +82,7 @@ The kernel runtime never reads raw `SYSTEM.d/`, `extends` inheritance chains, or
 
 ## 2. Session Trace (`events.jsonl`) Schema
 
-Format: UTF-8 NDJSON (one JSON object per line, `\n`-terminated, fsynced on append). Incomplete trailing lines on crash recovery are ignored (tear-safe).
+Format: UTF-8 NDJSON (one JSON object per line, `\n`-terminated, fsynced on append). Incomplete trailing lines on crash recovery are ignored (tear-safe). `relay rpc` acquires a non-blocking OS-level exclusive lock on `<session-dir>/.lock` (`flock` on Unix, `LockFileEx` on Windows) so two live runtimes cannot corrupt the same session; the OS releases the lock automatically even on `SIGKILL`. Read-only commands (`relay project`, `relay fork -from`) do not acquire the write lock.
 
 ### 2.1 Line 1 — `session` (Root Header)
 
