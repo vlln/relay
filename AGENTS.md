@@ -1,11 +1,11 @@
 # Relay v3 Engineering & Verification Contract
 
-Relay v3 is a Kolmogorov-minimal, pure effect-yielding Agent microkernel (**Layer 0 Core**) paired with a composable user-space runtime (**Layer 1 Runtime**), reference CLI (`relay chat`), and outer-kit bridges (`ext/`).
+Relay v3 is a Kolmogorov-minimal, pure effect-yielding Agent microkernel (**Layer 0 Core**) paired with a composable user-space runtime (**Layer 1 Runtime**), reference CLI (`relay chat`), embeddable Go narrow waist (`pkg/relay`), and outer-kit bridges (`ext/`).
 
 ## Hard Architectural Boundaries
 
-- **Zero external Go dependencies**: `go.mod` MUST contain zero `require` directives (Go standard library only).
-- **Zero internal mock unit tests**: Never add `*_test.go` under `internal/`. All verification lives in black-box `tests/conformance/` and `tests/boundary/` run with `-race`.
+- **Zero external Go dependencies**: `go.mod` MUST contain zero `require` directives (Go standard library only). `tests/external_pkg/go.mod` may only `require relay v0.0.0` via `replace relay => ../..`.
+- **Zero internal mock unit tests**: Never add `*_test.go` under `internal/`. All verification lives in black-box `tests/conformance/`, `tests/boundary/`, and `tests/external_pkg/` run with `-race`.
 - **Layer 0 Core (`internal/kernel`, `internal/trace`, `internal/provider`, `internal/profile`)**:
   - MUST NOT import `os/exec` or spawn subprocesses.
   - MUST NOT hardcode model-specific tables, magic limits, or policy overrides in L0; declare capabilities and tuning parameters via `EffectiveProfile` (`manifest.json`) or CLI flags.
@@ -20,6 +20,21 @@ For any bug or edge case:
 2. Fix the root cause.
 3. Verify the test passes under `-race`.
 
+## Proportionally Fair Pareto Optimization Protocol (`P = (L, T, S)`)
+
+When optimizing kernel or runtime architecture, never rely on subjective scoring—close the loop against hard, automated measurements:
+
+- **Physical Coordinates `P = (L, T, S)`**:
+  - **Description Length `L`**: Non-blank, non-comment SLOC and `gzip -9` compressed bytes of `internal/{kernel,trace,provider,profile}` + `pkg/relay` (Kolmogorov proxy).
+  - **Time `T`**: Latency (`ns/op`) across multi-scale benchmarks (`N = 10^2, 10^4, 10^6`).
+  - **Space `S`**: Heap allocations (`B/op`) across `N = 10^2, 10^4, 10^6`.
+- **Prior-Free Proportionally Fair Utility**:
+  $$\Delta U = \ln\frac{L_0}{L} + \ln\frac{T_0}{T} + \ln\frac{S_0}{S}$$
+  Keep a change **only** when all tests pass, immutable test locks hold, and it either strictly advances the Pareto frontier or achieves $\Delta U > 0$; otherwise `git checkout -- .` and try another path.
+- **Two Anti-Reward-Hacking Gates**:
+  1. **Immutable Test Lock (`make test-lock`)**: During an optimization loop, `git diff --name-only -- tests/` MUST be empty (never weaken or delete tests to game `L`, `T`, or `S`).
+  2. **Multi-Scale Asymptotic Gate (`make pareto`)**: Benchmarks MUST cover `N = 10^2`, `10^4`, and `10^6` to expose true asymptotic $O(1)$ vs $O(N)$ behavior.
+
 ## Layer-Gated Verification Matrix
 
 Before committing any change, run the gates for every layer touched (plus Global Guards):
@@ -30,10 +45,10 @@ make guard   # zero require in go.mod, zero internal/*_test.go, zero os/exec in 
 make vet     # go vet ./...
 ```
 
-### Layer 0 (`internal/kernel/`, `internal/trace/`, `internal/provider/`, `internal/profile/`)
+### Layer 0 (`internal/kernel/`, `internal/trace/`, `internal/provider/`, `internal/profile/`) & `pkg/relay/`
 1. `make guard vet`
-2. Full black-box race suite: `make test` (`go test -count=1 -race ./tests/conformance/... ./tests/boundary/...`)
-3. Long-tail performance & allocation check: `make bench` (`BenchmarkSessionV3*` — confirm O(1) append, 0 disk reads on folded/unsupported blobs, and no allocation regressions)
+2. Full black-box race suite: `make test` (`conformance`, `boundary`, `external_pkg`)
+3. Long-tail & multi-scale benchmarks: `make bench` and `make pareto`
 4. **TLA+ Formal Verification**: Whenever changing worker state transitions, mailbox draining, `HEAD`/branch minting, compaction cuts, or crash recovery, update `docs/spec/kernel.tla` / `kernel.cfg` and run `make tlc` (0 invariant violations required).
 
 ### Layer 1 (`internal/runtime/`, `internal/cli/`, `cmd/relay/`)
