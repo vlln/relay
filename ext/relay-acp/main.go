@@ -533,10 +533,11 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 
 	path := log.PathToRoot(log.ActiveLeafID())
 
-	// Mirror trace.Project semantics: respect latest compaction cut and omit stale ephemeral observations.
+	// Mirror trace.Project semantics: respect latest Level-2 compaction cut (ignore Level-1 fold-only entries)
+	// and omit stale ephemeral observations.
 	startIdx, lastCompactIdx := 0, -1
 	for i, e := range path {
-		if e.Type == trace.TypeCompaction {
+		if e.Type == trace.TypeCompaction && (e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "") {
 			lastCompactIdx = i
 		}
 	}

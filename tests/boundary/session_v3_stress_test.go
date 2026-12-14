@@ -1,10 +1,15 @@
 package boundary_test
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -717,5 +722,173 @@ func TestSessionV3MonotonicCompactionPreventsResurrection(t *testing.T) {
 				t.Fatalf("folded turn 2 was unfolded by regressive fold_before_id")
 			}
 		}
+	}
+}
+
+// TestRelayACPSessionLoadLargeBlobHydration verifies real subprocess relay-acp end-to-end:
+// 1. A >64 KiB tool result is externalized as a CAS blob during session/prompt.
+// 2. A Level-1 fold_before_id compaction does NOT hide prior messages during session/load.
+// 3. A brand-new relay-acp process calling session/load hydrates the >64 KiB BlobRef in full.
+func TestRelayACPSessionLoadLargeBlobHydration(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := filepath.Join(tmp, "relay")
+	acpBin := filepath.Join(tmp, "relay-acp")
+	for _, pair := range [][2]string{{relayBin, "../../cmd/relay"}, {acpBin, "../../ext/relay-acp"}} {
+		if out, err := exec.Command("go", "build", "-o", pair[0], pair[1]).CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", pair[1], err, string(out))
+		}
+	}
+
+	largePayload := "ACP_BLOB_HEAD_" + strings.Repeat("Q", 80*1024) + "_ACP_BLOB_TAIL"
+	var callNum int
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callNum++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if callNum == 1 {
+			fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tc_big\",\"name\":\"read_file\",\"input\":{}}}\n\n")
+			fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"big.txt\\\"}\"}}\n\n")
+			fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n")
+			fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			return
+		}
+		fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done_big\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n")
+		fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer llmSrv.Close()
+
+	profDir := filepath.Join(tmp, "prof")
+	_ = os.MkdirAll(profDir, 0o755)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(fmt.Sprintf(`{
+  "version": 3, "name": "acp-blob",
+  "provider": {"protocol": "anthropic", "base_url": %q, "api_key_env": "RELAY_TEST_KEY", "model": "m"},
+  "tools": [{"name":"read_file","description":"read","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}]
+}`, llmSrv.URL)), 0o644)
+
+	sessionsDir := filepath.Join(tmp, "sessions")
+	workDir := filepath.Join(tmp, "ws")
+	_ = os.MkdirAll(workDir, 0o755)
+	_ = os.WriteFile(filepath.Join(workDir, "big.txt"), []byte(largePayload), 0o644)
+
+	startACP := func() (*exec.Cmd, *bufio.Scanner, func(any)) {
+		c := exec.Command(acpBin, "--relay", relayBin, "--profile", profDir, "--sessions-dir", sessionsDir, "--auto-approve")
+		c.Env = append(os.Environ(), "RELAY_TEST_KEY=k")
+		in, _ := c.StdinPipe()
+		out, _ := c.StdoutPipe()
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		sc := bufio.NewScanner(out)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+		send := func(v any) {
+			if v == nil {
+				_ = in.Close()
+				return
+			}
+			b, _ := json.Marshal(v)
+			_, _ = in.Write(append(b, '\n'))
+		}
+		return c, sc, send
+	}
+	readMsg := func(sc *bufio.Scanner) map[string]any {
+		if !sc.Scan() {
+			t.Fatalf("relay-acp stdout closed: %v", sc.Err())
+		}
+		var m map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatalf("bad JSON: %v", err)
+		}
+		return m
+	}
+
+	// Instance 1: run a turn with >64 KiB fs/read_text_file tool result.
+	cmd1, sc1, send1 := startACP()
+	send1(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": true}}}})
+	_ = readMsg(sc1)
+	send1(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": workDir}})
+	newResp := readMsg(sc1)
+	if newResp["error"] != nil {
+		t.Fatalf("session/new error: %#v", newResp)
+	}
+	sessID := newResp["result"].(map[string]any)["sessionId"].(string)
+	send1(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": map[string]any{"sessionId": sessID, "prompt": []map[string]any{{"type": "text", "text": "read big"}}}})
+	for {
+		m := readMsg(sc1)
+		if m["method"] == "fs/read_text_file" {
+			send1(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"content": largePayload}})
+		} else if id, ok := m["id"].(float64); ok && int(id) == 3 {
+			if m["error"] != nil {
+				t.Fatalf("session/prompt error: %#v", m)
+			}
+			break
+		}
+	}
+	send1(nil)
+	_ = cmd1.Wait()
+
+	// Append a Level-1 fold_before_id compaction to verify session/load does NOT treat it as Level-2 cut.
+	sessPath := filepath.Join(sessionsDir, sessID)
+	l, err := trace.Open(sessPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ap := l.ActivePath()
+	_ = l.Close()
+	if len(ap) < 2 {
+		t.Fatalf("expected >=2 entries, got %d", len(ap))
+	}
+	// Reopen writable to append Level-1 fold.
+	prof, err := profile.Load(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lw, err := trace.OpenOrCreate(sessPath, sessID, prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lw.Append(trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: ap[len(ap)-1].ID}); err != nil {
+		t.Fatal(err)
+	}
+	_ = lw.Close()
+
+	// Verify blobs/ directory has the externalized >64 KiB blob.
+	blobs, err := os.ReadDir(filepath.Join(sessPath, "blobs"))
+	if err != nil || len(blobs) == 0 {
+		t.Fatalf("expected CAS blob on disk, err=%v len=%d", err, len(blobs))
+	}
+
+	// Instance 2: brand-new relay-acp calls session/load -> MUST hydrate full >64 KiB payload!
+	cmd2, sc2, send2 := startACP()
+	defer func() { send2(nil); _ = cmd2.Wait() }()
+	send2(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
+	_ = readMsg(sc2)
+	send2(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": map[string]any{"sessionId": sessID, "cwd": workDir}})
+
+	var sawFullHydratedTool, sawUser bool
+	for {
+		m := readMsg(sc2)
+		if m["method"] == "session/update" {
+			raw, _ := json.Marshal(m)
+			s := string(raw)
+			if strings.Contains(s, "read big") {
+				sawUser = true
+			}
+			if strings.Contains(s, largePayload) {
+				sawFullHydratedTool = true
+			}
+			continue
+		}
+		if id, ok := m["id"].(float64); ok && int(id) == 2 {
+			if m["error"] != nil {
+				t.Fatalf("session/load failed: %#v", m)
+			}
+			break
+		}
+	}
+	if !sawUser || !sawFullHydratedTool {
+		t.Fatalf("session/load failed to replay user=%v or full >64KiB hydrated blob=%v", sawUser, sawFullHydratedTool)
 	}
 }
