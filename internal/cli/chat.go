@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"relay/internal/trace"
 )
@@ -38,10 +40,14 @@ func RunChat(cfg ChatConfig) error {
 	if err != nil {
 		return err
 	}
-	defer proc.stop()
-	emitOSCStatus(cfg.Out, "idle")
+	defer func() {
+		proc.stop()
+		releaseHerdrAgent()
+	}()
+	reportStatus(cfg.Out, "idle")
 
 	scanner := bufio.NewScanner(cfg.In)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -82,18 +88,20 @@ func RunChat(cfg ChatConfig) error {
 			if err != nil {
 				return err
 			}
+			reportStatus(cfg.Out, "idle")
 			continue
 		}
 
 		if err := proc.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
 			return err
 		}
-		emitOSCStatus(cfg.Out, "working")
+		reportStatus(cfg.Out, "working")
 		if err := proc.send(map[string]any{"type": "run"}); err != nil {
+			reportStatus(cfg.Out, "idle")
 			return err
 		}
 		proc.waitTurnEnd()
-		emitOSCStatus(cfg.Out, "idle")
+		reportStatus(cfg.Out, "idle")
 	}
 	return scanner.Err()
 }
@@ -159,8 +167,16 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 			}
 		}
 	}()
-	<-readyCh
-	return c, nil
+	select {
+	case <-readyCh:
+		return c, nil
+	case <-c.readDone:
+		err := cmd.Wait()
+		if err == nil {
+			err = fmt.Errorf("relay rpc exited before ready")
+		}
+		return nil, err
+	}
 }
 
 func (c *rpcClient) send(frame map[string]any) error {
@@ -195,8 +211,47 @@ func (c *rpcClient) stop() {
 	_ = c.cmd.Wait()
 }
 
-func emitOSCStatus(out io.Writer, state string) {
-	if os.Getenv("HERDR_PANE_ID") != "" || os.Getenv("RELAY_OSC_STATUS") == "1" {
+func reportStatus(out io.Writer, state string) {
+	if os.Getenv("RELAY_OSC_STATUS") == "1" {
 		fmt.Fprintf(out, "\x1b]7501;state=%s:app=relay\x1b\\", state)
 	}
+	sendHerdrRPC("pane.report_agent", map[string]any{
+		"source": "relay",
+		"agent":  "relay",
+		"state":  state,
+	})
+}
+
+func releaseHerdrAgent() {
+	sendHerdrRPC("pane.release_agent", map[string]any{
+		"source": "relay",
+		"agent":  "relay",
+	})
+}
+
+func sendHerdrRPC(method string, params map[string]any) {
+	sock := os.Getenv("HERDR_SOCKET_PATH")
+	paneID := os.Getenv("HERDR_PANE_ID")
+	if sock == "" || paneID == "" {
+		return
+	}
+	params["pane_id"] = paneID
+	payload, err := json.Marshal(map[string]any{
+		"id":     "relay",
+		"method": method,
+		"params": params,
+	})
+	if err != nil {
+		return
+	}
+	payload = append(payload, '\n')
+	conn, err := net.DialTimeout("unix", sock, 500*time.Millisecond)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+	_, _ = conn.Write(payload)
+	var buf [256]byte
+	_, _ = conn.Read(buf[:])
 }
