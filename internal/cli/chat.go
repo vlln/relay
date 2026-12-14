@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ type ChatConfig struct {
 // RunChat runs an interactive REPL driving `relay rpc` (Layer 0) + `internal/runtime` (Layer 1).
 // Supports `/checkout <id>` and `/fork <new-profile-dir> <new-session-dir>`.
 func RunChat(cfg ChatConfig) error {
+	isStdin := cfg.In == nil || cfg.In == os.Stdin
 	if cfg.In == nil {
 		cfg.In = os.Stdin
 	}
@@ -52,15 +54,72 @@ func RunChat(cfg ChatConfig) error {
 	if err != nil {
 		return err
 	}
+	var procMu sync.Mutex
+	getProc := func() *rpcClient {
+		procMu.Lock()
+		defer procMu.Unlock()
+		return proc
+	}
+	setProc := func(p *rpcClient) {
+		procMu.Lock()
+		proc = p
+		procMu.Unlock()
+	}
 	defer func() {
-		proc.stop()
+		if p := getProc(); p != nil {
+			p.stop()
+		}
 		releaseHerdrAgent()
 	}()
 	reportStatus(cfg.Out, "idle")
 
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+
+	var turnMu sync.Mutex
+	var turnCancel context.CancelFunc
+	var toolWG sync.WaitGroup
+
+	if isStdin {
+		sigCh := make(chan os.Signal, 2)
+		sigs := append([]os.Signal{os.Interrupt}, shutdownSignals...)
+		signal.Notify(sigCh, sigs...)
+		defer signal.Stop(sigCh)
+		go func() {
+			for sig := range sigCh {
+				if sig == os.Interrupt {
+					turnMu.Lock()
+					tc := turnCancel
+					turnMu.Unlock()
+					if tc != nil {
+						// Cancel active turn/tool (LSP soft cancel or bash process group kill) without exiting REPL.
+						tc()
+						if p := getProc(); p != nil {
+							_ = p.send(map[string]any{"type": "abort"})
+						}
+						continue
+					}
+				}
+				// Fatal shutdown signal (SIGHUP from PTY close / SIGTERM / idle SIGINT):
+				// cancel all active tool executions, wait for process-group cleanup, then exit cleanly.
+				cancelRun()
+				toolWG.Wait()
+				reg.Close()
+				if p := getProc(); p != nil {
+					p.stop()
+				}
+				releaseHerdrAgent()
+				os.Exit(0)
+			}
+		}()
+	}
+
 	scanner := bufio.NewScanner(cfg.In)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
+		if runCtx.Err() != nil {
+			break
+		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
@@ -74,7 +133,7 @@ func RunChat(cfg ChatConfig) error {
 			if target != "" && target != "root" {
 				targetPtr = &target
 			}
-			if err := proc.send(map[string]any{"type": "checkout", "target_id": targetPtr}); err != nil {
+			if err := getProc().send(map[string]any{"type": "checkout", "target_id": targetPtr}); err != nil {
 				return err
 			}
 			continue
@@ -87,7 +146,7 @@ func RunChat(cfg ChatConfig) error {
 			}
 			newProfile, newSession := fields[0], fields[1]
 			srcEvents := filepath.Join(cfg.SessionDir, "events.jsonl")
-			proc.stop()
+			getProc().stop()
 			res, err := trace.Fork(srcEvents, newSession, "", newProfile, true)
 			if err != nil {
 				return fmt.Errorf("fork failed: %w", err)
@@ -96,35 +155,53 @@ func RunChat(cfg ChatConfig) error {
 				res.SessionID, res.ProfileFingerprint, res.ForkBoundary)
 			cfg.ProfileDir = newProfile
 			cfg.SessionDir = newSession
-			proc, err = startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out)
+			nextProc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out)
 			if err != nil {
 				return err
 			}
+			setProc(nextProc)
 			reportStatus(cfg.Out, "idle")
 			continue
 		}
 
-		if err := proc.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
+		p := getProc()
+		if err := p.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
 			return err
 		}
 		reportStatus(cfg.Out, "working")
+		tctx, tcancel := context.WithCancel(runCtx)
+		turnMu.Lock()
+		turnCancel = tcancel
+		turnMu.Unlock()
+
 		for {
-			if err := proc.send(map[string]any{"type": "run"}); err != nil {
-				reportStatus(cfg.Out, "idle")
-				return err
+			if err := p.send(map[string]any{"type": "run"}); err != nil {
+				break
 			}
-			end := proc.waitTurnEnd()
+			end := p.waitTurnEnd()
 			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
 				break
 			}
-			results, aborted := reg.Execute(context.Background(), end.PendingToolUses, nil, nil)
-			if err := proc.send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
-				reportStatus(cfg.Out, "idle")
-				return err
+			toolWG.Add(1)
+			results, aborted := reg.Execute(tctx, end.PendingToolUses, nil, nil)
+			toolWG.Done()
+			if runCtx.Err() != nil {
+				break
+			}
+			if err := p.send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
+				break
 			}
 			if aborted {
 				break
 			}
+		}
+
+		turnMu.Lock()
+		turnCancel = nil
+		turnMu.Unlock()
+		tcancel()
+		if runCtx.Err() != nil {
+			break
 		}
 		reportStatus(cfg.Out, "idle")
 	}
@@ -147,6 +224,7 @@ type rpcClient struct {
 
 func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient, error) {
 	cmd := exec.Command(binPath, "rpc", "--profile", profileDir, "--session", sessionDir)
+	isolateChildProcess(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
