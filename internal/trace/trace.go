@@ -203,9 +203,10 @@ type Log struct {
 	blobThreshold    int
 	blobCache        *blobCache
 	header           SessionHeader
-	branches         map[string][]Entry // branchName -> linear entries loaded on demand or active chain
-	branchLoaded      map[string]bool
-	branchCompactions map[string][]int
+	branches           map[string][]Entry // branchName -> linear entries loaded on demand or active chain
+	branchLoaded       map[string]bool
+	branchCompactions  map[string][]int
+	branchPrefixOffset map[string]int64
 	byID             map[string]entryLoc
 	activeLeafID     string
 }
@@ -286,9 +287,10 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 			blobThreshold: DefaultBlobThreshold,
 			blobCache:     newBlobCache(defaultBlobCacheBytes),
 			header:        hdr,
-			branches:          map[string][]Entry{"main": nil},
-			branchLoaded:      map[string]bool{"main": true},
-			branchCompactions: make(map[string][]int),
+			branches:           map[string][]Entry{"main": nil},
+			branchLoaded:       map[string]bool{"main": true},
+			branchCompactions:  make(map[string][]int),
+			branchPrefixOffset: make(map[string]int64),
 			byID:          make(map[string]entryLoc),
 		}, nil
 	}
@@ -334,9 +336,10 @@ func Open(path string) (*Log, error) {
 		blobThreshold: DefaultBlobThreshold,
 		blobCache:     newBlobCache(defaultBlobCacheBytes),
 		header:        hdr,
-		branches:          make(map[string][]Entry),
-		branchLoaded:      make(map[string]bool),
-		branchCompactions: make(map[string][]int),
+		branches:           make(map[string][]Entry),
+		branchLoaded:       make(map[string]bool),
+		branchCompactions:  make(map[string][]int),
+		branchPrefixOffset: make(map[string]int64),
 		byID:          make(map[string]entryLoc),
 	}
 
@@ -346,6 +349,13 @@ func Open(path string) (*Log, error) {
 		return nil, err
 	}
 	for _, br := range chain {
+		if br == hdr.HEAD.Branch && hdr.HEAD.RecordID == nil {
+			if loaded, err := l.tryLoadBranchCompactedTailLocked(br); err != nil {
+				return nil, err
+			} else if loaded {
+				continue
+			}
+		}
 		if err := l.loadBranchLocked(br); err != nil {
 			return nil, err
 		}
@@ -382,23 +392,10 @@ func (l *Log) branchPath(branch string) string {
 	return filepath.Join(l.dir, "records", branch+".jsonl")
 }
 
-func (l *Log) loadBranchLocked(branch string) error {
-	if l.branchLoaded[branch] {
-		return nil
-	}
-	p := l.branchPath(branch)
-	data, err := os.ReadFile(p)
-	if os.IsNotExist(err) {
-		l.branches[branch] = nil
-		l.branchLoaded[branch] = true
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-
+func parseBranchLines(p string, data []byte, allowTrailingTear bool) ([]Entry, []int, error) {
 	approxLines := bytes.Count(data, []byte{'\n'}) + 1
 	entries := make([]Entry, 0, approxLines)
+	var compactions []int
 	lineNum := 0
 	rest := data
 	for len(rest) > 0 {
@@ -417,25 +414,207 @@ func (l *Log) loadBranchLocked(branch string) error {
 		lineNum++
 		var e Entry
 		if err := json.Unmarshal(line, &e); err != nil {
-			if len(bytes.TrimSpace(rest)) == 0 {
+			if allowTrailingTear && len(bytes.TrimSpace(rest)) == 0 {
 				break // tear-safe: discard incomplete trailing line
 			}
-			return fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, p, err)
+			return nil, nil, fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, p, err)
 		}
 		if e.Type == TypeCompaction {
-			l.branchCompactions[branch] = append(l.branchCompactions[branch], len(entries))
+			compactions = append(compactions, len(entries))
 		}
-		l.byID[e.ID] = entryLoc{branch: branch, idx: len(entries)}
 		entries = append(entries, e)
 	}
+	return entries, compactions, nil
+}
+
+func (l *Log) loadBranchLocked(branch string) error {
+	if l.branchLoaded[branch] {
+		return l.loadBranchPrefixLocked(branch)
+	}
+	p := l.branchPath(branch)
+	data, err := os.ReadFile(p)
+	if os.IsNotExist(err) {
+		l.branches[branch] = nil
+		l.branchLoaded[branch] = true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	entries, compactions, err := parseBranchLines(p, data, true)
+	if err != nil {
+		return err
+	}
+	for i, e := range entries {
+		l.byID[e.ID] = entryLoc{branch: branch, idx: i}
+	}
+	l.branchCompactions[branch] = compactions
 	l.branches[branch] = entries
 	l.branchLoaded[branch] = true
 	return nil
 }
 
+func (l *Log) tryLoadBranchCompactedTailLocked(branch string) (bool, error) {
+	p := l.branchPath(branch)
+	f, err := os.Open(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() <= 64*1024 {
+		return false, nil
+	}
+	const chunkSize = 64 * 1024
+	const maxScanBytes = 4 * 1024 * 1024
+	size := st.Size()
+	end := size
+	var carry []byte
+	var needID string
+	var foundCompaction, foundCut, seenNonEmpty bool
+	var cutOff int64
+	for end > 0 && size-end < maxScanBytes {
+		start := end - chunkSize
+		if start < 0 {
+			start = 0
+		}
+		work := make([]byte, int(end-start)+len(carry))
+		if _, err := io.ReadFull(io.NewSectionReader(f, start, end-start), work[:int(end-start)]); err != nil {
+			return false, nil
+		}
+		copy(work[int(end-start):], carry)
+		pos := len(work)
+		for pos > 0 {
+			nl := bytes.LastIndexByte(work[:pos], '\n')
+			var line []byte
+			var lineOffset int64
+			if nl >= 0 {
+				line = work[nl+1 : pos]
+				lineOffset = start + int64(nl+1)
+				pos = nl
+			} else if start == 0 {
+				line = work[:pos]
+				lineOffset = 0
+				pos = 0
+			} else {
+				carry = append(carry[:0], work[:pos]...)
+				break
+			}
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) == 0 {
+				continue
+			}
+			var e Entry
+			if err := json.Unmarshal(trimmed, &e); err != nil {
+				if !seenNonEmpty {
+					seenNonEmpty = true
+					continue // tear-safe: ignore incomplete trailing line
+				}
+				return false, nil
+			}
+			seenNonEmpty = true
+			if !foundCompaction {
+				if e.Type == TypeCompaction {
+					if e.FoldBeforeID != "" {
+						return false, nil
+					}
+					if e.FirstKeptID != "" {
+						foundCompaction = true
+						needID = e.FirstKeptID
+					} else if strings.TrimSpace(e.Summary) != "" {
+						cutOff = lineOffset
+						foundCut = true
+						break
+					}
+				}
+			} else if e.ID == needID {
+				cutOff = lineOffset
+				foundCut = true
+				break
+			}
+			if nl < 0 && start == 0 {
+				carry = nil
+			}
+		}
+		if foundCut {
+			break
+		}
+		if pos == 0 && start > 0 {
+			carry = nil
+		}
+		end = start
+	}
+	if !foundCut {
+		return false, nil
+	}
+	tail := make([]byte, size-cutOff)
+	if _, err := io.ReadFull(io.NewSectionReader(f, cutOff, size-cutOff), tail); err != nil {
+		return false, nil
+	}
+	entries, compactions, err := parseBranchLines(p, tail, true)
+	if err != nil || len(entries) == 0 {
+		return false, nil
+	}
+	for i, e := range entries {
+		l.byID[e.ID] = entryLoc{branch: branch, idx: i}
+	}
+	l.branchCompactions[branch] = compactions
+	l.branches[branch] = entries
+	l.branchLoaded[branch] = true
+	if cutOff > 0 {
+		l.branchPrefixOffset[branch] = cutOff
+	}
+	return true, nil
+}
+
+func (l *Log) loadBranchPrefixLocked(branch string) error {
+	off := l.branchPrefixOffset[branch]
+	if off <= 0 {
+		return nil
+	}
+	p := l.branchPath(branch)
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	buf := make([]byte, off)
+	if _, err := io.ReadFull(f, buf); err != nil {
+		return err
+	}
+	prefix, prefixComps, err := parseBranchLines(p, buf, false)
+	if err != nil {
+		return err
+	}
+	shift := len(prefix)
+	if shift > 0 {
+		existing := l.branches[branch]
+		for _, e := range existing {
+			if loc, ok := l.byID[e.ID]; ok && loc.branch == branch {
+				loc.idx += shift
+				l.byID[e.ID] = loc
+			}
+		}
+		existingComps := l.branchCompactions[branch]
+		for i := range existingComps {
+			existingComps[i] += shift
+		}
+		for i, e := range prefix {
+			l.byID[e.ID] = entryLoc{branch: branch, idx: i}
+		}
+		l.branchCompactions[branch] = append(prefixComps, existingComps...)
+		l.branches[branch] = append(prefix, existing...)
+	}
+	delete(l.branchPrefixOffset, branch)
+	return nil
+}
+
 func (l *Log) ensureAllBranchesLoadedLocked() {
 	for br := range l.header.Branches {
-		if !l.branchLoaded[br] {
+		if !l.branchLoaded[br] || l.branchPrefixOffset[br] > 0 {
 			_ = l.loadBranchLocked(br)
 		}
 	}
@@ -825,6 +1004,14 @@ func (l *Log) Project(prof *profile.EffectiveProfile) ModelRequest {
 
 func (l *Log) activeProjectWindow() ([]Entry, string, int) {
 	l.mu.RLock()
+	needPrefix := len(l.branchPrefixOffset) > 0 && (l.header.HEAD.RecordID != nil || len(l.branchCompactions[l.header.HEAD.Branch]) == 0)
+	if needPrefix {
+		l.mu.RUnlock()
+		l.mu.Lock()
+		l.ensureAllBranchesLoadedLocked()
+		l.mu.Unlock()
+		l.mu.RLock()
+	}
 	defer l.mu.RUnlock()
 	if l.activeLeafID == "" {
 		return nil, "", -1
@@ -963,14 +1150,20 @@ func (l *Log) activeProjectWindow() ([]Entry, string, int) {
 }
 
 func (l *Log) ActivePath() []Entry {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.branchPrefixOffset) > 0 {
+		l.ensureAllBranchesLoadedLocked()
+	}
 	return l.activePathLocked()
 }
 
 func (l *Log) activePathLocked() []Entry {
 	if l.activeLeafID == "" {
 		return nil
+	}
+	if len(l.branchPrefixOffset) > 0 {
+		l.ensureAllBranchesLoadedLocked()
 	}
 	return l.pathToRootLocked(l.activeLeafID)
 }
