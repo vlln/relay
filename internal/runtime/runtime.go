@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -142,6 +143,32 @@ func (r *Registry) RegisterBuiltins(defaultTimeout time.Duration) {
 			return err.Error(), true, nil
 		}
 		return "ok", false, nil
+	})
+}
+
+// RegisterSkills registers the Layer 1 `read_skill` tool for progressive-disclosure SKILL.md loading.
+// Directories are searched in order; skill names containing path separators or traversal are rejected.
+func (r *Registry) RegisterSkills(dirs ...string) {
+	cleaned := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if strings.TrimSpace(d) != "" {
+			cleaned = append(cleaned, d)
+		}
+	}
+	r.Register("read_skill", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
+		name, _ := input["name"].(string)
+		name = strings.TrimSpace(name)
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			return fmt.Sprintf("invalid skill name %q", name), true, nil
+		}
+		for _, dir := range cleaned {
+			path := filepath.Join(dir, name, "SKILL.md")
+			b, err := os.ReadFile(path)
+			if err == nil {
+				return string(b), false, nil
+			}
+		}
+		return fmt.Sprintf("skill %q not found", name), true, nil
 	})
 }
 

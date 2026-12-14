@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"relay/internal/cli"
@@ -93,13 +94,22 @@ func cmdBuild(args []string) error {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	src := fs.String("src", "", "source profile directory")
 	out := fs.String("out", "", "output frozen EffectiveProfile directory")
+	contextFiles := fs.String("context", "", "comma-separated project context files (e.g. AGENTS.md)")
+	skillsDirs := fs.String("skills", "", "comma-separated skill directories containing <name>/SKILL.md")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *src == "" || *out == "" {
 		return fmt.Errorf("build requires --src and --out")
 	}
-	res, err := compiler.Build(*src, *out)
+	var opts compiler.BuildOptions
+	if *contextFiles != "" {
+		opts.ContextFiles = strings.Split(*contextFiles, ",")
+	}
+	if *skillsDirs != "" {
+		opts.SkillsDirs = strings.Split(*skillsDirs, ",")
+	}
+	res, err := compiler.BuildWithOptions(*src, *out, opts)
 	if err != nil {
 		return err
 	}

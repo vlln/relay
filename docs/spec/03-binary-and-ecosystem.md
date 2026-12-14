@@ -42,6 +42,8 @@ Companion utilities under `ext/` never import `internal/kernel` and interact sol
 | :--- | :--- | :--- |
 | `ext/relay-tool-shell` | `resident-jsonl` | Reference external shell/file tool process with live `progress` streaming, soft cancel, and `stdin` EOF cleanup. |
 | `ext/relay-compact` | RPC JSONL + `events.jsonl` | Reference external Compaction Operator watching token usage and appending `compaction` entries. |
+| `ext/relay-mcp` | MCP stdio ↔ `resident-jsonl` | Layer 1 bridge exposing any standard stdio MCP server as a stateful `resident-jsonl` tool (with `notifications/cancelled` soft cancel and `--list-tools` schema export). |
+| `ext/relay-acp` | ACP v1 JSON-RPC 2.0 ↔ `relay rpc` | Layer 2 adapter exposing Relay to ACP-compatible editors (Zed, JetBrains) with streaming updates and interactive `session/request_permission` approval. |
 
 ---
 

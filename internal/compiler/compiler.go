@@ -1,5 +1,6 @@
 // Package compiler compiles raw agent source directories (manifest.json + SYSTEM.d/*.md
-// + optional extends) into frozen EffectiveProfile directories with deterministic fingerprints.
+// + optional AGENTS.md / skills/*/SKILL.md + extends) into frozen EffectiveProfile directories
+// with deterministic SHA-256 fingerprints.
 package compiler
 
 import (
@@ -22,13 +23,32 @@ type SourceManifest struct {
 	Tools    []profile.ToolDeclaration `json:"tools,omitempty"`
 }
 
+// BuildOptions configures optional compile-time context files (e.g. AGENTS.md) and skill directories.
+type BuildOptions struct {
+	ContextFiles []string
+	SkillsDirs   []string
+}
+
 type BuildResult struct {
 	OutDir      string `json:"out_dir"`
 	Fingerprint string `json:"profile_fingerprint"`
 }
 
-// Build compiles srcDir into a frozen EffectiveProfile at outDir.
+type skillMeta struct {
+	Name        string
+	Description string
+	RawContent  []byte
+}
+
+// Build compiles srcDir into a frozen EffectiveProfile at outDir with default options.
 func Build(srcDir, outDir string) (BuildResult, error) {
+	return BuildWithOptions(srcDir, outDir, BuildOptions{})
+}
+
+// BuildWithOptions compiles srcDir into a frozen EffectiveProfile at outDir,
+// optionally folding in project context files (e.g. AGENTS.md) and progressive-disclosure
+// skill catalogs (skills/*/SKILL.md).
+func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, error) {
 	chain, err := resolveChain(srcDir, map[string]bool{})
 	if err != nil {
 		return BuildResult{}, err
@@ -37,6 +57,7 @@ func Build(srcDir, outDir string) (BuildResult, error) {
 	var merged profile.Manifest
 	merged.Version = 3
 	systemParts := make(map[string]string)
+	skills := make(map[string]skillMeta)
 
 	for _, dir := range chain {
 		raw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
@@ -116,6 +137,71 @@ func Build(srcDir, outDir string) (BuildResult, error) {
 		} else if b, err := os.ReadFile(filepath.Join(dir, "system.md")); err == nil {
 			systemParts["00-system.md"] = strings.TrimRight(string(b), "\n")
 		}
+
+		// Auto-load AGENTS.md inside source profile directory if present.
+		if b, err := os.ReadFile(filepath.Join(dir, "AGENTS.md")); err == nil {
+			body := strings.TrimSpace(string(b))
+			if body != "" {
+				systemParts["90-agents.md"] = fmt.Sprintf("<project-context file=\"AGENTS.md\">\n%s\n</project-context>", body)
+			}
+		}
+
+		// Auto-load skills/*/SKILL.md inside source profile directory if present.
+		if err := loadSkillsDir(filepath.Join(dir, "skills"), skills); err != nil {
+			return BuildResult{}, err
+		}
+	}
+
+	// Explicit --context files (e.g. project AGENTS.md).
+	for i, cf := range opts.ContextFiles {
+		cf = strings.TrimSpace(cf)
+		if cf == "" {
+			continue
+		}
+		b, err := os.ReadFile(cf)
+		if err != nil {
+			return BuildResult{}, fmt.Errorf("read context file %s: %w", cf, err)
+		}
+		body := strings.TrimSpace(string(b))
+		if body == "" {
+			continue
+		}
+		base := filepath.Base(cf)
+		key := fmt.Sprintf("95-context-%02d-%s", i, base)
+		systemParts[key] = fmt.Sprintf("<project-context file=%q>\n%s\n</project-context>", base, body)
+	}
+
+	// Explicit --skills directories.
+	for _, sd := range opts.SkillsDirs {
+		sd = strings.TrimSpace(sd)
+		if sd == "" {
+			continue
+		}
+		if err := loadSkillsDir(sd, skills); err != nil {
+			return BuildResult{}, err
+		}
+	}
+
+	// Compile progressive-disclosure <available_skills> catalog into system.md.
+	if len(skills) > 0 {
+		names := make([]string, 0, len(skills))
+		for n := range skills {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		var sb strings.Builder
+		sb.WriteString("<available_skills>\n")
+		sb.WriteString("Use the `read_skill` tool with `name` to load full instructions for any relevant skill before using it.\n")
+		for _, n := range names {
+			sm := skills[n]
+			desc := sm.Description
+			if desc == "" {
+				desc = "(no description)"
+			}
+			fmt.Fprintf(&sb, "- %s: %s\n", sm.Name, desc)
+		}
+		sb.WriteString("</available_skills>")
+		systemParts["99-skills.md"] = sb.String()
 	}
 
 	keys := make([]string, 0, len(systemParts))
@@ -151,12 +237,81 @@ func Build(srcDir, outDir string) (BuildResult, error) {
 			return BuildResult{}, err
 		}
 	}
+	if len(skills) > 0 {
+		for _, sm := range skills {
+			sdir := filepath.Join(outDir, "skills", sm.Name)
+			if err := os.MkdirAll(sdir, 0755); err != nil {
+				return BuildResult{}, err
+			}
+			if err := os.WriteFile(filepath.Join(sdir, "SKILL.md"), sm.RawContent, 0644); err != nil {
+				return BuildResult{}, err
+			}
+		}
+	}
 
 	loaded, err := profile.Load(outDir)
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("compiled profile invalid: %w", err)
 	}
 	return BuildResult{OutDir: loaded.Dir, Fingerprint: loaded.Fingerprint}, nil
+}
+
+func loadSkillsDir(dir string, out map[string]skillMeta) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read skills dir %s: %w", dir, err)
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		skillPath := filepath.Join(dir, ent.Name(), "SKILL.md")
+		raw, err := os.ReadFile(skillPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return fmt.Errorf("read %s: %w", skillPath, err)
+		}
+		name, desc := parseSkillFrontmatter(string(raw), ent.Name())
+		if strings.ContainsAny(name, `/\`) || name == "" || name == "." || name == ".." {
+			return fmt.Errorf("invalid skill name %q in %s", name, skillPath)
+		}
+		out[name] = skillMeta{Name: name, Description: desc, RawContent: raw}
+	}
+	return nil
+}
+
+// parseSkillFrontmatter extracts `name` and `description` from optional leading YAML frontmatter.
+func parseSkillFrontmatter(content, fallbackName string) (name, desc string) {
+	name = fallbackName
+	trimmed := strings.TrimPrefix(content, "\ufeff")
+	if !strings.HasPrefix(trimmed, "---\n") && !strings.HasPrefix(trimmed, "---\r\n") {
+		return name, ""
+	}
+	lines := strings.Split(trimmed, "\n")
+	for i := 1; i < len(lines); i++ {
+		ln := strings.TrimSpace(lines[i])
+		if ln == "---" {
+			break
+		}
+		if k, v, ok := strings.Cut(ln, ":"); ok {
+			k = strings.TrimSpace(k)
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			switch k {
+			case "name":
+				if v != "" {
+					name = v
+				}
+			case "description":
+				desc = v
+			}
+		}
+	}
+	return name, desc
 }
 
 func resolveChain(dir string, visiting map[string]bool) ([]string, error) {

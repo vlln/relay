@@ -53,8 +53,8 @@ relay chat  → Minimal Reference Host / Smoke CLI: Layer 0 Core + Layer 1 Runti
 ```bash
 go build -o relay ./cmd/relay
 
-# 1. Compile a frozen OS-agnostic v3 EffectiveProfile
-./relay build -src <profile-src-dir> -out <effective-profile-dir>
+# 1. Compile a frozen OS-agnostic v3 EffectiveProfile (with optional AGENTS.md & skills/)
+./relay build -src <profile-src-dir> -out <effective-profile-dir> -context ./AGENTS.md -skills ./skills
 
 # 2. Run the minimal reference CLI (interactive REPL or single-shot `-p` mode; unsandboxed)
 ./relay chat -profile <effective-profile-dir> -session <session-dir>
@@ -66,7 +66,12 @@ go build -o relay ./cmd/relay
 # 3. Run as a pure Layer 0 Core RPC microkernel (for IDEs, Pi, or Layer 2 hosts)
 ./relay rpc -profile <effective-profile-dir> -session <session-dir>
 
-# 4. Offline trace operations
+# 4. Outer Kit bridges (MCP tools & ACP editor integration)
+make build-ext
+./bin/relay-mcp --list-tools --cmd <mcp-server> [-- <args>...]
+./bin/relay-acp --relay ./relay --profile <effective-profile-dir>
+
+# 5. Offline trace operations
 ./relay project -profile <effective-profile-dir> -session <session-dir>
 ./relay fork -from <src-session-dir> -profile <new-effective-profile-dir> -to <dst-session-dir>
 ```

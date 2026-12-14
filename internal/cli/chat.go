@@ -48,6 +48,7 @@ func RunChat(cfg ChatConfig) error {
 
 	reg := runtime.NewRegistry()
 	reg.RegisterBuiltins(60 * time.Second)
+	reg.RegisterSkills(filepath.Join(cfg.ProfileDir, "skills"))
 	if cfg.ToolsConfigPath != "" {
 		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {
 			return err
