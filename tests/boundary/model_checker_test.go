@@ -382,3 +382,134 @@ func TestLayer0StatefulModelChecker(t *testing.T) {
 	t.Logf("Stateful Model Checker PASS: %d interleaved steps, %d unique entries, transitions=%v",
 		totalSteps, len(seenEntries), counts)
 }
+
+// Counterexample 1 (found by adversarial critique of all-green model):
+// Deferred mailbox from branch A during awaiting_tool must never leak onto branch B after Checkout.
+func TestCounterexample_CrossBranchMailboxLeakOnCheckout(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl, _ := w.(http.Flusher)
+		fmt.Fprint(w, `data: {"id":"1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"op","arguments":"{}"}}]},"finish_reason":null}]}`+"\n\n")
+		if fl != nil {
+			fl.Flush()
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		fmt.Fprint(w, `data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
+	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
+	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx1", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	doneCh := make(chan map[string]any, 2)
+	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
+		if ev["type"] == "turn_end" {
+			doneCh <- ev
+		}
+	}))
+	defer k.Close()
+
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "branchA_start"}}})
+	k.Run()
+	<-entered
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "LEAKED_FROM_BRANCH_A"}}})
+	close(release)
+	<-doneCh
+
+	if err := k.Checkout(nil); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "x", Content: "y"}}})
+	for _, e := range log.ActivePath() {
+		for _, b := range e.Content {
+			if b.Text == "LEAKED_FROM_BRANCH_A" {
+				t.Fatalf("deferred mailbox entry from branch A leaked onto root branch B after checkout")
+			}
+		}
+	}
+}
+
+// Counterexample 2 (found by adversarial critique of all-green model):
+// Idle non-tool append arriving while Layer 1 is still executing pending tools must defer in FIFO order
+// behind earlier mid-stream mailbox entries, preserving REAL_TOOL_OUT and causal order MSG_1 -> MSG_2.
+func TestCounterexample_IdleAppendBeforeToolResultPreservesFIFOAndToolResult(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl, _ := w.(http.Flusher)
+		fmt.Fprint(w, `data: {"id":"1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"op","arguments":"{}"}}]},"finish_reason":null}]}`+"\n\n")
+		if fl != nil {
+			fl.Flush()
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		fmt.Fprint(w, `data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
+	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
+	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx2", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	doneCh := make(chan map[string]any, 2)
+	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
+		if ev["type"] == "turn_end" {
+			doneCh <- ev
+		}
+	}))
+	defer k.Close()
+
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "go"}}})
+	k.Run()
+	<-entered
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "MSG_1_EARLIER"}}})
+	close(release)
+	<-doneCh
+
+	queued, err := k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "MSG_2_LATER"}}})
+	if err != nil || !queued {
+		t.Fatalf("expected idle append during awaiting_tool to queue, got queued=%v err=%v", queued, err)
+	}
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "c1", Content: "REAL_TOOL_OUT"}}})
+
+	req := trace.Project(prof, log.ActivePath())
+	var texts []string
+	foundTool := false
+	for _, m := range req.Messages {
+		for _, b := range m.Content {
+			if b.Type == trace.BlockToolResult && b.ToolUseID == "c1" && b.Content == "REAL_TOOL_OUT" {
+				foundTool = true
+			}
+			if b.Type == trace.BlockText && (b.Text == "MSG_1_EARLIER" || b.Text == "MSG_2_LATER") {
+				texts = append(texts, b.Text)
+			}
+		}
+	}
+	if !foundTool {
+		t.Fatalf("REAL_TOOL_OUT dropped: %+v", req.Messages)
+	}
+	if len(texts) != 2 || texts[0] != "MSG_1_EARLIER" || texts[1] != "MSG_2_LATER" {
+		t.Fatalf("FIFO order violated: got %v", texts)
+	}
+}

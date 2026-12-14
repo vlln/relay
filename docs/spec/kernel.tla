@@ -43,15 +43,20 @@ ChainEntries(baseTree, baseLeaf, seq) ==
             entry == [id |-> newID, parent |-> baseLeaf, kind |-> Head(seq), hasTools |-> FALSE]
         IN ChainEntries(Append(baseTree, entry), newID, Tail(seq))
 
-(* Verb 1a: append(user/compaction) while Idle *)
+(* Verb 1a: append(user/compaction) while Idle (unconstrained host):
+ * if awaitingTool, defers into FIFO mailbox instead of splitting tool_use -> tool_result. *)
 AppendIdle(k) ==
     /\ state = "Idle"
     /\ k \in {"user", "compaction"}
-    /\ ~awaitingTool   \* Host resolves pending tools before non-tool idle append
-    /\ Len(tree) < MaxEntries
-    /\ tree' = Append(tree, [id |-> NextID, parent |-> leaf, kind |-> k, hasTools |-> FALSE])
-    /\ leaf' = NextID
-    /\ UNCHANGED <<state, runReq, mailbox, awaitingTool>>
+    /\ IF awaitingTool THEN
+           /\ Len(mailbox) < MaxMailbox
+           /\ mailbox' = Append(mailbox, k)
+           /\ UNCHANGED <<state, runReq, tree, leaf, awaitingTool>>
+       ELSE
+           /\ Len(tree) < MaxEntries
+           /\ tree' = Append(tree, [id |-> NextID, parent |-> leaf, kind |-> k, hasTools |-> FALSE])
+           /\ leaf' = NextID
+           /\ UNCHANGED <<state, runReq, mailbox, awaitingTool>>
 
 (* Verb 1b: append(source="tool") while Idle after awaiting_tool:
  * commits tool_result FIRST, then flushes any deferred mailbox entries AFTER it! *)

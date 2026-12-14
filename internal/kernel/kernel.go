@@ -85,6 +85,13 @@ func (k *Kernel) Append(entry trace.Entry) (bool, error) {
 		k.mu.Unlock()
 		return true, nil
 	}
+	// If active leaf is an unresolved action(tool_use), defer non-tool appends in FIFO order
+	// so Layer 1's subsequent observation(source="tool") preserves tool_use -> tool_result adjacency.
+	if !(entry.Type == trace.TypeObservation && entry.Source == trace.SourceTool) && len(k.PendingToolUses()) > 0 {
+		k.mailbox = append(k.mailbox, entry)
+		k.mu.Unlock()
+		return true, nil
+	}
 	batch := []trace.Entry{entry}
 	if entry.Type == trace.TypeObservation && entry.Source == trace.SourceTool && len(k.mailbox) > 0 {
 		batch = append(batch, k.mailbox...)
@@ -136,6 +143,8 @@ func (k *Kernel) Checkout(targetID *string) error {
 		k.mu.Unlock()
 		return ErrBusy
 	}
+	// Drop branch-local deferred mailbox entries when switching branches.
+	k.mailbox = nil
 	committed, err := k.Log.Append(trace.Entry{Type: trace.TypeLeaf, TargetID: targetID})
 	k.mu.Unlock()
 	if err != nil {
