@@ -145,13 +145,9 @@ func (k *Kernel) Checkout(targetID *string) error {
 	}
 	// Drop branch-local deferred mailbox entries when switching branches.
 	k.mailbox = nil
-	committed, err := k.Log.Append(trace.Entry{Type: trace.TypeLeaf, TargetID: targetID})
+	err := k.Log.Checkout(targetID)
 	k.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	k.emitTrace(committed)
-	return nil
+	return err
 }
 
 // WaitIdle blocks until any active inference step completes.
@@ -232,7 +228,7 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		}
 
 		// Pure deterministic projection & streaming inference.
-		req := trace.Project(k.Profile, k.Log.ActivePath())
+		req := trace.ProjectWithBlobs(k.Profile, k.Log.ActivePath(), k.Log.ReadBlob)
 		partials := make(map[partialKey]*partialBlock)
 		res, err := k.Provider.Stream(ctx, req, func(d provider.Delta) {
 			if d.BlockType == trace.BlockText || d.BlockType == trace.BlockThinking {

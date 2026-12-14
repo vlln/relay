@@ -1,13 +1,16 @@
-// Package trace implements the append-only session event tree (events.jsonl),
-// pure deterministic context projection, and static cross-profile session forking.
+// Package trace implements the AHS v4-aligned multi-branch session directory store
+// (manifest.json + records/<branch>.jsonl + blobs/sha256-<hex>), content-addressed
+// blob externalization, two-level lossless context projection, and static cross-profile forking.
 package trace
 
 import (
 	"bufio"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +25,6 @@ const (
 	TypeObservation = "observation"
 	TypeAction      = "action"
 	TypeCompaction  = "compaction"
-	TypeLeaf        = "leaf"
 
 	BlockText       = "text"
 	BlockThinking   = "thinking"
@@ -31,18 +33,33 @@ const (
 
 	SourceUser = "user"
 	SourceTool = "tool"
+
+	DefaultBlobThreshold = 64 * 1024 // 64 KiB (matches AHS v4 default)
+	BlobPreviewChars     = 256       // 256 runes (matches AHS v4 default)
 )
 
+// BlobRef references an immutable, content-addressed raw payload in blobs/sha256-<sha256>.
+// Field names match AHS v4 BlobRefSchema 1-to-1.
+type BlobRef struct {
+	Type       string `json:"type"`
+	SHA256     string `json:"sha256"`
+	MediaType  string `json:"mediaType"`
+	ByteLength int    `json:"byteLength"`
+	Preview    string `json:"preview,omitempty"`
+}
+
 type Block struct {
-	Type      string         `json:"type"`
-	Text      string         `json:"text,omitempty"`
-	Signature string         `json:"signature,omitempty"`
-	ID        string         `json:"id,omitempty"`
-	Name      string         `json:"name,omitempty"`
-	Input     map[string]any `json:"input,omitempty"`
-	ToolUseID string         `json:"tool_use_id,omitempty"`
-	Content   string         `json:"content,omitempty"`
-	IsError   bool           `json:"is_error,omitempty"`
+	Type       string         `json:"type"`
+	Text       string         `json:"text,omitempty"`
+	Signature  string         `json:"signature,omitempty"`
+	ID         string         `json:"id,omitempty"`
+	Name       string         `json:"name,omitempty"`
+	Input      map[string]any `json:"input,omitempty"`
+	ToolUseID  string         `json:"tool_use_id,omitempty"`
+	Content    string         `json:"content,omitempty"`
+	IsError    bool           `json:"is_error,omitempty"`
+	BlobRef    *BlobRef       `json:"blob_ref,omitempty"`
+	SessionIDs []string       `json:"session_ids,omitempty"`
 }
 
 type Usage struct {
@@ -53,33 +70,59 @@ type Usage struct {
 	TotalTokens int `json:"total_tokens,omitempty"`
 }
 
+type BranchMeta struct {
+	ParentBranch   *string `json:"parentBranch"`
+	ParentRecordID *string `json:"parentRecordId"`
+	CreatedAt      string  `json:"createdAt,omitempty"`
+}
+
+type HeadPointer struct {
+	Branch   string  `json:"branch"`
+	RecordID *string `json:"recordId,omitempty"` // nil means tail of Branch
+}
+
+type LineageMeta struct {
+	Type       string  `json:"type"` // "forked_from"
+	SessionID  string  `json:"sessionId"`
+	AtRecordID *string `json:"atRecordId,omitempty"`
+}
+
+type InvocationMeta struct {
+	SessionID  string  `json:"sessionId"`
+	AtRecordID *string `json:"atRecordId,omitempty"`
+}
+
+// SessionHeader is persisted in <session-dir>/manifest.json.
 type SessionHeader struct {
-	Type                     string  `json:"type"`
-	Version                  int     `json:"version"`
-	ID                       string  `json:"id"`
-	TS                       string  `json:"ts"`
-	ProfileFingerprint       string  `json:"profile_fingerprint"`
-	ParentSession            *string `json:"parent_session"`
-	ParentProfileFingerprint *string `json:"parent_profile_fingerprint"`
-	ForkedFrom               *string `json:"forked_from"`
-	ForkBoundary             *string `json:"fork_boundary"`
+	Type                     string                `json:"type"`
+	Version                  int                   `json:"version"`
+	ID                       string                `json:"id"`
+	TS                       string                `json:"ts"`
+	ProfileFingerprint       string                `json:"profile_fingerprint"`
+	Branches                 map[string]BranchMeta `json:"branches"`
+	HEAD                     HeadPointer           `json:"HEAD"`
+	Lineage                  *LineageMeta          `json:"lineage,omitempty"`
+	Invocation               *InvocationMeta       `json:"invocation,omitempty"`
+	ParentSession            *string               `json:"parent_session,omitempty"`
+	ParentProfileFingerprint *string               `json:"parent_profile_fingerprint,omitempty"`
+	ForkedFrom               *string               `json:"forked_from,omitempty"`
+	ForkBoundary             *string               `json:"fork_boundary,omitempty"`
 }
 
 type Entry struct {
-	Type        string  `json:"type"`
-	ID          string  `json:"id"`
-	ParentID    *string `json:"parent_id"`
-	TS          string  `json:"ts"`
-	Source      string  `json:"source,omitempty"`
-	Ephemeral   *bool   `json:"ephemeral,omitempty"`
-	Content     []Block `json:"content,omitempty"`
-	StopReason  string  `json:"stop_reason,omitempty"`
-	ResponseID  string  `json:"response_id,omitempty"`
-	Usage       *Usage  `json:"usage,omitempty"`
-	Error       *string `json:"error,omitempty"`
-	Summary     string  `json:"summary,omitempty"`
-	FirstKeptID string  `json:"first_kept_id,omitempty"`
-	TargetID    *string `json:"target_id,omitempty"`
+	Type         string  `json:"type"`
+	ID           string  `json:"id"`
+	TS           string  `json:"ts"`
+	Source       string  `json:"source,omitempty"`
+	Ephemeral    *bool   `json:"ephemeral,omitempty"`
+	Content      []Block `json:"content,omitempty"`
+	StopReason   string  `json:"stop_reason,omitempty"`
+	ResponseID   string  `json:"response_id,omitempty"`
+	Usage        *Usage  `json:"usage,omitempty"`
+	Error        *string `json:"error,omitempty"`
+	Summary      string  `json:"summary,omitempty"`
+	FirstKeptID  string  `json:"first_kept_id,omitempty"`
+	FoldBeforeID string  `json:"fold_before_id,omitempty"`
 }
 
 func BoolPtr(v bool) *bool        { return &v }
@@ -99,14 +142,41 @@ type ModelRequest struct {
 }
 
 type Log struct {
-	mu           sync.RWMutex
-	path         string
-	lockFile     *os.File
-	header       SessionHeader
-	entries      []Entry
-	byID         map[string]Entry
-	activeLeafID string
+	mu            sync.RWMutex
+	dir           string
+	lockFile      *os.File
+	blobThreshold int
+	header        SessionHeader
+	branches      map[string][]Entry // branchName -> linear entries loaded on demand or active chain
+	branchLoaded  map[string]bool
+	byID          map[string]entryLoc
+	activeLeafID  string
 }
+
+type entryLoc struct {
+	branch string
+	idx    int
+}
+
+func sessionDirFromPath(p string) string {
+	base := filepath.Base(p)
+	if base == "events.jsonl" || base == "manifest.json" {
+		return filepath.Dir(p)
+	}
+	return p
+}
+
+// SetBlobThreshold overrides the externalization threshold in bytes (defaults to 64 KiB).
+func (l *Log) SetBlobThreshold(n int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if n > 0 {
+		l.blobThreshold = n
+	}
+}
+
+// Dir returns the session directory path.
+func (l *Log) Dir() string { return l.dir }
 
 // Close releases the OS-level exclusive session lock (if held).
 func (l *Log) Close() error {
@@ -117,23 +187,47 @@ func (l *Log) Close() error {
 	return releaseSessionLock(f)
 }
 
-// OpenOrCreate acquires an exclusive OS-level session lock and loads or creates events.jsonl.
+// OpenOrCreate acquires an exclusive OS-level session lock and loads or initializes a
+// multi-branch session directory (manifest.json + records/main.jsonl + blobs/).
 func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
-	lockFile, err := acquireSessionLock(filepath.Dir(path))
+	dir := sessionDirFromPath(path)
+	lockFile, err := acquireSessionLock(dir)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	manifestPath := filepath.Join(dir, "manifest.json")
+	if _, err := os.Stat(manifestPath); os.IsNotExist(err) {
+		now := NowTS()
 		hdr := SessionHeader{
-			Type: TypeSession, Version: 2, ID: sessionID, TS: NowTS(), ProfileFingerprint: profileFingerprint,
+			Type:               TypeSession,
+			Version:            3,
+			ID:                 sessionID,
+			TS:                 now,
+			ProfileFingerprint: profileFingerprint,
+			Branches: map[string]BranchMeta{
+				"main": {ParentBranch: nil, ParentRecordID: nil, CreatedAt: now},
+			},
+			HEAD: HeadPointer{Branch: "main"},
 		}
-		if err := appendLinesFsync(path, []any{hdr}); err != nil {
+		if err := os.MkdirAll(filepath.Join(dir, "records"), 0o755); err != nil {
 			_ = releaseSessionLock(lockFile)
-			return nil, fmt.Errorf("write session header: %w", err)
+			return nil, fmt.Errorf("create records dir: %w", err)
 		}
-		return &Log{path: path, lockFile: lockFile, header: hdr, byID: make(map[string]Entry)}, nil
+		if err := writeManifestAtomic(manifestPath, hdr); err != nil {
+			_ = releaseSessionLock(lockFile)
+			return nil, fmt.Errorf("write manifest.json: %w", err)
+		}
+		return &Log{
+			dir:           dir,
+			lockFile:      lockFile,
+			blobThreshold: DefaultBlobThreshold,
+			header:        hdr,
+			branches:      map[string][]Entry{"main": nil},
+			branchLoaded:  map[string]bool{"main": true},
+			byID:          make(map[string]entryLoc),
+		}, nil
 	}
-	l, err := Open(path)
+	l, err := Open(dir)
 	if err != nil {
 		_ = releaseSessionLock(lockFile)
 		return nil, err
@@ -147,11 +241,93 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 	return l, nil
 }
 
-// Open loads an existing events.jsonl tear-safely (tolerating an incomplete final line).
+// Open loads an existing session directory tear-safely.
+// On cold start it loads ONLY the active branch ancestry chain (skipping dead rewind branches
+// and never reading blobs/ from disk).
 func Open(path string) (*Log, error) {
-	f, err := os.Open(path)
+	dir := sessionDirFromPath(path)
+	manifestBytes, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
 		return nil, err
+	}
+	var hdr SessionHeader
+	if err := json.Unmarshal(manifestBytes, &hdr); err != nil || hdr.Type != TypeSession {
+		return nil, fmt.Errorf("invalid session manifest in %s", dir)
+	}
+	if len(hdr.Branches) == 0 {
+		hdr.Branches = map[string]BranchMeta{"main": {ParentBranch: nil, ParentRecordID: nil, CreatedAt: hdr.TS}}
+	}
+	if hdr.HEAD.Branch == "" {
+		hdr.HEAD.Branch = "main"
+	}
+	if _, ok := hdr.Branches[hdr.HEAD.Branch]; !ok {
+		return nil, fmt.Errorf("HEAD branch %q not found in manifest %s", hdr.HEAD.Branch, dir)
+	}
+
+	l := &Log{
+		dir:           dir,
+		blobThreshold: DefaultBlobThreshold,
+		header:        hdr,
+		branches:      make(map[string][]Entry),
+		branchLoaded:  make(map[string]bool),
+		byID:          make(map[string]entryLoc),
+	}
+
+	// Load only the active branch ancestry chain on Open() so dead branches are never scanned.
+	chain, err := l.branchChainLocked(hdr.HEAD.Branch)
+	if err != nil {
+		return nil, err
+	}
+	for _, br := range chain {
+		if err := l.loadBranchLocked(br); err != nil {
+			return nil, err
+		}
+	}
+	l.activeLeafID = l.resolveHeadLeafLocked()
+	return l, nil
+}
+
+func (l *Log) branchChainLocked(branch string) ([]string, error) {
+	var rev []string
+	seen := make(map[string]bool)
+	for cur := branch; cur != ""; {
+		if seen[cur] {
+			return nil, fmt.Errorf("cycle in branch topology at %q", cur)
+		}
+		meta, ok := l.header.Branches[cur]
+		if !ok {
+			return nil, fmt.Errorf("unknown branch %q", cur)
+		}
+		seen[cur] = true
+		rev = append(rev, cur)
+		if meta.ParentBranch == nil {
+			break
+		}
+		cur = *meta.ParentBranch
+	}
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev, nil
+}
+
+func (l *Log) branchPath(branch string) string {
+	return filepath.Join(l.dir, "records", branch+".jsonl")
+}
+
+func (l *Log) loadBranchLocked(branch string) error {
+	if l.branchLoaded[branch] {
+		return nil
+	}
+	p := l.branchPath(branch)
+	f, err := os.Open(p)
+	if os.IsNotExist(err) {
+		l.branches[branch] = nil
+		l.branchLoaded[branch] = true
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	defer f.Close()
 
@@ -164,55 +340,141 @@ func Open(path string) (*Log, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("scan %s: %w", path, err)
+		return fmt.Errorf("scan %s: %w", p, err)
 	}
-	if len(rawLines) == 0 {
-		return nil, fmt.Errorf("empty trace file %s", path)
-	}
-
-	var hdr SessionHeader
-	if err := json.Unmarshal([]byte(rawLines[0]), &hdr); err != nil || hdr.Type != TypeSession {
-		return nil, fmt.Errorf("invalid session header in %s", path)
-	}
-	l := &Log{path: path, header: hdr, byID: make(map[string]Entry)}
-	for i := 1; i < len(rawLines); i++ {
+	entries := make([]Entry, 0, len(rawLines))
+	for i, line := range rawLines {
 		var e Entry
-		if err := json.Unmarshal([]byte(rawLines[i]), &e); err != nil {
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
 			if i == len(rawLines)-1 {
 				break // tear-safe: discard incomplete trailing line
 			}
-			return nil, fmt.Errorf("corrupted JSON at line %d of %s: %w", i+1, path, err)
+			return fmt.Errorf("corrupted JSON at line %d of %s: %w", i+1, p, err)
 		}
-		l.indexEntryLocked(e)
+		l.byID[e.ID] = entryLoc{branch: branch, idx: len(entries)}
+		entries = append(entries, e)
 	}
-	return l, nil
+	l.branches[branch] = entries
+	l.branchLoaded[branch] = true
+	return nil
 }
 
-func (l *Log) indexEntryLocked(e Entry) {
-	l.entries = append(l.entries, e)
-	l.byID[e.ID] = e
-	if e.Type == TypeLeaf {
-		if e.TargetID != nil {
-			l.activeLeafID = *e.TargetID
-		} else {
-			l.activeLeafID = ""
+func (l *Log) ensureAllBranchesLoadedLocked() {
+	for br := range l.header.Branches {
+		if !l.branchLoaded[br] {
+			_ = l.loadBranchLocked(br)
 		}
-		return
 	}
-	l.activeLeafID = e.ID
 }
 
-func (l *Log) Header() SessionHeader { l.mu.RLock(); defer l.mu.RUnlock(); return l.header }
-func (l *Log) ActiveLeafID() string  { l.mu.RLock(); defer l.mu.RUnlock(); return l.activeLeafID }
-func (l *Log) Entries() []Entry {
+func (l *Log) resolveHeadLeafLocked() string {
+	if l.header.HEAD.RecordID != nil {
+		return *l.header.HEAD.RecordID
+	}
+	// Walk from HEAD.Branch upward to find the most recent non-empty branch tail (or parentRecordId).
+	for cur := l.header.HEAD.Branch; cur != ""; {
+		if ents := l.branches[cur]; len(ents) > 0 {
+			return ents[len(ents)-1].ID
+		}
+		meta := l.header.Branches[cur]
+		if meta.ParentRecordID != nil && *meta.ParentRecordID != "" {
+			return *meta.ParentRecordID
+		}
+		if meta.ParentBranch == nil {
+			break
+		}
+		cur = *meta.ParentBranch
+	}
+	return ""
+}
+
+func (l *Log) Header() SessionHeader {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	out := make([]Entry, len(l.entries))
-	copy(out, l.entries)
+	cp := l.header
+	cp.Branches = make(map[string]BranchMeta, len(l.header.Branches))
+	for k, v := range l.header.Branches {
+		cp.Branches[k] = v
+	}
+	return cp
+}
+
+func (l *Log) ActiveLeafID() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.activeLeafID
+}
+
+func (l *Log) ActiveBranch() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.header.HEAD.Branch
+}
+
+// Entries returns all entries across all branches (loading non-active branches on demand).
+func (l *Log) Entries() []Entry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureAllBranchesLoadedLocked()
+	var out []Entry
+	for _, ents := range l.branches {
+		out = append(out, ents...)
+	}
 	return out
 }
 
-// Append commits one or more entries atomically to events.jsonl with a single fsync.
+// Checkout moves HEAD to targetID (or root if targetID is nil or empty).
+// Persists manifest.json atomically; if subsequent Append occurs on an interior node,
+// a new branch records/b00N.jsonl is minted automatically.
+func (l *Log) Checkout(targetID *string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if targetID == nil || *targetID == "" {
+		empty := ""
+		l.header.HEAD = HeadPointer{Branch: "main", RecordID: &empty}
+		if err := writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header); err != nil {
+			return err
+		}
+		l.activeLeafID = ""
+		return nil
+	}
+
+	tid := *targetID
+	loc, ok := l.byID[tid]
+	if !ok {
+		l.ensureAllBranchesLoadedLocked()
+		loc, ok = l.byID[tid]
+		if !ok {
+			return fmt.Errorf("checkout target %q not found", tid)
+		}
+	}
+	// Ensure ancestry chain of target branch is loaded.
+	if chain, err := l.branchChainLocked(loc.branch); err == nil {
+		for _, br := range chain {
+			_ = l.loadBranchLocked(br)
+		}
+	}
+	ents := l.branches[loc.branch]
+	if loc.idx == len(ents)-1 {
+		l.header.HEAD = HeadPointer{Branch: loc.branch, RecordID: nil}
+	} else {
+		idCopy := tid
+		l.header.HEAD = HeadPointer{Branch: loc.branch, RecordID: &idCopy}
+	}
+	if err := writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header); err != nil {
+		return err
+	}
+	l.activeLeafID = tid
+	return nil
+}
+
+// Append commits one or more entries atomically to the active branch JSONL.
+// Invariants enforced:
+// 1. Large payloads (> blobThreshold) are written to blobs/sha256-<hex> BEFORE appending records.
+// 2. If HEAD points to an interior node (or root), a new branch is registered atomically in
+//    manifest.json BEFORE writing records/<newBranch>.jsonl.
+// 3. Compaction cuts (first_kept_id, fold_before_id) must exist on the active causal path.
 func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 	if len(entries) == 0 {
 		return nil, nil
@@ -220,16 +482,17 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	// Build active causal ID set for compaction validation (Invariant 3).
+	activePath := l.activePathLocked()
+	activeIDs := make(map[string]bool, len(activePath)+len(entries))
+	for _, ae := range activePath {
+		activeIDs[ae.ID] = true
+	}
+
 	committed := make([]Entry, 0, len(entries))
 	raw := make([]any, 0, len(entries))
-	curLeaf := l.activeLeafID
 
 	for _, e := range entries {
-		if e.Type == TypeLeaf && e.TargetID != nil && *e.TargetID != "" {
-			if _, ok := l.byID[*e.TargetID]; !ok {
-				return nil, fmt.Errorf("checkout target %q not found", *e.TargetID)
-			}
-		}
 		if e.ID == "" {
 			e.ID = NewID()
 		}
@@ -239,42 +502,143 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 		if e.Type == TypeObservation && e.Ephemeral == nil {
 			e.Ephemeral = BoolPtr(false)
 		}
-		if curLeaf != "" {
-			p := curLeaf
-			e.ParentID = &p
-		} else {
-			e.ParentID = nil
+		if e.Type == TypeCompaction {
+			if e.FirstKeptID != "" && !activeIDs[e.FirstKeptID] {
+				l.ensureAllBranchesLoadedLocked()
+				if _, existsElsewhere := l.byID[e.FirstKeptID]; existsElsewhere {
+					return nil, fmt.Errorf("compaction first_kept_id %q belongs to a non-active branch", e.FirstKeptID)
+				}
+			}
+			if e.FoldBeforeID != "" && !activeIDs[e.FoldBeforeID] {
+				l.ensureAllBranchesLoadedLocked()
+				if _, existsElsewhere := l.byID[e.FoldBeforeID]; existsElsewhere {
+					return nil, fmt.Errorf("compaction fold_before_id %q belongs to a non-active branch", e.FoldBeforeID)
+				}
+			}
 		}
+		// Externalize large blocks to CAS blobs BEFORE appending records (Invariant 1).
+		if len(e.Content) > 0 {
+			blocks := make([]Block, len(e.Content))
+			copy(blocks, e.Content)
+			for i := range blocks {
+				if err := l.externalizeBlockLocked(&blocks[i]); err != nil {
+					return nil, err
+				}
+			}
+			e.Content = blocks
+		}
+		activeIDs[e.ID] = true
 		committed = append(committed, e)
 		raw = append(raw, e)
-		if e.Type == TypeLeaf {
-			if e.TargetID != nil {
-				curLeaf = *e.TargetID
-			} else {
-				curLeaf = ""
-			}
-		} else {
-			curLeaf = e.ID
-		}
 	}
-	if err := appendLinesFsync(l.path, raw); err != nil {
+
+	// If HEAD points to an interior node or root checkout, mint a new branch BEFORE appending (Invariant 2).
+	targetBranch := l.header.HEAD.Branch
+	if l.header.HEAD.RecordID != nil {
+		parentRec := *l.header.HEAD.RecordID
+		newBranch := l.nextBranchNameLocked()
+		var meta BranchMeta
+		if parentRec == "" {
+			meta = BranchMeta{ParentBranch: nil, ParentRecordID: nil, CreatedAt: NowTS()}
+		} else {
+			pBranch := l.header.HEAD.Branch
+			pRec := parentRec
+			meta = BranchMeta{ParentBranch: &pBranch, ParentRecordID: &pRec, CreatedAt: NowTS()}
+		}
+		l.header.Branches[newBranch] = meta
+		l.header.HEAD = HeadPointer{Branch: newBranch, RecordID: nil}
+		if err := writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header); err != nil {
+			delete(l.header.Branches, newBranch)
+			return nil, fmt.Errorf("register branch %s: %w", newBranch, err)
+		}
+		l.branches[newBranch] = nil
+		l.branchLoaded[newBranch] = true
+		targetBranch = newBranch
+	}
+
+	if err := appendLinesFsync(l.branchPath(targetBranch), raw); err != nil {
 		return nil, err
 	}
 	for _, e := range committed {
-		l.indexEntryLocked(e)
+		idx := len(l.branches[targetBranch])
+		l.branches[targetBranch] = append(l.branches[targetBranch], e)
+		l.byID[e.ID] = entryLoc{branch: targetBranch, idx: idx}
+		l.activeLeafID = e.ID
 	}
 	return committed, nil
+}
+
+func (l *Log) nextBranchNameLocked() string {
+	for i := 1; ; i++ {
+		name := fmt.Sprintf("b%03d", i)
+		if _, exists := l.header.Branches[name]; !exists {
+			return name
+		}
+	}
+}
+
+func (l *Log) externalizeBlockLocked(b *Block) error {
+	if b.BlobRef != nil {
+		return nil
+	}
+	var payload string
+	switch b.Type {
+	case BlockToolResult:
+		if len(b.Content) <= l.blobThreshold {
+			return nil
+		}
+		payload = b.Content
+	case BlockText:
+		if len(b.Text) <= l.blobThreshold {
+			return nil
+		}
+		payload = b.Text
+	default:
+		return nil
+	}
+	ref, err := writeBlobAtomic(l.dir, []byte(payload), "text/plain")
+	if err != nil {
+		return err
+	}
+	b.BlobRef = &ref
+	if b.Type == BlockToolResult {
+		b.Content = ""
+	} else {
+		b.Text = ""
+	}
+	return nil
+}
+
+// ReadBlob retrieves the raw bytes of a content-addressed blob from blobs/sha256-<sha256>.
+func (l *Log) ReadBlob(sha256Hex string) ([]byte, error) {
+	if strings.ContainsAny(sha256Hex, `/\`) || sha256Hex == "" {
+		return nil, fmt.Errorf("invalid blob sha256 %q", sha256Hex)
+	}
+	return os.ReadFile(filepath.Join(l.dir, "blobs", "sha256-"+sha256Hex))
 }
 
 func (l *Log) ActivePath() []Entry {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
+	return l.activePathLocked()
+}
+
+func (l *Log) activePathLocked() []Entry {
+	if l.activeLeafID == "" {
+		return nil
+	}
 	return l.pathToRootLocked(l.activeLeafID)
 }
 
 func (l *Log) PathToRoot(targetID string) []Entry {
-	l.mu.RLock()
-	defer l.mu.RUnlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if targetID == "" {
+		return nil
+	}
+	if _, ok := l.byID[targetID]; !ok {
+		l.ensureAllBranchesLoadedLocked()
+	}
 	return l.pathToRootLocked(targetID)
 }
 
@@ -282,44 +646,98 @@ func (l *Log) pathToRootLocked(targetID string) []Entry {
 	if targetID == "" {
 		return nil
 	}
-	var rev []Entry
+	loc, ok := l.byID[targetID]
+	if !ok {
+		return nil
+	}
+	// Walk branch ancestry from loc.branch upward, slicing each branch at its anchor point.
+	type seg struct {
+		entries []Entry
+	}
+	var segs []seg
+	curBranch := loc.branch
+	curLimitID := targetID
 	seen := make(map[string]bool)
-	for cur := targetID; cur != "" && !seen[cur]; {
-		e, ok := l.byID[cur]
-		if !ok {
+	for curBranch != "" && !seen[curBranch] {
+		seen[curBranch] = true
+		if !l.branchLoaded[curBranch] {
+			_ = l.loadBranchLocked(curBranch)
+		}
+		ents := l.branches[curBranch]
+		end := len(ents)
+		if curLimitID != "" {
+			found := false
+			for i, e := range ents {
+				if e.ID == curLimitID {
+					end = i + 1
+					found = true
+					break
+				}
+			}
+			if !found {
+				end = 0
+			}
+		}
+		if end > 0 {
+			segs = append(segs, seg{entries: ents[:end]})
+		}
+		meta := l.header.Branches[curBranch]
+		if meta.ParentBranch == nil {
 			break
 		}
-		seen[cur] = true
-		rev = append(rev, e)
-		if e.ParentID == nil {
-			break
+		curBranch = *meta.ParentBranch
+		if meta.ParentRecordID != nil {
+			curLimitID = *meta.ParentRecordID
+		} else {
+			curLimitID = ""
 		}
-		cur = *e.ParentID
 	}
-	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-		rev[i], rev[j] = rev[j], rev[i]
+	var total int
+	for _, s := range segs {
+		total += len(s.entries)
 	}
-	return rev
+	out := make([]Entry, 0, total)
+	for i := len(segs) - 1; i >= 0; i-- {
+		out = append(out, segs[i].entries...)
+	}
+	return out
 }
 
 // Project is a pure deterministic function mapping (EffectiveProfile, ActivePath) -> ModelRequest.
+// For sessions with externalized CAS blobs, prefer ProjectWithBlobs(prof, path, log.ReadBlob).
 func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
+	return ProjectWithBlobs(prof, activePath, nil)
+}
+
+// ProjectWithBlobs projects (EffectiveProfile, ActivePath) -> ModelRequest with two-level
+// lossless compression:
+// - Level 1 (fold_before_id): BlobRefs strictly before fold_before_id are projected as compact
+//   previews without reading blobs/ from disk (preserving full tool_use/tool_result causality).
+// - Level 2 (first_kept_id + summary): entries strictly before first_kept_id are replaced by
+//   <compaction_summary>.
+func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) ([]byte, error)) ModelRequest {
 	var messages []ModelMessage
-	startIdx, lastCompactIdx := 0, -1
+	startIdx, lastCutIdx := 0, -1
+	var latestFoldID string
 	for i, e := range activePath {
 		if e.Type == TypeCompaction {
-			lastCompactIdx = i
+			if e.FoldBeforeID != "" {
+				latestFoldID = e.FoldBeforeID
+			}
+			if e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "" {
+				lastCutIdx = i
+			}
 		}
 	}
-	if lastCompactIdx >= 0 {
-		comp := activePath[lastCompactIdx]
+	if lastCutIdx >= 0 {
+		comp := activePath[lastCutIdx]
 		if strings.TrimSpace(comp.Summary) != "" {
 			messages = appendMessage(messages, "user", []Block{{
 				Type: BlockText,
 				Text: "<compaction_summary>\n" + comp.Summary + "\n</compaction_summary>",
 			}})
 		}
-		startIdx = lastCompactIdx + 1
+		startIdx = lastCutIdx + 1
 		if comp.FirstKeptID != "" {
 			for i, e := range activePath {
 				if e.ID == comp.FirstKeptID {
@@ -332,21 +750,26 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 
 	window := activePath[startIdx:]
 	lastActionIdx := -1
+	foldBeforeIdx := -1
 	for i, e := range window {
 		if e.Type == TypeAction {
 			lastActionIdx = i
+		}
+		if latestFoldID != "" && e.ID == latestFoldID {
+			foldBeforeIdx = i
 		}
 	}
 
 	var lastActionToolUseIDs map[string]bool
 	var pendingMissing []Block
 	for i, e := range window {
+		folded := foldBeforeIdx >= 0 && i < foldBeforeIdx
 		switch e.Type {
 		case TypeObservation:
 			if e.IsEphemeral() && i < lastActionIdx {
 				continue
 			}
-			blocks := projectObservationBlocks(e)
+			blocks := hydrateBlocks(projectObservationBlocks(e), folded, readBlob)
 			if e.Source == SourceTool {
 				var valid []Block
 				for _, b := range blocks {
@@ -368,8 +791,9 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 			lastActionToolUseIDs = nil
 			pendingMissing = nil
 			if len(e.Content) > 0 {
-				messages = appendMessage(messages, "assistant", e.Content)
-				for _, b := range e.Content {
+				hydrated := hydrateBlocks(e.Content, folded, readBlob)
+				messages = appendMessage(messages, "assistant", hydrated)
+				for _, b := range hydrated {
 					if b.Type == BlockToolUse {
 						if lastActionToolUseIDs == nil {
 							lastActionToolUseIDs = make(map[string]bool)
@@ -378,7 +802,7 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 					}
 				}
 				if len(lastActionToolUseIDs) > 0 {
-					missing, hasNextTool := missingToolResults(e.Content, window[i+1:])
+					missing, hasNextTool := missingToolResults(hydrated, window[i+1:])
 					if !hasNextTool {
 						if len(missing) > 0 {
 							messages = appendMessage(messages, "user", missing)
@@ -396,6 +820,32 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 		System: prof.System, Messages: messages, Tools: prof.AllToolDeclarations(),
 		Model: prof.Manifest.Provider.Model, Options: prof.Manifest.Options,
 	}
+}
+
+func hydrateBlocks(in []Block, folded bool, readBlob func(sha256 string) ([]byte, error)) []Block {
+	out := make([]Block, len(in))
+	for i, b := range in {
+		if b.BlobRef != nil {
+			var resolved string
+			if !folded && readBlob != nil {
+				if raw, err := readBlob(b.BlobRef.SHA256); err == nil {
+					resolved = string(raw)
+				}
+			}
+			if resolved == "" {
+				resolved = fmt.Sprintf("[blob_ref sha256=%s bytes=%d folded]\n%s",
+					b.BlobRef.SHA256, b.BlobRef.ByteLength, b.BlobRef.Preview)
+			}
+			if b.Type == BlockToolResult {
+				b.Content = resolved
+			} else {
+				b.Text = resolved
+			}
+			b.BlobRef = nil
+		}
+		out[i] = b
+	}
+	return out
 }
 
 func missingToolResults(actionBlocks []Block, rest []Entry) ([]Block, bool) {
@@ -431,7 +881,7 @@ func projectObservationBlocks(e Entry) []Block {
 	var textParts []string
 	var other []Block
 	for _, b := range e.Content {
-		if b.Type == BlockText {
+		if b.Type == BlockText && b.BlobRef == nil {
 			textParts = append(textParts, b.Text)
 		} else {
 			other = append(other, b)
@@ -463,10 +913,10 @@ type ForkResult struct {
 	ForkBoundary             string `json:"fork_boundary"`
 }
 
-// Fork creates a new immutable session by copying PathToRoot(targetID) from srcEventsPath
-// into dstSessionDir bound to newProfileDir.
-func Fork(srcEventsPath, dstSessionDir, targetID, newProfileDir string, stripThinkingSignatures bool) (ForkResult, error) {
-	srcLog, err := Open(srcEventsPath)
+// Fork creates a new immutable session directory by copying PathToRoot(targetID) from srcPath
+// into dstSessionDir bound to newProfileDir, hardlinking (or copying) referenced CAS blobs.
+func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingSignatures bool) (ForkResult, error) {
+	srcLog, err := Open(srcPath)
 	if err != nil {
 		return ForkResult{}, fmt.Errorf("open source trace: %w", err)
 	}
@@ -481,37 +931,56 @@ func Fork(srcEventsPath, dstSessionDir, targetID, newProfileDir string, stripThi
 	if targetID != "" && len(path) == 0 {
 		return ForkResult{}, fmt.Errorf("entry %q not found in source trace", targetID)
 	}
-	dstEventsPath := filepath.Join(dstSessionDir, "events.jsonl")
-	if _, err := os.Stat(dstEventsPath); err == nil {
+	dstManifestPath := filepath.Join(dstSessionDir, "manifest.json")
+	if _, err := os.Stat(dstManifestPath); err == nil {
 		return ForkResult{}, fmt.Errorf("destination session %s already exists", dstSessionDir)
 	}
 
 	idMap := make(map[string]string, len(path))
 	copied := make([]Entry, 0, len(path))
-	var prevNewID *string
+	neededBlobs := make(map[string]bool)
+	var lastNewID string
+
 	for _, e := range path {
-		if e.Type == TypeLeaf {
-			continue
-		}
 		ne := e
-		ne.ID, ne.ParentID = NewID(), prevNewID
+		ne.ID = NewID()
 		idMap[e.ID] = ne.ID
 		if mapped, ok := idMap[ne.FirstKeptID]; ok && ne.FirstKeptID != "" {
 			ne.FirstKeptID = mapped
 		}
-		if stripThinkingSignatures && ne.Type == TypeAction {
+		if mapped, ok := idMap[ne.FoldBeforeID]; ok && ne.FoldBeforeID != "" {
+			ne.FoldBeforeID = mapped
+		}
+		if len(ne.Content) > 0 {
 			cleaned := make([]Block, len(ne.Content))
 			for i, b := range ne.Content {
-				if b.Type == BlockThinking {
+				if stripThinkingSignatures && ne.Type == TypeAction && b.Type == BlockThinking {
 					b.Signature = ""
+				}
+				if b.BlobRef != nil && b.BlobRef.SHA256 != "" {
+					neededBlobs[b.BlobRef.SHA256] = true
 				}
 				cleaned[i] = b
 			}
 			ne.Content = cleaned
 		}
 		copied = append(copied, ne)
-		idCopy := ne.ID
-		prevNewID = &idCopy
+		lastNewID = ne.ID
+	}
+
+	// Share referenced CAS blobs via hardlink (falling back to copy across filesystems).
+	if len(neededBlobs) > 0 {
+		dstBlobsDir := filepath.Join(dstSessionDir, "blobs")
+		if err := os.MkdirAll(dstBlobsDir, 0o755); err != nil {
+			return ForkResult{}, fmt.Errorf("create dst blobs dir: %w", err)
+		}
+		for hexHash := range neededBlobs {
+			srcBlob := filepath.Join(srcLog.Dir(), "blobs", "sha256-"+hexHash)
+			dstBlob := filepath.Join(dstBlobsDir, "sha256-"+hexHash)
+			if err := linkOrCopyFile(srcBlob, dstBlob); err != nil {
+				return ForkResult{}, fmt.Errorf("share blob %s: %w", hexHash, err)
+			}
+		}
 	}
 
 	parentID := srcLog.Header().ID
@@ -521,30 +990,57 @@ func Fork(srcEventsPath, dstSessionDir, targetID, newProfileDir string, stripThi
 		f := targetID
 		forkedFromPtr = &f
 	}
-	if prevNewID != nil {
-		b := *prevNewID
+	if lastNewID != "" {
+		b := lastNewID
 		boundaryPtr = &b
 	}
 
+	now := NowTS()
 	newSessionID := filepath.Base(dstSessionDir)
 	hdr := SessionHeader{
-		Type: TypeSession, Version: 2, ID: newSessionID, TS: NowTS(),
-		ProfileFingerprint: newProf.Fingerprint, ParentSession: &parentID,
+		Type:               TypeSession,
+		Version:            3,
+		ID:                 newSessionID,
+		TS:                 now,
+		ProfileFingerprint: newProf.Fingerprint,
+		Branches: map[string]BranchMeta{
+			"main": {ParentBranch: nil, ParentRecordID: nil, CreatedAt: now},
+		},
+		HEAD: HeadPointer{Branch: "main"},
+		Lineage: &LineageMeta{
+			Type:       "forked_from",
+			SessionID:  parentID,
+			AtRecordID: forkedFromPtr,
+		},
+		ParentSession:            &parentID,
 		ParentProfileFingerprint: &parentFP,
-		ForkedFrom:               forkedFromPtr, ForkBoundary: boundaryPtr,
+		ForkedFrom:               forkedFromPtr,
+		ForkBoundary:             boundaryPtr,
 	}
-	records := make([]any, 0, 1+len(copied))
-	records = append(records, hdr)
+
+	if err := os.MkdirAll(filepath.Join(dstSessionDir, "records"), 0o755); err != nil {
+		return ForkResult{}, fmt.Errorf("create dst records dir: %w", err)
+	}
+	records := make([]any, 0, len(copied))
 	for _, e := range copied {
 		records = append(records, e)
 	}
-	if err := appendLinesFsync(dstEventsPath, records); err != nil {
-		return ForkResult{}, fmt.Errorf("write forked trace: %w", err)
+	if len(records) > 0 {
+		if err := appendLinesFsync(filepath.Join(dstSessionDir, "records", "main.jsonl"), records); err != nil {
+			return ForkResult{}, fmt.Errorf("write forked records: %w", err)
+		}
 	}
+	if err := writeManifestAtomic(dstManifestPath, hdr); err != nil {
+		return ForkResult{}, fmt.Errorf("write forked manifest: %w", err)
+	}
+
 	res := ForkResult{
-		SessionID: newSessionID, SessionDir: dstSessionDir,
-		ProfileFingerprint: newProf.Fingerprint, ParentSession: parentID,
-		ParentProfileFingerprint: parentFP, ForkedFrom: targetID,
+		SessionID:                newSessionID,
+		SessionDir:               dstSessionDir,
+		ProfileFingerprint:       newProf.Fingerprint,
+		ParentSession:            parentID,
+		ParentProfileFingerprint: parentFP,
+		ForkedFrom:               targetID,
 	}
 	if boundaryPtr != nil {
 		res.ForkBoundary = *boundaryPtr
@@ -552,11 +1048,132 @@ func Fork(srcEventsPath, dstSessionDir, targetID, newProfileDir string, stripThi
 	return res, nil
 }
 
-func appendLinesFsync(path string, records []any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+func writeManifestAtomic(path string, hdr SessionHeader) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	data, err := json.MarshalIndent(hdr, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp := path + ".tmp." + NewID()
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func writeBlobAtomic(sessionDir string, data []byte, mediaType string) (BlobRef, error) {
+	sum := sha256.Sum256(data)
+	hexHash := hex.EncodeToString(sum[:])
+	blobsDir := filepath.Join(sessionDir, "blobs")
+	dst := filepath.Join(blobsDir, "sha256-"+hexHash)
+	if _, err := os.Stat(dst); os.IsNotExist(err) {
+		if err := os.MkdirAll(blobsDir, 0o755); err != nil {
+			return BlobRef{}, err
+		}
+		tmp := dst + ".tmp." + NewID()
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return BlobRef{}, err
+		}
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return BlobRef{}, err
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+			return BlobRef{}, err
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(tmp)
+			return BlobRef{}, err
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			// If another writer won a race on the exact same content hash, verify dst exists.
+			if _, serr := os.Stat(dst); serr != nil {
+				return BlobRef{}, err
+			}
+		}
+	}
+	return BlobRef{
+		Type:       "blob_ref",
+		SHA256:     hexHash,
+		MediaType:  mediaType,
+		ByteLength: len(data),
+		Preview:    previewRunes(string(data), BlobPreviewChars),
+	}, nil
+}
+
+func previewRunes(s string, maxRunes int) string {
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
+func linkOrCopyFile(src, dst string) error {
+	if _, err := os.Stat(dst); err == nil {
+		return nil
+	}
+	if err := os.Link(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp." + NewID()
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func appendLinesFsync(path string, records []any) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}

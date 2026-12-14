@@ -285,10 +285,11 @@ for line in sys.stdin:
 			t.Fatal(err)
 		}
 		defer log.Close()
-		if err := os.Chmod(eventsPath, 0o444); err != nil {
+		recordsDir := filepath.Join(dir, "records")
+		if err := os.Chmod(recordsDir, 0o555); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(eventsPath, 0o644) })
+		t.Cleanup(func() { _ = os.Chmod(recordsDir, 0o755) })
 
 		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(map[string]any) {}))
 		_, err = k.Append(trace.Entry{

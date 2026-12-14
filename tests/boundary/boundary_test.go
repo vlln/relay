@@ -370,7 +370,7 @@ func TestTearSafeRecovery(t *testing.T) {
 	}
 
 	// Simulate crash mid-write: append incomplete JSON fragment.
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(path), "records", "main.jsonl"), os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
 		t.Fatal(err)
 	}

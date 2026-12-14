@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -101,9 +100,8 @@ func cmdRPC(args []string) error {
 	if err != nil {
 		return err
 	}
-	eventsPath := filepath.Join(*sessionDir, "events.jsonl")
 	sessionID := filepath.Base(*sessionDir)
-	log, err := trace.OpenOrCreate(eventsPath, sessionID, prof.Fingerprint)
+	log, err := trace.OpenOrCreate(*sessionDir, sessionID, prof.Fingerprint)
 	if err != nil {
 		return err
 	}
@@ -163,7 +161,7 @@ func cmdFork(args []string) error {
 	if *src == "" || *dst == "" || *newProfile == "" {
 		return fmt.Errorf("%w: fork requires --from, --to, and --profile", errUsage)
 	}
-	res, err := trace.Fork(filepath.Join(*src, "events.jsonl"), *dst, *entryID, *newProfile, *stripThinking)
+	res, err := trace.Fork(*src, *dst, *entryID, *newProfile, *stripThinking)
 	if err != nil {
 		return err
 	}
@@ -220,8 +218,7 @@ func cmdProject(args []string) error {
 	if err != nil {
 		return err
 	}
-	eventsPath := filepath.Join(*sessionDir, "events.jsonl")
-	log, err := trace.Open(eventsPath)
+	log, err := trace.Open(*sessionDir)
 	if err != nil {
 		return err
 	}
@@ -239,20 +236,15 @@ func cmdProject(args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	switch *mode {
 	case "request":
-		return enc.Encode(trace.Project(prof, path))
+		return enc.Encode(trace.ProjectWithBlobs(prof, path, log.ReadBlob))
 	case "dataset":
 		hdr := log.Header()
 		inherited := make(map[string]bool)
 		if hdr.ForkBoundary != nil && *hdr.ForkBoundary != "" {
-			if rawLines, rerr := os.ReadFile(eventsPath); rerr == nil {
-				for _, ln := range bytes.Split(rawLines, []byte("\n")) {
-					var ent trace.Entry
-					if json.Unmarshal(ln, &ent) == nil && ent.ID != "" {
-						inherited[ent.ID] = true
-						if ent.ID == *hdr.ForkBoundary {
-							break
-						}
-					}
+			for _, ent := range path {
+				inherited[ent.ID] = true
+				if ent.ID == *hdr.ForkBoundary {
+					break
 				}
 			}
 		}
@@ -268,7 +260,7 @@ func cmdProject(args []string) error {
 					"profile_fingerprint":        hdr.ProfileFingerprint,
 					"parent_profile_fingerprint": hdr.ParentProfileFingerprint,
 					"loss_mask":                  mask,
-					"request":                    trace.Project(prof, path[:i]),
+					"request":                    trace.ProjectWithBlobs(prof, path[:i], log.ReadBlob),
 					"action":                     e,
 				}
 				if err := enc.Encode(row); err != nil {

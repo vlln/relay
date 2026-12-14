@@ -244,7 +244,7 @@ func TestPiMinedProductionRegressions(t *testing.T) {
 			t.Fatalf("nested compaction projection mismatch: %s", last)
 		}
 		// Ensure events.jsonl on disk is still valid NDJSON.
-		raw, err := os.ReadFile(filepath.Join(sessDir, "events.jsonl"))
+		raw, err := os.ReadFile(filepath.Join(sessDir, "records", "main.jsonl"))
 		if err != nil {
 			t.Fatal(err)
 		}

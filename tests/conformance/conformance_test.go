@@ -495,7 +495,7 @@ func TestExternalCompactionAndOperator(t *testing.T) {
 		t.Fatalf("compacted request should contain summary, got: %s", reqs[1])
 	}
 	// On-disk trace must still retain full lossless history.
-	rawTrace, _ := os.ReadFile(filepath.Join(sessDir, "events.jsonl"))
+	rawTrace, _ := os.ReadFile(filepath.Join(sessDir, "records", "main.jsonl"))
 	if !strings.Contains(string(rawTrace), "ANCIENT_SECRET_MESSAGE") {
 		t.Fatalf("events.jsonl must remain lossless after compaction")
 	}
@@ -520,7 +520,7 @@ func TestCrossProfileFork(t *testing.T) {
 	sA.waitForType("turn_end")
 	sA.close()
 
-	hashBefore := fileSHA256(t, filepath.Join(sessA, "events.jsonl"))
+	hashBefore := fileSHA256(t, filepath.Join(sessA, "records", "main.jsonl"))
 
 	forkCmd := exec.Command(relayBin, "fork", "--from", sessA, "--to", sessB, "--profile", profB)
 	forkOut, err := forkCmd.CombinedOutput()
@@ -536,12 +536,12 @@ func TestCrossProfileFork(t *testing.T) {
 	}
 
 	// Parent trace must be untouched bit-for-bit.
-	if hashAfter := fileSHA256(t, filepath.Join(sessA, "events.jsonl")); hashBefore != hashAfter {
+	if hashAfter := fileSHA256(t, filepath.Join(sessA, "records", "main.jsonl")); hashBefore != hashAfter {
 		t.Fatalf("parent events.jsonl mutated during fork")
 	}
 
 	// Encrypted thinking signature must be stripped at fork boundary.
-	rawB, _ := os.ReadFile(filepath.Join(sessB, "events.jsonl"))
+	rawB, _ := os.ReadFile(filepath.Join(sessB, "records", "main.jsonl"))
 	if strings.Contains(string(rawB), "enc-sig-xyz") {
 		t.Fatalf("forked trace should have stripped encrypted thinking signature")
 	}

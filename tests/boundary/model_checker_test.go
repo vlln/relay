@@ -133,11 +133,11 @@ func TestLayer0StatefulModelChecker(t *testing.T) {
 		t.Helper()
 		path := log.ActivePath()
 
-		// Invariant 2: Append-Only Immutability
-		for _, e := range path {
+		// Invariant 2: Append-Only Causal Immutability
+		for i, e := range path {
 			pid := ""
-			if e.ParentID != nil {
-				pid = *e.ParentID
+			if i > 0 {
+				pid = path[i-1].ID
 			}
 			if prev, ok := seenEntries[e.ID]; ok {
 				if prev.typ != e.Type || prev.parentID != pid {

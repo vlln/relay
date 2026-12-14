@@ -448,7 +448,7 @@ func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 	// On session/load of an existing session, reuse its frozen <sessDir>/.profile if it already exists
 	// and matches the trace header's profile_fingerprint.
 	if hasSessProfile == nil {
-		if log, err := trace.Open(filepath.Join(sessDir, "events.jsonl")); err == nil {
+		if log, err := trace.Open(sessDir); err == nil {
 			if sp, err := profile.Load(sessProfileDir); err == nil && sp.Fingerprint == log.Header().ProfileFingerprint {
 				return sessProfileDir, nil
 			}
@@ -521,8 +521,7 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 		return
 	}
 	sessDir := filepath.Join(s.sessionsDir, p.SessionID)
-	eventsPath := filepath.Join(sessDir, "events.jsonl")
-	log, err := trace.Open(eventsPath)
+	log, err := trace.Open(sessDir)
 	if err != nil {
 		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
 		return
@@ -567,6 +566,19 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 		}
 	}
 
+	resolveBlob := func(b trace.Block) string {
+		if b.BlobRef != nil {
+			if raw, err := log.ReadBlob(b.BlobRef.SHA256); err == nil {
+				return string(raw)
+			}
+			return fmt.Sprintf("[blob_ref sha256=%s bytes=%d]\n%s", b.BlobRef.SHA256, b.BlobRef.ByteLength, b.BlobRef.Preview)
+		}
+		if b.Type == trace.BlockToolResult {
+			return b.Content
+		}
+		return b.Text
+	}
+
 	// Replay projected active timeline back to client as ACP session/update notifications before responding.
 	for i, e := range window {
 		switch e.Type {
@@ -576,11 +588,13 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 			}
 			if e.Source == "user" {
 				for _, b := range e.Content {
-					if b.Type == trace.BlockText && b.Text != "" {
-						s.sendUpdate(p.SessionID, map[string]any{
-							"sessionUpdate": "user_message_chunk",
-							"content":       map[string]any{"type": "text", "text": b.Text},
-						})
+					if b.Type == trace.BlockText {
+						if txt := resolveBlob(b); txt != "" {
+							s.sendUpdate(p.SessionID, map[string]any{
+								"sessionUpdate": "user_message_chunk",
+								"content":       map[string]any{"type": "text", "text": txt},
+							})
+						}
 					}
 				}
 			} else if e.Source == "tool" {
@@ -595,7 +609,7 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 							"toolCallId":    b.ToolUseID,
 							"status":        st,
 							"content": []map[string]any{
-								{"type": "content", "content": map[string]any{"type": "text", "text": b.Content}},
+								{"type": "content", "content": map[string]any{"type": "text", "text": resolveBlob(b)}},
 							},
 						})
 					}

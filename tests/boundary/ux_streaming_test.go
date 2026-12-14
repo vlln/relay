@@ -219,7 +219,7 @@ done
 			}
 
 			// Verify zero trace pollution: events.jsonl must never contain tool_delta or progress frames.
-			rawTrace, err := os.ReadFile(eventsPath)
+			rawTrace, err := os.ReadFile(filepath.Join(filepath.Dir(eventsPath), "records", "main.jsonl"))
 			if err != nil {
 				t.Fatal(err)
 			}

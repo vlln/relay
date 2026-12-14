@@ -343,12 +343,12 @@ func TestBlindEvalContracts(t *testing.T) {
 		}
 		sA.close()
 
-		rawA, err := os.ReadFile(filepath.Join(sessA, "events.jsonl"))
+		rawA, err := os.ReadFile(filepath.Join(sessA, "manifest.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		var hdrA map[string]any
-		_ = json.Unmarshal([]byte(strings.SplitN(string(rawA), "\n", 2)[0]), &hdrA)
+		_ = json.Unmarshal(rawA, &hdrA)
 		fpA := hdrA["profile_fingerprint"].(string)
 
 		// Fork sessA -> sessB with profB.

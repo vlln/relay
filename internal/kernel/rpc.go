@@ -37,7 +37,8 @@ type ingressFrame struct {
 	Ephemeral   bool            `json:"ephemeral,omitempty"`
 	Content     json.RawMessage `json:"content,omitempty"`
 	Summary     string          `json:"summary,omitempty"`
-	FirstKeptID string          `json:"first_kept_id,omitempty"`
+	FirstKeptID  string          `json:"first_kept_id,omitempty"`
+	FoldBeforeID string          `json:"fold_before_id,omitempty"`
 	TargetID    *string         `json:"target_id,omitempty"`
 }
 
@@ -49,6 +50,7 @@ func (k *Kernel) ServeRPC(in io.Reader) {
 		"session_id":          hdr.ID,
 		"profile_fingerprint": hdr.ProfileFingerprint,
 		"active_leaf_id":      nullableID(k.Log.ActiveLeafID()),
+		"active_branch":       k.Log.ActiveBranch(),
 	}
 	if pending := k.PendingToolUses(); len(pending) > 0 {
 		ready["pending_tool_uses"] = pending
@@ -99,7 +101,7 @@ func (k *Kernel) handleFrame(raw string) {
 			k.emitError(f.ID, code, err.Error())
 			return
 		}
-		k.emitAck(f.ID, "checkout", map[string]any{"active_leaf_id": nullableID(k.Log.ActiveLeafID())})
+		k.emitAck(f.ID, "checkout", map[string]any{"active_leaf_id": nullableID(k.Log.ActiveLeafID()), "active_branch": k.Log.ActiveBranch()})
 	default:
 		k.emitError(f.ID, "invalid_frame", fmt.Sprintf("unknown verb %q", f.Type))
 	}
@@ -122,10 +124,16 @@ func parseAppendEntry(f ingressFrame) (trace.Entry, error) {
 		}
 		return trace.Entry{Type: trace.TypeObservation, Source: src, Ephemeral: trace.BoolPtr(f.Ephemeral), Content: blocks}, nil
 	case trace.TypeCompaction:
-		if strings.TrimSpace(f.Summary) == "" {
-			return trace.Entry{}, fmt.Errorf("compaction requires non-empty summary")
+		foldID := strings.TrimSpace(f.FoldBeforeID)
+		if strings.TrimSpace(f.Summary) == "" && foldID == "" {
+			return trace.Entry{}, fmt.Errorf("compaction requires non-empty summary or fold_before_id")
 		}
-		return trace.Entry{Type: trace.TypeCompaction, Summary: f.Summary, FirstKeptID: strings.TrimSpace(f.FirstKeptID)}, nil
+		return trace.Entry{
+			Type:         trace.TypeCompaction,
+			Summary:      f.Summary,
+			FirstKeptID:  strings.TrimSpace(f.FirstKeptID),
+			FoldBeforeID: foldID,
+		}, nil
 	default:
 		return trace.Entry{}, fmt.Errorf("unsupported append kind %q", kind)
 	}
