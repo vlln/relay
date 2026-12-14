@@ -41,15 +41,35 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	for _, m := range req.Messages {
 		if m.Role == "user" {
 			var textParts []string
+			var mediaParts []map[string]any
 			for _, b := range m.Content {
 				switch b.Type {
 				case trace.BlockToolResult:
 					msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": b.ToolUseID, "content": b.Content})
 				case trace.BlockText:
 					textParts = append(textParts, b.Text)
+				case trace.BlockMedia:
+					if strings.HasPrefix(b.MediaType, "image/") {
+						mediaParts = append(mediaParts, map[string]any{
+							"type":      "image_url",
+							"image_url": map[string]any{"url": "data:" + b.MediaType + ";base64," + b.Data},
+						})
+					} else if strings.HasPrefix(b.MediaType, "audio/") {
+						mediaParts = append(mediaParts, map[string]any{
+							"type":        "input_audio",
+							"input_audio": map[string]any{"data": b.Data, "format": strings.TrimPrefix(b.MediaType, "audio/")},
+						})
+					}
 				}
 			}
-			if len(textParts) > 0 {
+			if len(mediaParts) > 0 {
+				parts := make([]map[string]any, 0, len(mediaParts)+1)
+				if len(textParts) > 0 {
+					parts = append(parts, map[string]any{"type": "text", "text": strings.Join(textParts, "\n")})
+				}
+				parts = append(parts, mediaParts...)
+				msgs = append(msgs, map[string]any{"role": "user", "content": parts})
+			} else if len(textParts) > 0 {
 				msgs = append(msgs, map[string]any{"role": "user", "content": strings.Join(textParts, "\n")})
 			}
 			continue
@@ -217,15 +237,29 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 	for _, m := range req.Messages {
 		if m.Role == "user" {
 			var textParts []string
+			var mediaParts []map[string]any
 			for _, b := range m.Content {
 				switch b.Type {
 				case trace.BlockToolResult:
 					inputItems = append(inputItems, map[string]any{"type": "function_call_output", "call_id": b.ToolUseID, "output": b.Content})
 				case trace.BlockText:
 					textParts = append(textParts, b.Text)
+				case trace.BlockMedia:
+					if strings.HasPrefix(b.MediaType, "image/") {
+						mediaParts = append(mediaParts, map[string]any{"type": "input_image", "image_url": "data:" + b.MediaType + ";base64," + b.Data})
+					} else {
+						mediaParts = append(mediaParts, map[string]any{"type": "input_file", "file_data": "data:" + b.MediaType + ";base64," + b.Data, "filename": b.Label})
+					}
 				}
 			}
-			if len(textParts) > 0 {
+			if len(mediaParts) > 0 {
+				parts := make([]map[string]any, 0, len(mediaParts)+1)
+				if len(textParts) > 0 {
+					parts = append(parts, map[string]any{"type": "input_text", "text": strings.Join(textParts, "\n")})
+				}
+				parts = append(parts, mediaParts...)
+				inputItems = append(inputItems, map[string]any{"type": "message", "role": "user", "content": parts})
+			} else if len(textParts) > 0 {
 				inputItems = append(inputItems, map[string]any{"type": "message", "role": "user", "content": strings.Join(textParts, "\n")})
 			}
 			continue

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"relay/internal/trace"
 )
@@ -37,6 +38,19 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 				blocks = append(blocks, map[string]any{"type": "tool_use", "id": b.ID, "name": b.Name, "input": inp})
 			case trace.BlockToolResult:
 				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": b.ToolUseID, "content": b.Content, "is_error": b.IsError})
+			case trace.BlockMedia:
+				kind := "document"
+				if strings.HasPrefix(b.MediaType, "image/") {
+					kind = "image"
+				}
+				blocks = append(blocks, map[string]any{
+					"type": kind,
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": b.MediaType,
+						"data":       b.Data,
+					},
+				})
 			}
 		}
 		if len(blocks) == 0 {

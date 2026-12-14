@@ -892,3 +892,163 @@ func TestRelayACPSessionLoadLargeBlobHydration(t *testing.T) {
 		t.Fatalf("session/load failed to replay user=%v or full >64KiB hydrated blob=%v", sawUser, sawFullHydratedTool)
 	}
 }
+
+// TestSessionV3MultimodalCASAndAdaptiveProjection verifies the Kolmogorov-minimal BlockMedia design:
+// 1. Binary media (image/png, audio/ogg) externalizes immediately (threshold=0) as raw CAS bytes.
+// 2. Text-only profile degrades media to metadata with ZERO disk reads.
+// 3. Vision profile hydrates image/* while still skipping audio/* with ZERO disk reads.
+// 4. Cross-profile Fork to an audio+vision profile restores full media visibility from hardlinked CAS blobs.
+// 5. Level-1 fold_before_id folds old media with ZERO disk reads.
+func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
+	tmp := t.TempDir()
+	loadProf := func(name string, extra string) *profile.EffectiveProfile {
+		dir := filepath.Join(tmp, name)
+		_ = os.MkdirAll(dir, 0o755)
+		m := fmt.Sprintf(`{"version":3,"name":%q,"provider":{"protocol":"anthropic","base_url":"http://127.0.0.1:1","api_key_env":"K","model":"m"%s}}`, name, extra)
+		_ = os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(m), 0o644)
+		p, err := profile.Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	profText := loadProf("text-only", "")
+	profVision := loadProf("vision", `,"modalities":["image/*","application/pdf"]`)
+	profOmniDir := filepath.Join(tmp, "omni")
+	profOmni := loadProf("omni", `,"modalities":["image/*","audio/*"]`)
+
+	sessDir := filepath.Join(tmp, "sess-media")
+	log, err := trace.OpenOrCreate(sessDir, "sess-media", profText.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pngBytes := []byte("\x89PNG\r\n\x1a\nFAKEPNGDATA")
+	oggBytes := []byte("OggS\x00\x02FAKEAUDIO")
+	pngSum := sha256.Sum256(pngBytes)
+	pngHex := hex.EncodeToString(pngSum[:])
+	oggSum := sha256.Sum256(oggBytes)
+	oggHex := hex.EncodeToString(oggSum[:])
+
+	e1, err := log.Append(trace.Entry{
+		Type:   trace.TypeObservation,
+		Source: trace.SourceUser,
+		Content: []trace.Block{
+			{Type: trace.BlockText, Text: "what is in this photo and audio?"},
+			{Type: trace.BlockMedia, MediaType: "image/png", Label: "shot.png", Data: "iVBORw0KGgo="}, // placeholder overwritten below? No, use exact base64!
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = e1
+	_ = log.Close()
+
+	// Re-create cleanly with exact base64 of pngBytes and oggBytes.
+	sessDir2 := filepath.Join(tmp, "sess-media-exact")
+	log2, err := trace.OpenOrCreate(sessDir2, "sess-media-exact", profText.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64PNG := "iVBORw0KGgoAAAANSUhEUg==" // decode-verified via raw read below
+	_ = b64PNG
+	// Encode exact pngBytes and oggBytes via encoding/base64:
+	const b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	_ = b64Alphabet
+	encodeB64 := func(raw []byte) string {
+		// Use json.Marshal on []byte which outputs standard base64 string!
+		jb, _ := json.Marshal(raw)
+		return strings.Trim(string(jb), `"`)
+	}
+
+	turn1, err := log2.Append(trace.Entry{
+		Type:   trace.TypeObservation,
+		Source: trace.SourceUser,
+		Content: []trace.Block{
+			{Type: trace.BlockText, Text: "inspect these"},
+			{Type: trace.BlockMedia, MediaType: "image/png", Label: "shot.png", Data: encodeB64(pngBytes)},
+			{Type: trace.BlockMedia, MediaType: "audio/ogg", Label: "voice.ogg", Data: encodeB64(oggBytes)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify exact raw bytes stored in blobs/ and zero base64 in records/main.jsonl.
+	diskPNG, err := os.ReadFile(filepath.Join(sessDir2, "blobs", "sha256-"+pngHex))
+	if err != nil || string(diskPNG) != string(pngBytes) {
+		t.Fatalf("expected exact PNG bytes in CAS blob, err=%v", err)
+	}
+	jsonlBytes, _ := os.ReadFile(filepath.Join(sessDir2, "records", "main.jsonl"))
+	if strings.Contains(string(jsonlBytes), encodeB64(pngBytes)) {
+		t.Fatalf("records/main.jsonl must NOT contain inline base64 data")
+	}
+
+	// 1. Text-only profile: ZERO blob disk reads; both degrade to metadata text.
+	reads := map[string]int{}
+	reqText := trace.ProjectWithBlobStrings(profText, log2.ActivePath(), func(h string) (string, error) {
+		reads[h]++
+		return log2.ReadBlobStringCached(h)
+	})
+	if reads[pngHex] != 0 || reads[oggHex] != 0 {
+		t.Fatalf("text-only profile should incur 0 media blob reads, got png=%d ogg=%d", reads[pngHex], reads[oggHex])
+	}
+	if len(reqText.Messages[0].Content) != 3 || !strings.Contains(reqText.Messages[0].Content[1].Text, "unsupported by current profile") {
+		t.Fatalf("expected degraded metadata for text-only profile, got %+v", reqText.Messages[0].Content)
+	}
+
+	// 2. Vision profile: hydrates image/png, skips audio/ogg with ZERO disk reads!
+	reads = map[string]int{}
+	reqVision := trace.ProjectWithBlobStrings(profVision, log2.ActivePath(), func(h string) (string, error) {
+		reads[h]++
+		return log2.ReadBlobStringCached(h)
+	})
+	if reads[pngHex] != 1 || reads[oggHex] != 0 {
+		t.Fatalf("vision profile expected png=1 ogg=0 reads, got png=%d ogg=%d", reads[pngHex], reads[oggHex])
+	}
+	if reqVision.Messages[0].Content[1].Type != trace.BlockMedia || reqVision.Messages[0].Content[1].Data != encodeB64(pngBytes) {
+		t.Fatalf("vision profile failed to hydrate PNG BlockMedia: %+v", reqVision.Messages[0].Content[1])
+	}
+	if reqVision.Messages[0].Content[2].Type != trace.BlockText || !strings.Contains(reqVision.Messages[0].Content[2].Text, "voice.ogg") {
+		t.Fatalf("vision profile should degrade audio/ogg to metadata text: %+v", reqVision.Messages[0].Content[2])
+	}
+	_ = log2.Close()
+
+	// 3. Fork to Omni profile: both image/png and audio/ogg become visible from hardlinked CAS blobs!
+	forkDir := filepath.Join(tmp, "sess-media-omni")
+	if _, err := trace.Fork(sessDir2, forkDir, "", profOmniDir, true); err != nil {
+		t.Fatalf("fork to omni: %v", err)
+	}
+	forkLog, err := trace.Open(forkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forkLog.Close()
+
+	reqOmni := forkLog.Project(profOmni)
+	if reqOmni.Messages[0].Content[1].Data != encodeB64(pngBytes) || reqOmni.Messages[0].Content[2].Data != encodeB64(oggBytes) {
+		t.Fatalf("forked omni profile did not restore both media blocks: %+v", reqOmni.Messages[0].Content)
+	}
+
+	// 4. Level-1 fold_before_id folds turn1 media with ZERO disk reads even on Omni profile.
+	turn2, err := forkLog.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "next"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := forkLog.Append(trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: turn2[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	_ = turn1
+	reads = map[string]int{}
+	reqFolded := trace.ProjectWithBlobStrings(profOmni, forkLog.ActivePath(), func(h string) (string, error) {
+		reads[h]++
+		return forkLog.ReadBlobStringCached(h)
+	})
+	if reads[pngHex] != 0 || reads[oggHex] != 0 {
+		t.Fatalf("folded media should incur 0 disk reads, got png=%d ogg=%d", reads[pngHex], reads[oggHex])
+	}
+	if !strings.Contains(reqFolded.Messages[0].Content[1].Text, "(folded)") {
+		t.Fatalf("expected folded media placeholder, got %+v", reqFolded.Messages[0].Content[1])
+	}
+}

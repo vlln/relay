@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -31,6 +32,7 @@ const (
 	BlockThinking   = "thinking"
 	BlockToolUse    = "tool_use"
 	BlockToolResult = "tool_result"
+	BlockMedia      = "media"
 
 	SourceUser = "user"
 	SourceTool = "tool"
@@ -59,6 +61,9 @@ type Block struct {
 	ToolUseID  string         `json:"tool_use_id,omitempty"`
 	Content    string         `json:"content,omitempty"`
 	IsError    bool           `json:"is_error,omitempty"`
+	MediaType  string         `json:"media_type,omitempty"`
+	Data       string         `json:"data,omitempty"`
+	Label      string         `json:"label,omitempty"`
 	BlobRef    *BlobRef       `json:"blob_ref,omitempty"`
 	SessionIDs []string       `json:"session_ids,omitempty"`
 }
@@ -705,30 +710,52 @@ func (l *Log) externalizeBlockLocked(b *Block) error {
 	if b.BlobRef != nil {
 		return nil
 	}
-	var payload string
+	var raw []byte
+	mediaType := "text/plain"
 	switch b.Type {
 	case BlockToolResult:
 		if len(b.Content) <= l.blobThreshold {
 			return nil
 		}
-		payload = b.Content
+		raw = []byte(b.Content)
 	case BlockText:
 		if len(b.Text) <= l.blobThreshold {
 			return nil
 		}
-		payload = b.Text
+		raw = []byte(b.Text)
+	case BlockMedia:
+		if b.Data == "" {
+			return fmt.Errorf("media block requires base64 data or blob_ref")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(b.Data)
+		if err != nil {
+			decoded, err = base64.RawStdEncoding.DecodeString(b.Data)
+			if err != nil {
+				return fmt.Errorf("decode media base64: %w", err)
+			}
+		}
+		raw = decoded
+		if mt := strings.TrimSpace(b.MediaType); mt != "" {
+			mediaType = mt
+		} else {
+			mediaType = "application/octet-stream"
+		}
 	default:
 		return nil
 	}
-	ref, err := writeBlobAtomic(l.dir, []byte(payload), "text/plain")
+	ref, err := writeBlobAtomic(l.dir, raw, mediaType)
 	if err != nil {
 		return err
 	}
 	b.BlobRef = &ref
-	if b.Type == BlockToolResult {
+	switch b.Type {
+	case BlockToolResult:
 		b.Content = ""
-	} else {
+	case BlockText:
 		b.Text = ""
+	case BlockMedia:
+		b.Data = ""
+		b.MediaType = ""
 	}
 	return nil
 }
@@ -971,7 +998,7 @@ func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, 
 			if e.IsEphemeral() && i < lastActionIdx {
 				continue
 			}
-			blocks := projectObservationBlocks(e.Source, e.TS, hydrateBlocks(e.Content, folded, readBlob))
+			blocks := projectObservationBlocks(e.Source, e.TS, hydrateBlocks(e.Content, folded, prof, readBlob))
 			if e.Source == SourceTool {
 				var valid []Block
 				for _, b := range blocks {
@@ -993,7 +1020,7 @@ func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, 
 			lastActionToolUseIDs = nil
 			pendingMissing = nil
 			if len(e.Content) > 0 {
-				hydrated := hydrateBlocks(e.Content, folded, readBlob)
+				hydrated := hydrateBlocks(e.Content, folded, prof, readBlob)
 				messages = appendMessage(messages, "assistant", hydrated)
 				for _, b := range hydrated {
 					if b.Type == BlockToolUse {
@@ -1036,7 +1063,25 @@ func formatFoldedBlobRef(ref *BlobRef) string {
 	return sb.String()
 }
 
-func hydrateBlocks(in []Block, folded bool, readBlob func(sha256 string) (string, error)) []Block {
+func formatMediaDegraded(b Block, reason string) string {
+	var sb strings.Builder
+	sb.WriteString("[media sha256=")
+	sb.WriteString(b.BlobRef.SHA256)
+	sb.WriteString(" mediaType=")
+	sb.WriteString(b.BlobRef.MediaType)
+	sb.WriteString(" bytes=")
+	sb.WriteString(strconv.Itoa(b.BlobRef.ByteLength))
+	if b.Label != "" {
+		sb.WriteString(" label=")
+		sb.WriteString(b.Label)
+	}
+	sb.WriteString(" (")
+	sb.WriteString(reason)
+	sb.WriteString(")]")
+	return sb.String()
+}
+
+func hydrateBlocks(in []Block, folded bool, prof *profile.EffectiveProfile, readBlob func(sha256 string) (string, error)) []Block {
 	hasBlob := false
 	for i := range in {
 		if in[i].BlobRef != nil {
@@ -1050,6 +1095,35 @@ func hydrateBlocks(in []Block, folded bool, readBlob func(sha256 string) (string
 	out := make([]Block, len(in))
 	for i, b := range in {
 		if b.BlobRef != nil {
+			if b.Type == BlockMedia {
+				reason := ""
+				if folded {
+					reason = "folded"
+				} else if prof == nil || !prof.Manifest.Provider.SupportsMedia(b.BlobRef.MediaType) {
+					reason = "unsupported by current profile"
+				} else if maxB := prof.Manifest.Provider.MaxMediaBytes; maxB > 0 && b.BlobRef.ByteLength > maxB {
+					reason = "exceeds max_media_bytes"
+				}
+				var rawStr string
+				if reason == "" && readBlob != nil {
+					if s, err := readBlob(b.BlobRef.SHA256); err == nil {
+						rawStr = s
+					} else {
+						reason = "blob unreadable"
+					}
+				} else if reason == "" {
+					reason = "blob reader unavailable"
+				}
+				if reason != "" {
+					b = Block{Type: BlockText, Text: formatMediaDegraded(b, reason)}
+				} else {
+					b.MediaType = b.BlobRef.MediaType
+					b.Data = base64.StdEncoding.EncodeToString([]byte(rawStr))
+					b.BlobRef = nil
+				}
+				out[i] = b
+				continue
+			}
 			var resolved string
 			if !folded && readBlob != nil {
 				if s, err := readBlob(b.BlobRef.SHA256); err == nil {
@@ -1338,12 +1412,16 @@ func writeBlobAtomic(sessionDir string, data []byte, mediaType string) (BlobRef,
 			}
 		}
 	}
+	var preview string
+	if strings.HasPrefix(mediaType, "text/") {
+		preview = previewRunes(string(data), BlobPreviewChars)
+	}
 	return BlobRef{
 		Type:       "blob_ref",
 		SHA256:     hexHash,
 		MediaType:  mediaType,
 		ByteLength: len(data),
-		Preview:    previewRunes(string(data), BlobPreviewChars),
+		Preview:    preview,
 	}, nil
 }
 

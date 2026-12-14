@@ -28,11 +28,35 @@ type Manifest struct {
 }
 
 type ProviderConfig struct {
-	Protocol  string            `json:"protocol"`
-	BaseURL   string            `json:"base_url"`
-	APIKeyEnv string            `json:"api_key_env,omitempty"`
-	Model     string            `json:"model"`
-	Headers   map[string]string `json:"headers,omitempty"`
+	Protocol      string            `json:"protocol"`
+	BaseURL       string            `json:"base_url"`
+	APIKeyEnv     string            `json:"api_key_env,omitempty"`
+	Model         string            `json:"model"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	Modalities    []string          `json:"modalities,omitempty"`
+	MaxMediaBytes int               `json:"max_media_bytes,omitempty"`
+}
+
+// SupportsMedia reports whether the configured provider accepts the given MIME type.
+// When Modalities is empty, only text/* is supported natively; binary media degrades to metadata.
+func (p ProviderConfig) SupportsMedia(mime string) bool {
+	m := strings.ToLower(strings.TrimSpace(mime))
+	if m == "" {
+		return false
+	}
+	if len(p.Modalities) == 0 {
+		return strings.HasPrefix(m, "text/")
+	}
+	for _, pat := range p.Modalities {
+		pat = strings.ToLower(strings.TrimSpace(pat))
+		if pat == "*/*" || pat == m {
+			return true
+		}
+		if strings.HasSuffix(pat, "/*") && strings.HasPrefix(m, strings.TrimSuffix(pat, "*")) {
+			return true
+		}
+	}
+	return false
 }
 
 type Options struct {
