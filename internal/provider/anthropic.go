@@ -164,7 +164,11 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 	for i := 0; i <= maxIdx; i++ {
 		if b, ok := blocks[i]; ok {
 			if b.Type == trace.BlockToolUse {
-				b.Input = parseArgsJSON(jsonBufs[i])
+				inp, err := parseArgsJSON(jsonBufs[i])
+				if err != nil {
+					return ActionResult{}, fmt.Errorf("anthropic tool %q (stop_reason=%q): %w", b.Name, result.StopReason, err)
+				}
+				b.Input = inp
 			}
 			result.Content = append(result.Content, *b)
 		}

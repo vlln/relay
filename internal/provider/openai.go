@@ -17,15 +17,19 @@ func (c *Client) bearerHeaders() map[string]string {
 	return nil
 }
 
-func parseArgsJSON(raw string) map[string]any {
+func parseArgsJSON(raw string) (map[string]any, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string]any{}, nil
+	}
 	var inp map[string]any
-	if raw != "" {
-		_ = json.Unmarshal([]byte(raw), &inp)
+	if err := json.Unmarshal([]byte(trimmed), &inp); err != nil {
+		return nil, fmt.Errorf("malformed tool_call arguments JSON: %w", err)
 	}
 	if inp == nil {
-		return map[string]any{}
+		return map[string]any{}, nil
 	}
-	return inp
+	return inp, nil
 }
 
 func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
@@ -185,8 +189,12 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	}
 	for i := 0; i <= maxCallIdx; i++ {
 		if pc, ok := calls[i]; ok {
+			inp, err := parseArgsJSON(pc.args)
+			if err != nil {
+				return ActionResult{}, fmt.Errorf("openai_chat tool %q (finish_reason=%q): %w", pc.name, result.StopReason, err)
+			}
 			result.Content = append(result.Content, trace.Block{
-				Type: trace.BlockToolUse, ID: pc.id, Name: pc.name, Input: parseArgsJSON(pc.args),
+				Type: trace.BlockToolUse, ID: pc.id, Name: pc.name, Input: inp,
 			})
 		}
 	}
@@ -338,8 +346,12 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 	}
 	for _, itemID := range fcOrder {
 		fc := fcs[itemID]
+		inp, err := parseArgsJSON(fc.args)
+		if err != nil {
+			return ActionResult{}, fmt.Errorf("openai_responses tool %q (status=%q): %w", fc.name, result.StopReason, err)
+		}
 		result.Content = append(result.Content, trace.Block{
-			Type: trace.BlockToolUse, ID: fc.callID, Name: fc.name, Input: parseArgsJSON(fc.args),
+			Type: trace.BlockToolUse, ID: fc.callID, Name: fc.name, Input: inp,
 		})
 	}
 	return result, nil
