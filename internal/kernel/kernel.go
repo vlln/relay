@@ -18,9 +18,32 @@ import (
 
 var ErrBusy = errors.New("kernel is busy")
 
+type Entry = trace.Entry
+type Block = trace.Block
+type Usage = trace.Usage
+type BlobRef = trace.BlobRef
+
+// Event is the Kolmogorov-minimal typed egress event emitted by Kernel
+// ("delta", "trace", "turn_end", "error"), matching the NDJSON wire schema 1-to-1.
+type Event struct {
+	Type            string  `json:"type"`
+	BlockIndex      *int    `json:"block_index,omitempty"`
+	BlockType       string  `json:"block_type,omitempty"`
+	Text            string  `json:"text,omitempty"`
+	ToolUseID       string  `json:"tool_use_id,omitempty"`
+	ToolName        string  `json:"tool_name,omitempty"`
+	Entry           *Entry  `json:"entry,omitempty"`
+	Status          string  `json:"status,omitempty"`
+	ActiveLeafID    *string `json:"active_leaf_id,omitempty"`
+	PendingToolUses []Block `json:"pending_tool_uses,omitempty"`
+	Error           *string `json:"error,omitempty"`
+	Code            string  `json:"code,omitempty"`
+	Message         string  `json:"message,omitempty"`
+}
+
 // EgressSink receives thread-safe egress events emitted by the kernel.
 type EgressSink interface {
-	Emit(event map[string]any)
+	Emit(event Event)
 }
 
 type Kernel struct {
@@ -41,15 +64,16 @@ func New(prof *profile.EffectiveProfile, log *trace.Log, prov *provider.Client, 
 	return &Kernel{Profile: prof, Log: log, Provider: prov, Egress: egress}
 }
 
-func (k *Kernel) emit(event map[string]any) {
+func (k *Kernel) emit(event Event) {
 	if k.Egress != nil {
 		k.Egress.Emit(event)
 	}
 }
 
 func (k *Kernel) emitTrace(entries []trace.Entry) {
-	for _, e := range entries {
-		k.emit(map[string]any{"type": "trace", "entry": e})
+	for i := range entries {
+		e := entries[i]
+		k.emit(Event{Type: "trace", Entry: &e})
 	}
 }
 
@@ -191,22 +215,19 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		k.emitTrace(committed)
 		if drainErr != nil {
 			msg := drainErr.Error()
-			k.emit(map[string]any{"type": "error", "code": "storage_error", "message": msg})
+			k.emit(Event{Type: "error", Code: "storage_error", Message: msg})
 			if errMsg == nil {
 				status = "error"
 				errMsg = &msg
 			}
 		}
-		ev := map[string]any{
-			"type":           "turn_end",
-			"status":         status,
-			"active_leaf_id": nullableID(leaf),
-			"error":          errMsg,
-		}
-		if len(pendingTools) > 0 {
-			ev["pending_tool_uses"] = pendingTools
-		}
-		k.emit(ev)
+		k.emit(Event{
+			Type:            "turn_end",
+			Status:          status,
+			ActiveLeafID:    strPtr(leaf),
+			PendingToolUses: pendingTools,
+			Error:           errMsg,
+		})
 	}
 	finishErr := func(err error) {
 		msg := err.Error()
@@ -245,14 +266,14 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 				}
 				pb.buf.WriteString(d.Text)
 			}
-			ev := map[string]any{"type": "delta", "block_index": d.BlockIndex, "block_type": d.BlockType, "text": d.Text}
-			if d.ToolUseID != "" {
-				ev["tool_use_id"] = d.ToolUseID
-			}
-			if d.ToolName != "" {
-				ev["tool_name"] = d.ToolName
-			}
-			k.emit(ev)
+			k.emit(Event{
+				Type:       "delta",
+				BlockIndex: intPtr(d.BlockIndex),
+				BlockType:  d.BlockType,
+				Text:       d.Text,
+				ToolUseID:  d.ToolUseID,
+				ToolName:   d.ToolName,
+			})
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -265,7 +286,7 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 				finish("aborted", nil, nil)
 				return
 			}
-			k.emit(map[string]any{"type": "error", "code": "provider_error", "message": err.Error()})
+			k.emit(Event{Type: "error", Code: "provider_error", Message: err.Error()})
 			finishErr(err)
 			return
 		}
@@ -312,11 +333,11 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		k.emitTrace(trailing)
 		if drainErr != nil {
 			msg := drainErr.Error()
-			k.emit(map[string]any{"type": "error", "code": "storage_error", "message": msg})
-			k.emit(map[string]any{"type": "turn_end", "status": "error", "active_leaf_id": nullableID(leaf), "error": &msg})
+			k.emit(Event{Type: "error", Code: "storage_error", Message: msg})
+			k.emit(Event{Type: "turn_end", Status: "error", ActiveLeafID: strPtr(leaf), Error: &msg})
 			return
 		}
-		k.emit(map[string]any{"type": "turn_end", "status": "completed", "active_leaf_id": nullableID(leaf), "error": nil})
+		k.emit(Event{Type: "turn_end", Status: "completed", ActiveLeafID: strPtr(leaf)})
 		return
 	}
 }
@@ -364,4 +385,20 @@ func nullableID(id string) any {
 		return nil
 	}
 	return id
+}
+
+var smallInts = [...]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+
+func intPtr(i int) *int {
+	if i >= 0 && i < len(smallInts) {
+		return &smallInts[i]
+	}
+	return &i
+}
+
+func strPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }

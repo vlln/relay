@@ -104,14 +104,14 @@ func TestLayer0StatefulModelChecker(t *testing.T) {
 	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
 	eventsPath := filepath.Join(t.TempDir(), "events.jsonl")
 
-	openKernel := func() (*trace.Log, *kernel.Kernel, chan map[string]any) {
+	openKernel := func() (*trace.Log, *kernel.Kernel, chan kernel.Event) {
 		log, err := trace.OpenOrCreate(eventsPath, "mc-sess", prof.Fingerprint)
 		if err != nil {
 			t.Fatalf("OpenOrCreate failed: %v", err)
 		}
-		doneCh := make(chan map[string]any, 8)
-		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
-			if ev["type"] == "turn_end" {
+		doneCh := make(chan kernel.Event, 8)
+		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+			if ev.Type == "turn_end" {
 				doneCh <- ev
 			}
 		}))
@@ -324,19 +324,19 @@ func TestLayer0StatefulModelChecker(t *testing.T) {
 				counts["run_plain"]++
 			}
 
-			var ev map[string]any
+			var ev kernel.Event
 			select {
 			case ev = <-doneCh:
 			case <-time.After(5 * time.Second):
 				t.Fatalf("step %d: deadlock waiting for turn_end", step)
 			}
 			// Invariant 3: on awaiting_tool, PendingToolUses MUST be non-empty and ActiveLeaf must be action(tool_use).
-			if ev["status"] == "awaiting_tool" {
+			if ev.Status == "awaiting_tool" {
 				if len(k.PendingToolUses()) == 0 {
 					t.Fatalf("step %d: QUIESCENCE VIOLATION: status=awaiting_tool but PendingToolUses is empty", step)
 				}
 			}
-			checkInvariants(step, fmt.Sprintf("run(%v)", ev["status"]))
+			checkInvariants(step, fmt.Sprintf("run(%v)", ev.Status))
 
 		case action < 82 && len(allIDs) > 0:
 			// Checkout to root or a random historical entry
@@ -413,9 +413,9 @@ func TestCounterexample_CrossBranchMailboxLeakOnCheckout(t *testing.T) {
 	}
 	defer log.Close()
 
-	doneCh := make(chan map[string]any, 2)
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
-		if ev["type"] == "turn_end" {
+	doneCh := make(chan kernel.Event, 2)
+	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+		if ev.Type == "turn_end" {
 			doneCh <- ev
 		}
 	}))
@@ -472,9 +472,9 @@ func TestCounterexample_IdleAppendBeforeToolResultPreservesFIFOAndToolResult(t *
 	}
 	defer log.Close()
 
-	doneCh := make(chan map[string]any, 2)
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
-		if ev["type"] == "turn_end" {
+	doneCh := make(chan kernel.Event, 2)
+	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+		if ev.Type == "turn_end" {
 			doneCh <- ev
 		}
 	}))

@@ -25,15 +25,15 @@ import (
 
 type memSink struct {
 	mu     sync.Mutex
-	events []map[string]any
-	ch     chan map[string]any
+	events []kernel.Event
+	ch     chan kernel.Event
 }
 
 func newMemSink() *memSink {
-	return &memSink{ch: make(chan map[string]any, 512)}
+	return &memSink{ch: make(chan kernel.Event, 512)}
 }
 
-func (s *memSink) Emit(ev map[string]any) {
+func (s *memSink) Emit(ev kernel.Event) {
 	s.mu.Lock()
 	s.events = append(s.events, ev)
 	s.mu.Unlock()
@@ -43,13 +43,13 @@ func (s *memSink) Emit(ev map[string]any) {
 	}
 }
 
-func (s *memSink) waitTurnEnd(t *testing.T, timeout time.Duration) map[string]any {
+func (s *memSink) waitTurnEnd(t *testing.T, timeout time.Duration) kernel.Event {
 	t.Helper()
 	deadline := time.After(timeout)
 	for {
 		select {
 		case ev := <-s.ch:
-			if ev["type"] == "turn_end" {
+			if ev.Type == "turn_end" {
 				return ev
 			}
 		case <-deadline:
@@ -213,7 +213,7 @@ done
 	})
 	k.Run()
 	ev1 := sink.waitTurnEnd(t, 3*time.Second)
-	if ev1["status"] != "awaiting_tool" {
+	if ev1.Status != "awaiting_tool" {
 		t.Fatalf("expected awaiting_tool, got %#v", ev1)
 	}
 	results, _ := reg.Execute(context.Background(), k.PendingToolUses(), nil, nil)
@@ -290,7 +290,7 @@ done
 	})
 	k.Run()
 	ev := sink.waitTurnEnd(t, 3*time.Second)
-	if ev["status"] != "awaiting_tool" {
+	if ev.Status != "awaiting_tool" {
 		t.Fatalf("expected awaiting_tool, got %#v", ev)
 	}
 
@@ -348,7 +348,7 @@ done
 	})
 	k.Run()
 	ev2 := sink.waitTurnEnd(t, 3*time.Second)
-	if ev2["status"] != "completed" {
+	if ev2.Status != "completed" {
 		t.Fatalf("expected clean recovery after abort, got %#v", ev2)
 	}
 }
@@ -435,7 +435,7 @@ func TestMidStreamTCPDisconnect(t *testing.T) {
 	})
 	k.Run()
 	ev1 := sink.waitTurnEnd(t, 3*time.Second)
-	if ev1["status"] != "error" {
+	if ev1.Status != "error" {
 		t.Fatalf("expected error on mid-stream TCP drop, got %#v", ev1)
 	}
 	// Trace must not contain a half-written corrupted action.
@@ -446,7 +446,7 @@ func TestMidStreamTCPDisconnect(t *testing.T) {
 	// Next run must succeed cleanly.
 	k.Run()
 	ev2 := sink.waitTurnEnd(t, 3*time.Second)
-	if ev2["status"] != "completed" {
+	if ev2.Status != "completed" {
 		t.Fatalf("expected clean completion after reconnect, got %#v", ev2)
 	}
 }

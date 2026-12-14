@@ -120,13 +120,13 @@ done
 			defer log.Close()
 
 			var evMu sync.Mutex
-			var allEvents []map[string]any
-			doneCh := make(chan map[string]any, 4)
-			recSink := funcSink(func(ev map[string]any) {
+			var allEvents []kernel.Event
+			doneCh := make(chan kernel.Event, 4)
+			recSink := funcSink(func(ev kernel.Event) {
 				evMu.Lock()
 				allEvents = append(allEvents, ev)
 				evMu.Unlock()
-				if ev["type"] == "turn_end" {
+				if ev.Type == "turn_end" {
 					doneCh <- ev
 				}
 			})
@@ -152,13 +152,13 @@ done
 
 			// Step 1: Layer 0 yields awaiting_tool.
 			k.Run()
-			var ev1 map[string]any
+			var ev1 kernel.Event
 			select {
 			case ev1 = <-doneCh:
 			case <-time.After(5 * time.Second):
 				t.Fatal("timed out waiting for awaiting_tool turn_end")
 			}
-			if ev1["status"] != "awaiting_tool" {
+			if ev1.Status != "awaiting_tool" {
 				t.Fatalf("expected awaiting_tool, got %#v", ev1)
 			}
 			pending := k.PendingToolUses()
@@ -186,13 +186,13 @@ done
 
 			// Step 3: Layer 0 completes turn.
 			k.Run()
-			var ev2 map[string]any
+			var ev2 kernel.Event
 			select {
 			case ev2 = <-doneCh:
 			case <-time.After(5 * time.Second):
 				t.Fatal("timed out waiting for completed turn_end")
 			}
-			if ev2["status"] != "completed" {
+			if ev2.Status != "completed" {
 				t.Fatalf("expected completed, got %#v", ev2)
 			}
 
@@ -200,11 +200,11 @@ done
 			sawToolName := false
 			evMu.Lock()
 			for _, ev := range allEvents {
-				if ev["type"] == "delta" && ev["block_type"] == trace.BlockToolUse {
-					if ev["tool_name"] == "prog_tool" && ev["tool_use_id"] == "call_ux" {
+				if ev.Type == "delta" && ev.BlockType == trace.BlockToolUse {
+					if ev.ToolName == "prog_tool" && ev.ToolUseID == "call_ux" {
 						sawToolName = true
 					}
-					if txt, ok := ev["text"].(string); ok {
+					if ev.Text != "" { txt := ev.Text
 						toolArgBuf.WriteString(txt)
 					}
 				}
@@ -424,6 +424,6 @@ func TestLayer1ControlEnvelopeAndInjectionEscaping(t *testing.T) {
 	}
 }
 
-type funcSink func(map[string]any)
+type funcSink func(kernel.Event)
 
-func (f funcSink) Emit(ev map[string]any) { f(ev) }
+func (f funcSink) Emit(ev kernel.Event) { f(ev) }

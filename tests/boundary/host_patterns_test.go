@@ -85,11 +85,11 @@ func TestHostPatternsConcurrentSessionsAndHeartbeatRollback(t *testing.T) {
 		eng, ready, err := relay.Open(relay.OpenOptions{
 			ProfileDir: profDir,
 			SessionDir: filepath.Join(sessRoot, sessKey),
-			Egress: relay.SinkFunc(func(ev map[string]any) {
-				if ev["type"] == "delta" && ev["block_type"] == "text" {
-					if s, ok := ev["text"].(string); ok {
+			Egress: relay.SinkFunc(func(ev relay.Event) {
+				if ev.Type == "delta" && ev.BlockType == "text" {
+					if ev.Text != "" {
 						bufMu.Lock()
-						reply.WriteString(s)
+						reply.WriteString(ev.Text)
 						bufMu.Unlock()
 					}
 				}

@@ -95,8 +95,8 @@ func TestOpenAIChatNonStreamingJSONFallback(t *testing.T) {
 	defer log.Close()
 
 	var mu sync.Mutex
-	var events []map[string]any
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
+	var events []kernel.Event
+	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
 		mu.Lock()
 		events = append(events, ev)
 		mu.Unlock()
@@ -137,8 +137,8 @@ func TestOpenAIChatNonStreamingJSONFallback(t *testing.T) {
 	defer mu.Unlock()
 	var sawText bool
 	for _, ev := range events {
-		if ev["type"] == "delta" && ev["block_type"] == "text" {
-			if s, _ := ev["text"].(string); strings.Contains(s, "nonstream_ok_42") {
+		if ev.Type == "delta" && ev.BlockType == "text" {
+			if strings.Contains(ev.Text, "nonstream_ok_42") {
 				sawText = true
 			}
 		}

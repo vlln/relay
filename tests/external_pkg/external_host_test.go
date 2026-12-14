@@ -85,28 +85,22 @@ func TestExternalModulePkgRelayContract(t *testing.T) {
 	var mu sync.Mutex
 	var sawNormalizedPending, sawNormalizedUsage bool
 	var lastLeafID string
-	sink := relay.SinkFunc(func(ev map[string]any) {
+	sink := relay.SinkFunc(func(ev relay.Event) {
 		mu.Lock()
 		defer mu.Unlock()
-		switch ev["type"] {
+		switch ev.Type {
 		case "trace":
-			if entry, ok := ev["entry"].(map[string]any); ok {
-				if id, ok := entry["id"].(string); ok && id != "" {
-					lastLeafID = id
+			if ev.Entry != nil {
+				if ev.Entry.ID != "" {
+					lastLeafID = ev.Entry.ID
 				}
-				if u, ok := entry["usage"].(map[string]any); ok {
-					if inp, _ := u["input"].(float64); inp == 42 {
-						sawNormalizedUsage = true
-					}
+				if ev.Entry.Usage != nil && ev.Entry.Usage.Input == 42 {
+					sawNormalizedUsage = true
 				}
 			}
 		case "turn_end":
-			if ev["status"] == "awaiting_tool" {
-				if arr, ok := ev["pending_tool_uses"].([]any); ok && len(arr) == 1 {
-					if m, ok := arr[0].(map[string]any); ok && m["id"] == "tc_ext_1" {
-						sawNormalizedPending = true
-					}
-				}
+			if ev.Status == "awaiting_tool" && len(ev.PendingToolUses) == 1 && ev.PendingToolUses[0].ID == "tc_ext_1" {
+				sawNormalizedPending = true
 			}
 		}
 	})
@@ -227,12 +221,10 @@ func TestExternalModuleBudgetCompactionAndNonStreamOpenAI(t *testing.T) {
 	eng, _, err := relay.Open(relay.OpenOptions{
 		ProfileDir: profDir,
 		SessionDir: filepath.Join(tmp, "sess"),
-		Egress: relay.SinkFunc(func(ev map[string]any) {
-			if ev["type"] == "turn_end" {
+		Egress: relay.SinkFunc(func(ev relay.Event) {
+			if ev.Type == "turn_end" && ev.ActiveLeafID != nil {
 				mu.Lock()
-				if id, ok := ev["active_leaf_id"].(string); ok {
-					leafID = id
-				}
+				leafID = *ev.ActiveLeafID
 				mu.Unlock()
 			}
 		}),

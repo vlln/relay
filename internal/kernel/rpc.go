@@ -19,7 +19,9 @@ type jsonlSink struct {
 
 func NewJSONLSink(w io.Writer) EgressSink { return &jsonlSink{w: w} }
 
-func (s *jsonlSink) Emit(event map[string]any) {
+func (s *jsonlSink) Emit(event Event) { s.EmitRaw(event) }
+
+func (s *jsonlSink) EmitRaw(event any) {
 	b, err := json.Marshal(event)
 	if err != nil {
 		return
@@ -55,7 +57,7 @@ func (k *Kernel) ServeRPC(in io.Reader) {
 	if pending := k.PendingToolUses(); len(pending) > 0 {
 		ready["pending_tool_uses"] = pending
 	}
-	k.emit(ready)
+	k.emitRaw(ready)
 	br := bufio.NewReaderSize(in, 64*1024)
 	for {
 		line, err := br.ReadString('\n')
@@ -162,13 +164,19 @@ func (k *Kernel) emitAck(id, verb string, extra map[string]any) {
 	for key, val := range extra {
 		ev[key] = val
 	}
-	k.emit(ev)
+	k.emitRaw(ev)
 }
 
 func (k *Kernel) emitError(id, code, message string) {
-	ev := map[string]any{"type": "error", "code": code, "message": message}
-	if id != "" {
-		ev["id"] = id
+	if id == "" {
+		k.emit(Event{Type: "error", Code: code, Message: message})
+		return
 	}
-	k.emit(ev)
+	k.emitRaw(map[string]any{"type": "error", "id": id, "code": code, "message": message})
+}
+
+func (k *Kernel) emitRaw(v any) {
+	if raw, ok := k.Egress.(interface{ EmitRaw(any) }); ok {
+		raw.EmitRaw(v)
+	}
 }

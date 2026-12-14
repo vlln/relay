@@ -64,11 +64,11 @@ func TestPkgRelayEmbeddedNarrowWaist(t *testing.T) {
 
 	var mu sync.Mutex
 	var reply strings.Builder
-	sink := relay.SinkFunc(func(ev map[string]any) {
-		if ev["type"] == "delta" && ev["block_type"] == "text" {
+	sink := relay.SinkFunc(func(ev relay.Event) {
+		if ev.Type == "delta" && ev.BlockType == "text" {
 			mu.Lock()
-			if s, ok := ev["text"].(string); ok {
-				reply.WriteString(s)
+			if ev.Text != "" {
+				reply.WriteString(ev.Text)
 			}
 			mu.Unlock()
 		}

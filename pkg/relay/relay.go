@@ -1,10 +1,9 @@
 // Package relay exposes Relay v3's Kolmogorov-minimal Layer 0 Core for
 // in-process Go embedding with the exact same narrow waist as `relay rpc`:
-// 4 verbs (Append*, Run, Abort, Checkout) and an EgressSink event stream.
+// 4 verbs (Append*, Run, Abort, Checkout) and a typed EgressSink event stream.
 package relay
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -15,43 +14,29 @@ import (
 	"relay/internal/trace"
 )
 
-// EgressSink receives thread-safe kernel egress events (delta, trace, turn_end, error).
+// Public narrow-waist value types (zero internal/* type leakage, zero conversion).
+type Event = kernel.Event
+type Entry = kernel.Entry
+type Block = kernel.Block
+type Usage = kernel.Usage
+type BlobRef = kernel.BlobRef
 type EgressSink = kernel.EgressSink
 
 // SinkFunc adapts a function to EgressSink.
-type SinkFunc func(event map[string]any)
+type SinkFunc func(event Event)
 
-func (f SinkFunc) Emit(event map[string]any) { f(event) }
+func (f SinkFunc) Emit(event Event) { f(event) }
 
 // ErrBusy is returned by Checkout when the kernel is actively running a turn.
 var ErrBusy = kernel.ErrBusy
 
-// Block mirrors an observation content block at the narrow-waist boundary.
-type Block struct {
-	Type      string `json:"type"`
-	Text      string `json:"text,omitempty"`
-	ToolUseID string `json:"tool_use_id,omitempty"`
-	Content   string `json:"content,omitempty"`
-	IsError   bool   `json:"is_error,omitempty"`
-	MediaType string `json:"media_type,omitempty"`
-	Data      string `json:"data,omitempty"`
-	Label     string `json:"label,omitempty"`
-}
-
-// PendingTool describes an unresolved tool_use on the active leaf.
-type PendingTool struct {
-	ID    string         `json:"id"`
-	Name  string         `json:"name"`
-	Input map[string]any `json:"input,omitempty"`
-}
-
 // ReadyInfo summarizes the opened session state (matching the RPC `ready` frame).
 type ReadyInfo struct {
-	SessionID          string        `json:"session_id"`
-	ProfileFingerprint string        `json:"profile_fingerprint"`
-	ActiveLeafID       *string       `json:"active_leaf_id"`
-	ActiveBranch       string        `json:"active_branch"`
-	PendingToolUses    []PendingTool `json:"pending_tool_uses,omitempty"`
+	SessionID          string  `json:"session_id"`
+	ProfileFingerprint string  `json:"profile_fingerprint"`
+	ActiveLeafID       *string `json:"active_leaf_id"`
+	ActiveBranch       string  `json:"active_branch"`
+	PendingToolUses    []Block `json:"pending_tool_uses,omitempty"`
 }
 
 // OpenOptions configures an embedded Relay v3 Engine.
@@ -81,11 +66,7 @@ func Open(opts OpenOptions) (*Engine, ReadyInfo, error) {
 	if err != nil {
 		return nil, ReadyInfo{}, err
 	}
-	sink := opts.Egress
-	if sink != nil {
-		sink = normalizedSink{inner: sink}
-	}
-	k := kernel.New(prof, log, provider.NewClient(prof), sink)
+	k := kernel.New(prof, log, provider.NewClient(prof), opts.Egress)
 	hdr := log.Header()
 	e := &Engine{k: k}
 	var leafPtr *string
@@ -97,7 +78,7 @@ func Open(opts OpenOptions) (*Engine, ReadyInfo, error) {
 		ProfileFingerprint: hdr.ProfileFingerprint,
 		ActiveLeafID:       leafPtr,
 		ActiveBranch:       log.ActiveBranch(),
-		PendingToolUses:    e.PendingToolUses(),
+		PendingToolUses:    k.PendingToolUses(),
 	}
 	return e, ready, nil
 }
@@ -111,24 +92,11 @@ func (e *Engine) AppendObservation(source string, ephemeral bool, blocks []Block
 	if len(blocks) == 0 {
 		return false, fmt.Errorf("observation requires non-empty blocks")
 	}
-	tblocks := make([]trace.Block, len(blocks))
-	for i, b := range blocks {
-		tblocks[i] = trace.Block{
-			Type:      b.Type,
-			Text:      b.Text,
-			ToolUseID: b.ToolUseID,
-			Content:   b.Content,
-			IsError:   b.IsError,
-			MediaType: b.MediaType,
-			Data:      b.Data,
-			Label:     b.Label,
-		}
-	}
 	return e.k.Append(trace.Entry{
 		Type:      trace.TypeObservation,
 		Source:    src,
 		Ephemeral: trace.BoolPtr(ephemeral),
-		Content:   tblocks,
+		Content:   blocks,
 	})
 }
 
@@ -165,36 +133,10 @@ func (e *Engine) Checkout(targetID *string) (*string, string, error) {
 }
 
 // PendingToolUses returns any unresolved tool_use blocks on the active leaf.
-func (e *Engine) PendingToolUses() []PendingTool {
-	raw := e.k.PendingToolUses()
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]PendingTool, len(raw))
-	for i, b := range raw {
-		out[i] = PendingTool{ID: b.ID, Name: b.Name, Input: b.Input}
-	}
-	return out
-}
+func (e *Engine) PendingToolUses() []Block { return e.k.PendingToolUses() }
 
 // WaitIdle blocks until the active kernel worker finishes.
 func (e *Engine) WaitIdle() { e.k.WaitIdle() }
 
 // Close waits for idle and closes the underlying trace log.
 func (e *Engine) Close() { e.k.Close() }
-
-type normalizedSink struct{ inner EgressSink }
-
-func (s normalizedSink) Emit(event map[string]any) {
-	switch event["type"] {
-	case "trace", "turn_end":
-		if b, err := json.Marshal(event); err == nil {
-			var norm map[string]any
-			if json.Unmarshal(b, &norm) == nil {
-				s.inner.Emit(norm)
-				return
-			}
-		}
-	}
-	s.inner.Emit(event)
-}

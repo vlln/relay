@@ -123,17 +123,12 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 			}
 			k.Run()
 			ev := sink.waitTurnEnd(t, 5*time.Second)
-			if ev["status"] != "error" {
+			if ev.Status != "error" {
 				t.Fatalf("expected status=error on truncated tool_call JSON, got %#v", ev)
 			}
 			var errMsg string
-			switch v := ev["error"].(type) {
-			case string:
-				errMsg = v
-			case *string:
-				if v != nil {
-					errMsg = *v
-				}
+			if ev.Error != nil {
+				errMsg = *ev.Error
 			}
 			if !strings.Contains(errMsg, "malformed tool_call arguments JSON") {
 				t.Fatalf("expected malformed tool_call arguments JSON error, got %q", errMsg)
@@ -152,7 +147,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 			// Next turn recovers cleanly.
 			k.Run()
 			ev2 := sink.waitTurnEnd(t, 5*time.Second)
-			if ev2["status"] != "completed" {
+			if ev2.Status != "completed" {
 				t.Fatalf("expected clean recovery on next run, got %#v", ev2)
 			}
 		})

@@ -159,7 +159,7 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 
 	k.Run()
 	ev := sink.waitTurnEnd(t, 3*time.Second)
-	if ev["status"] != "completed" {
+	if ev.Status != "completed" {
 		t.Fatalf("expected clean recovery after SIGKILL orphan tool_use, got %#v", ev)
 	}
 	if !strings.Contains(capturedReq, "call_orphan") || !strings.Contains(capturedReq, "interrupted") {

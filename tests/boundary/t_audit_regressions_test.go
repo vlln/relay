@@ -48,9 +48,9 @@ func TestAudit_AwaitingToolDefersMailboxPreservingToolResult(t *testing.T) {
 	}
 	defer log.Close()
 
-	doneCh := make(chan map[string]any, 2)
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
-		if ev["type"] == "turn_end" {
+	doneCh := make(chan kernel.Event, 2)
+	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+		if ev.Type == "turn_end" {
 			doneCh <- ev
 		}
 	}))
@@ -68,7 +68,7 @@ func TestAudit_AwaitingToolDefersMailboxPreservingToolResult(t *testing.T) {
 	close(releaseStream)
 
 	ev := <-doneCh
-	if ev["status"] != "awaiting_tool" {
+	if ev.Status != "awaiting_tool" {
 		t.Fatalf("expected awaiting_tool, got %#v", ev)
 	}
 	// PendingToolUses must still see tc_1 (active leaf MUST be action(tool_use), not URGENT_INTERJECTION).
@@ -228,9 +228,9 @@ func TestAudit_OpenAIReasoningAbortSeparatesBlocks(t *testing.T) {
 	}
 	defer log.Close()
 
-	doneCh := make(chan map[string]any, 1)
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
-		if ev["type"] == "turn_end" {
+	doneCh := make(chan kernel.Event, 1)
+	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+		if ev.Type == "turn_end" {
 			doneCh <- ev
 		}
 	}))

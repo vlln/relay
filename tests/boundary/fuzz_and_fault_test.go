@@ -170,9 +170,9 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 		}
 		defer log.Close()
 
-		doneCh := make(chan map[string]any, 4)
-		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev map[string]any) {
-			if ev["type"] == "turn_end" {
+		doneCh := make(chan kernel.Event, 4)
+		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+			if ev.Type == "turn_end" {
 				doneCh <- ev
 			}
 		}))
@@ -190,7 +190,7 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 				}
 			}
 			k.Run()
-			var ev map[string]any
+			var ev kernel.Event
 			select {
 			case ev = <-doneCh:
 			case <-time.After(5 * time.Second):
@@ -200,7 +200,7 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 			if i%2 == 0 {
 				wantStatus = "error"
 			}
-			if ev["status"] != wantStatus {
+			if ev.Status != wantStatus {
 				t.Fatalf("round %d: want status=%s, got %#v", i, wantStatus, ev)
 			}
 			// Verify projection remains valid after every single fault and recovery.
@@ -291,7 +291,7 @@ for line in sys.stdin:
 		}
 		t.Cleanup(func() { _ = os.Chmod(recordsDir, 0o755) })
 
-		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(map[string]any) {}))
+		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(kernel.Event) {}))
 		_, err = k.Append(trace.Entry{
 			Type:    trace.TypeObservation,
 			Source:  trace.SourceUser,
