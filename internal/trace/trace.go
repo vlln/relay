@@ -339,6 +339,7 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 	}
 
 	var lastActionToolUseIDs map[string]bool
+	var pendingMissing []Block
 	for i, e := range window {
 		switch e.Type {
 		case TypeObservation:
@@ -353,6 +354,10 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 						valid = append(valid, b)
 					}
 				}
+				if len(pendingMissing) > 0 {
+					valid = append(valid, pendingMissing...)
+					pendingMissing = nil
+				}
 				blocks = valid
 			}
 			if len(blocks) > 0 {
@@ -361,6 +366,7 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 			lastActionToolUseIDs = nil
 		case TypeAction:
 			lastActionToolUseIDs = nil
+			pendingMissing = nil
 			if len(e.Content) > 0 {
 				messages = appendMessage(messages, "assistant", e.Content)
 				for _, b := range e.Content {
@@ -371,9 +377,16 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 						lastActionToolUseIDs[b.ID] = true
 					}
 				}
-				if missing := missingToolResults(e.Content, window[i+1:]); len(missing) > 0 {
-					messages = appendMessage(messages, "user", missing)
-					lastActionToolUseIDs = nil
+				if len(lastActionToolUseIDs) > 0 {
+					missing, hasNextTool := missingToolResults(e.Content, window[i+1:])
+					if !hasNextTool {
+						if len(missing) > 0 {
+							messages = appendMessage(messages, "user", missing)
+						}
+						lastActionToolUseIDs = nil
+					} else {
+						pendingMissing = missing
+					}
 				}
 			}
 		}
@@ -385,14 +398,22 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 	}
 }
 
-func missingToolResults(actionBlocks []Block, rest []Entry) []Block {
+func missingToolResults(actionBlocks []Block, rest []Entry) ([]Block, bool) {
 	answered := map[string]bool{}
-	if len(rest) > 0 && rest[0].Type == TypeObservation && rest[0].Source == SourceTool {
-		for _, b := range rest[0].Content {
-			if b.Type == BlockToolResult {
-				answered[b.ToolUseID] = true
+	hasNextTool := false
+	for _, r := range rest {
+		if r.Type == TypeCompaction {
+			continue
+		}
+		if r.Type == TypeObservation && r.Source == SourceTool {
+			hasNextTool = true
+			for _, b := range r.Content {
+				if b.Type == BlockToolResult {
+					answered[b.ToolUseID] = true
+				}
 			}
 		}
+		break
 	}
 	var synth []Block
 	for _, b := range actionBlocks {
@@ -400,7 +421,7 @@ func missingToolResults(actionBlocks []Block, rest []Entry) []Block {
 			synth = append(synth, Block{Type: BlockToolResult, ToolUseID: b.ID, Content: "interrupted", IsError: true})
 		}
 	}
-	return synth
+	return synth, hasNextTool
 }
 
 func projectObservationBlocks(e Entry) []Block {

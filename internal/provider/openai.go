@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"relay/internal/trace"
@@ -60,7 +61,11 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 			case trace.BlockText:
 				textParts = append(textParts, b.Text)
 			case trace.BlockToolUse:
-				argBytes, _ := json.Marshal(b.Input)
+				inp := b.Input
+				if inp == nil {
+					inp = map[string]any{}
+				}
+				argBytes, _ := json.Marshal(inp)
 				toolCalls = append(toolCalls, map[string]any{
 					"id": b.ID, "type": "function",
 					"function": map[string]any{"name": b.Name, "arguments": string(argBytes)},
@@ -111,7 +116,7 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	var textBuf, thinkBuf strings.Builder
 	type pendingCall struct{ id, name, args string }
 	calls := make(map[int]*pendingCall)
-	maxCallIdx, sawDone := -1, false
+	sawDone := false
 
 	err = readSSE(resp.Body, func(_ string, data string) error {
 		if data == "[DONE]" {
@@ -145,15 +150,12 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 		}
 		if txt, ok := delta["content"].(string); ok && txt != "" {
 			textBuf.WriteString(txt)
-			emitDelta(onDelta, 0, trace.BlockText, txt)
+			emitDelta(onDelta, 1, trace.BlockText, txt)
 		}
 		if tcs, ok := delta["tool_calls"].([]any); ok {
 			for _, rawTC := range tcs {
 				tc, _ := rawTC.(map[string]any)
 				idx := intFromAny(tc["index"])
-				if idx > maxCallIdx {
-					maxCallIdx = idx
-				}
 				pc := calls[idx]
 				if pc == nil {
 					pc = &pendingCall{}
@@ -192,16 +194,20 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	if textBuf.Len() > 0 {
 		result.Content = append(result.Content, trace.Block{Type: trace.BlockText, Text: textBuf.String()})
 	}
-	for i := 0; i <= maxCallIdx; i++ {
-		if pc, ok := calls[i]; ok {
-			inp, err := parseArgsJSON(pc.args)
-			if err != nil {
-				return ActionResult{}, fmt.Errorf("openai_chat tool %q (finish_reason=%q): %w", pc.name, result.StopReason, err)
-			}
-			result.Content = append(result.Content, trace.Block{
-				Type: trace.BlockToolUse, ID: pc.id, Name: pc.name, Input: inp,
-			})
+	callIdxs := make([]int, 0, len(calls))
+	for i := range calls {
+		callIdxs = append(callIdxs, i)
+	}
+	sort.Ints(callIdxs)
+	for _, i := range callIdxs {
+		pc := calls[i]
+		inp, err := parseArgsJSON(pc.args)
+		if err != nil {
+			return ActionResult{}, fmt.Errorf("openai_chat tool %q (finish_reason=%q): %w", pc.name, result.StopReason, err)
 		}
+		result.Content = append(result.Content, trace.Block{
+			Type: trace.BlockToolUse, ID: pc.id, Name: pc.name, Input: inp,
+		})
 	}
 	return result, nil
 }
@@ -229,7 +235,11 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 			case trace.BlockText:
 				inputItems = append(inputItems, map[string]any{"type": "message", "role": "assistant", "content": b.Text})
 			case trace.BlockToolUse:
-				argBytes, _ := json.Marshal(b.Input)
+				inp := b.Input
+				if inp == nil {
+					inp = map[string]any{}
+				}
+				argBytes, _ := json.Marshal(inp)
 				inputItems = append(inputItems, map[string]any{"type": "function_call", "call_id": b.ID, "name": b.Name, "arguments": string(argBytes)})
 			}
 		}
@@ -266,6 +276,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 	var textBuf, thinkBuf strings.Builder
 	type pendingFC struct{ callID, name, args string }
 	fcs := make(map[string]*pendingFC)
+	fcIdx := make(map[string]int)
 	var fcOrder []string
 	sawCompleted := false
 
@@ -279,6 +290,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 		if fc == nil {
 			fc = &pendingFC{}
 			fcs[itemID] = fc
+			fcIdx[itemID] = len(fcOrder)
 			fcOrder = append(fcOrder, itemID)
 		}
 		if callID != "" {
@@ -306,7 +318,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 		case "response.output_text.delta":
 			d, _ := ev["delta"].(string)
 			textBuf.WriteString(d)
-			emitDelta(onDelta, 0, trace.BlockText, d)
+			emitDelta(onDelta, 1, trace.BlockText, d)
 		case "response.reasoning_summary_text.delta":
 			d, _ := ev["delta"].(string)
 			thinkBuf.WriteString(d)
@@ -314,8 +326,12 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 		case "response.output_item.added", "response.output_item.done":
 			if item, ok := ev["item"].(map[string]any); ok && item["type"] == "function_call" {
 				fc := upsertFC(item)
+				itemID, _ := item["id"].(string)
+				if itemID == "" {
+					itemID = fc.callID
+				}
 				if t == "response.output_item.added" {
-					emitToolDelta(onDelta, len(fcOrder)-1, fc.callID, fc.name, "")
+					emitToolDelta(onDelta, fcIdx[itemID], fc.callID, fc.name, "")
 				}
 			}
 		case "response.function_call_arguments.delta":
@@ -324,7 +340,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 				d, _ := ev["delta"].(string)
 				fc.args += d
 				if d != "" {
-					emitToolDelta(onDelta, len(fcOrder)-1, fc.callID, fc.name, d)
+					emitToolDelta(onDelta, fcIdx[itemID], fc.callID, fc.name, d)
 				}
 			}
 		case "response.completed":

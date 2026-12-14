@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 )
@@ -77,7 +76,9 @@ func (p *residentProcess) ensureStartedLocked() error {
 	for k, v := range p.cfg.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
-	cmd.Stderr = io.Discard
+	// Leave cmd.Stderr = nil so Go binds /dev/null directly instead of creating a pipe
+	// that could block cmd.Wait() if a detached grandchild inherits FD 2.
+	cmd.Stderr = nil
 	setProcGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -111,10 +112,11 @@ func (p *residentProcess) cleanupLocked() {
 	p.cmd, p.stdin, p.stdout, p.waitDone = nil, nil, nil, nil
 }
 
-func (p *residentProcess) call(ctx context.Context, callID, name string, input map[string]any, onProgress func(string)) (string, bool, error) {
+func (p *residentProcess) call(parentCtx context.Context, callID, name string, input map[string]any, onProgress func(string)) (string, bool, error) {
+	callCtx := parentCtx
+	var cancel context.CancelFunc
 	if p.cfg.TimeoutMs > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(p.cfg.TimeoutMs)*time.Millisecond)
+		callCtx, cancel = context.WithTimeout(parentCtx, time.Duration(p.cfg.TimeoutMs)*time.Millisecond)
 		defer cancel()
 	}
 	p.mu.Lock()
@@ -154,11 +156,15 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 				finalCh <- readResult{err: fmt.Errorf("invalid tool response JSON: %w", uerr)}
 				return
 			}
+			// Drop stale frames from any previously cancelled call_id to prevent stream desync.
+			if resp.CallID != "" && resp.CallID != callID {
+				continue
+			}
 			if resp.Type == "progress" {
 				if onProgress != nil && resp.Chunk != "" {
 					select {
 					case progressCh <- resp.Chunk:
-					case <-ctx.Done():
+					case <-callCtx.Done():
 					}
 				}
 				continue
@@ -173,25 +179,50 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 		grace = time.Duration(p.cfg.CancelGraceMs) * time.Millisecond
 	}
 
+	handleFinal := func(rr readResult) (string, bool, error) {
+		for chunk := range progressCh {
+			if onProgress != nil {
+				onProgress(chunk)
+			}
+		}
+		if rr.err != nil {
+			// Always kill and resync on read errors or malformed JSON so stray output cannot desync future calls.
+			p.cleanupLocked()
+			return fmt.Sprintf("tool read failed: %v", rr.err), true, nil
+		}
+		return rr.resp.Content, rr.resp.IsError, nil
+	}
+
 	for {
 		select {
-		case <-ctx.Done():
-			// LSP-style soft cancel first: stateful tools (PTY/browser/LSP) can cancel just this call_id
-			// without losing their long-lived process state. Fallback to killProcGroup after grace period.
-			if cancelBytes, merr := json.Marshal(extRequest{Type: "cancel", CallID: callID}); merr == nil && p.stdin != nil {
-				_, _ = p.stdin.Write(append(cancelBytes, '\n'))
-			}
+		case <-callCtx.Done():
+			// Avoid writing a late cancel if the final response already arrived.
 			select {
-			case <-finalCh:
-				// Stateful tool cleanly acknowledged cancel; keep process alive!
-			case <-time.After(grace):
-				p.cleanupLocked()
-				<-finalCh
+			case rr := <-finalCh:
+				if rr.err != nil {
+					p.cleanupLocked()
+				}
+			default:
+				// LSP-style soft cancel first: stateful tools (PTY/browser/LSP) can cancel just this call_id
+				// without losing their long-lived process state. Fallback to killProcGroup after grace period.
+				if cancelBytes, merr := json.Marshal(extRequest{Type: "cancel", CallID: callID}); merr == nil && p.stdin != nil {
+					_, _ = p.stdin.Write(append(cancelBytes, '\n'))
+				}
+				select {
+				case rr := <-finalCh:
+					if rr.err != nil {
+						// Tool closed stdout or emitted invalid JSON during cancel; tear down cleanly.
+						p.cleanupLocked()
+					}
+				case <-time.After(grace):
+					p.cleanupLocked()
+					<-finalCh
+				}
 			}
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if parentCtx.Err() == nil && errors.Is(callCtx.Err(), context.DeadlineExceeded) {
 				return fmt.Sprintf("tool timed out after %dms", p.cfg.TimeoutMs), true, nil
 			}
-			return "aborted", true, ctx.Err()
+			return "aborted", true, parentCtx.Err()
 
 		case chunk, ok := <-progressCh:
 			if ok && onProgress != nil {
@@ -199,19 +230,7 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 			}
 
 		case rr := <-finalCh:
-			for chunk := range progressCh {
-				if onProgress != nil {
-					onProgress(chunk)
-				}
-			}
-			if rr.err != nil {
-				if strings.HasPrefix(rr.err.Error(), "invalid tool response JSON:") {
-					return rr.err.Error(), true, nil
-				}
-				p.cleanupLocked()
-				return fmt.Sprintf("tool read failed: %v", rr.err), true, nil
-			}
-			return rr.resp.Content, rr.resp.IsError, nil
+			return handleFinal(rr)
 		}
 	}
 }

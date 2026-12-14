@@ -134,6 +134,13 @@ func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve 
 		}
 		if approve != nil {
 			allowed, reason := approve(ctx, tc)
+			if ctx.Err() != nil {
+				aborted = true
+				for _, rem := range toolUses[i:] {
+					results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: rem.ID, Content: "aborted", IsError: true})
+				}
+				break
+			}
 			if !allowed {
 				if reason == "" {
 					reason = "denied by user"

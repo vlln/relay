@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 
 	"relay/internal/trace"
 )
@@ -22,11 +23,12 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 			case trace.BlockText:
 				blocks = append(blocks, map[string]any{"type": "text", "text": b.Text})
 			case trace.BlockThinking:
-				tb := map[string]any{"type": "thinking", "thinking": b.Text}
-				if b.Signature != "" {
-					tb["signature"] = b.Signature
+				// Anthropic requires a valid cryptographic signature on thinking blocks;
+				// omit unsigned thinking blocks (e.g. stripped during relay fork).
+				if b.Signature == "" {
+					continue
 				}
-				blocks = append(blocks, tb)
+				blocks = append(blocks, map[string]any{"type": "thinking", "thinking": b.Text, "signature": b.Signature})
 			case trace.BlockToolUse:
 				inp := b.Input
 				if inp == nil {
@@ -36,6 +38,9 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 			case trace.BlockToolResult:
 				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": b.ToolUseID, "content": b.Content, "is_error": b.IsError})
 			}
+		}
+		if len(blocks) == 0 {
+			continue
 		}
 		msgs = append(msgs, map[string]any{"role": m.Role, "content": blocks})
 	}
@@ -81,7 +86,6 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 	var hasUsage, sawStop bool
 	blocks := make(map[int]*trace.Block)
 	jsonBufs := make(map[int]string)
-	maxIdx := -1
 
 	err = readSSE(resp.Body, func(_, data string) error {
 		var ev map[string]any
@@ -99,9 +103,6 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 			}
 		case "content_block_start":
 			idx := intFromAny(ev["index"])
-			if idx > maxIdx {
-				maxIdx = idx
-			}
 			cb, _ := ev["content_block"].(map[string]any)
 			bt, _ := cb["type"].(string)
 			b := &trace.Block{Type: bt}
@@ -165,17 +166,21 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 	if !sawStop {
 		return ActionResult{}, fmt.Errorf("anthropic stream ended prematurely: %w", io.ErrUnexpectedEOF)
 	}
-	for i := 0; i <= maxIdx; i++ {
-		if b, ok := blocks[i]; ok {
-			if b.Type == trace.BlockToolUse {
-				inp, err := parseArgsJSON(jsonBufs[i])
-				if err != nil {
-					return ActionResult{}, fmt.Errorf("anthropic tool %q (stop_reason=%q): %w", b.Name, result.StopReason, err)
-				}
-				b.Input = inp
+	idxs := make([]int, 0, len(blocks))
+	for i := range blocks {
+		idxs = append(idxs, i)
+	}
+	sort.Ints(idxs)
+	for _, i := range idxs {
+		b := blocks[i]
+		if b.Type == trace.BlockToolUse {
+			inp, err := parseArgsJSON(jsonBufs[i])
+			if err != nil {
+				return ActionResult{}, fmt.Errorf("anthropic tool %q (stop_reason=%q): %w", b.Name, result.StopReason, err)
 			}
-			result.Content = append(result.Content, *b)
+			b.Input = inp
 		}
+		result.Content = append(result.Content, *b)
 	}
 	if hasUsage {
 		usage.TotalTokens = usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -166,9 +167,13 @@ func cmdProject(args []string) error {
 	if err != nil {
 		return err
 	}
-	log, err := trace.Open(filepath.Join(*sessionDir, "events.jsonl"))
+	eventsPath := filepath.Join(*sessionDir, "events.jsonl")
+	log, err := trace.Open(eventsPath)
 	if err != nil {
 		return err
+	}
+	if hdr := log.Header(); hdr.ProfileFingerprint != "" && prof.Fingerprint != hdr.ProfileFingerprint {
+		return fmt.Errorf("profile fingerprint mismatch: profile=%s session=%s", prof.Fingerprint, hdr.ProfileFingerprint)
 	}
 	target := *entryID
 	if target == "" {
@@ -184,12 +189,25 @@ func cmdProject(args []string) error {
 		return enc.Encode(trace.Project(prof, path))
 	case "dataset":
 		hdr := log.Header()
-		passedBoundary := hdr.ForkBoundary == nil || *hdr.ForkBoundary == ""
+		inherited := make(map[string]bool)
+		if hdr.ForkBoundary != nil && *hdr.ForkBoundary != "" {
+			if rawLines, rerr := os.ReadFile(eventsPath); rerr == nil {
+				for _, ln := range bytes.Split(rawLines, []byte("\n")) {
+					var ent trace.Entry
+					if json.Unmarshal(ln, &ent) == nil && ent.ID != "" {
+						inherited[ent.ID] = true
+						if ent.ID == *hdr.ForkBoundary {
+							break
+						}
+					}
+				}
+			}
+		}
 		for i, e := range path {
 			if e.Type == trace.TypeAction {
-				mask := 0
-				if passedBoundary {
-					mask = 1
+				mask := 1
+				if inherited[e.ID] {
+					mask = 0
 				}
 				row := map[string]any{
 					"session_id":                 hdr.ID,
@@ -203,9 +221,6 @@ func cmdProject(args []string) error {
 				if err := enc.Encode(row); err != nil {
 					return err
 				}
-			}
-			if !passedBoundary && hdr.ForkBoundary != nil && e.ID == *hdr.ForkBoundary {
-				passedBoundary = true
 			}
 		}
 		return nil

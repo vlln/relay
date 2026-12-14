@@ -55,10 +55,46 @@ func Build(srcDir, outDir string) (BuildResult, error) {
 				merged.Name = sm.Name
 			}
 			if sm.Provider != nil {
-				merged.Provider = *sm.Provider
+				if sm.Provider.Protocol != "" {
+					merged.Provider.Protocol = sm.Provider.Protocol
+				}
+				if sm.Provider.BaseURL != "" {
+					merged.Provider.BaseURL = sm.Provider.BaseURL
+				}
+				if sm.Provider.APIKeyEnv != "" {
+					merged.Provider.APIKeyEnv = sm.Provider.APIKeyEnv
+				}
+				if sm.Provider.Model != "" {
+					merged.Provider.Model = sm.Provider.Model
+				}
+				if len(sm.Provider.Headers) > 0 {
+					if merged.Provider.Headers == nil {
+						merged.Provider.Headers = make(map[string]string)
+					}
+					for k, v := range sm.Provider.Headers {
+						merged.Provider.Headers[k] = v
+					}
+				}
 			}
 			if sm.Options != nil {
-				merged.Options = *sm.Options
+				if sm.Options.MaxTokens != 0 {
+					merged.Options.MaxTokens = sm.Options.MaxTokens
+				}
+				if sm.Options.Temperature != nil {
+					merged.Options.Temperature = sm.Options.Temperature
+				}
+				if sm.Options.TopP != nil {
+					merged.Options.TopP = sm.Options.TopP
+				}
+				if len(sm.Options.StopSequences) > 0 {
+					merged.Options.StopSequences = sm.Options.StopSequences
+				}
+				if sm.Options.Reasoning != nil {
+					merged.Options.Reasoning = sm.Options.Reasoning
+				}
+				if sm.Options.TimeoutMs != 0 {
+					merged.Options.TimeoutMs = sm.Options.TimeoutMs
+				}
 			}
 			if len(sm.Tools) > 0 {
 				merged.Tools = sm.Tools

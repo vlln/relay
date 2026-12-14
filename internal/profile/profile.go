@@ -75,7 +75,9 @@ func Load(dir string) (*EffectiveProfile, error) {
 		return nil, fmt.Errorf("read manifest.json: %w", err)
 	}
 	var m Manifest
-	if err := json.Unmarshal(manifestBytes, &m); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(manifestBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
 		return nil, fmt.Errorf("parse manifest.json: %w", err)
 	}
 	if err := validateManifest(&m); err != nil {

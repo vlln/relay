@@ -73,6 +73,8 @@ func (k *Kernel) PendingToolUses() []trace.Block {
 }
 
 // Append enqueues an observation or compaction entry. Never returns ErrBusy.
+// When Idle with a tool observation arriving after awaiting_tool, commits tool_result first
+// and then flushes any deferred mailbox entries to preserve tool_use -> tool_result adjacency.
 func (k *Kernel) Append(entry trace.Entry) (bool, error) {
 	if entry.Type != trace.TypeObservation && entry.Type != trace.TypeCompaction {
 		return false, fmt.Errorf("append only accepts observation or compaction, got %q", entry.Type)
@@ -83,7 +85,12 @@ func (k *Kernel) Append(entry trace.Entry) (bool, error) {
 		k.mu.Unlock()
 		return true, nil
 	}
-	committed, err := k.Log.Append(entry)
+	batch := []trace.Entry{entry}
+	if entry.Type == trace.TypeObservation && entry.Source == trace.SourceTool && len(k.mailbox) > 0 {
+		batch = append(batch, k.mailbox...)
+		k.mailbox = nil
+	}
+	committed, err := k.Log.Append(batch...)
 	k.mu.Unlock()
 	if err != nil {
 		return false, err
@@ -163,17 +170,23 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 
 	finish := func(status string, pendingTools []trace.Block, errMsg *string) {
 		k.mu.Lock()
-		remaining := k.mailbox
-		k.mailbox = nil
 		var committed []trace.Entry
-		if len(remaining) > 0 {
-			committed, _ = k.Log.Append(remaining...)
+		var drainErr error
+		// Never drain deferred mailbox entries on awaiting_tool: tool_use -> tool_result
+		// adjacency must be preserved until the host appends observation(source="tool").
+		if status != "awaiting_tool" && len(k.mailbox) > 0 {
+			remaining := k.mailbox
+			k.mailbox = nil
+			committed, drainErr = k.Log.Append(remaining...)
 		}
 		k.running, k.runRequested, k.cancelCurrent = false, false, nil
 		leaf := k.Log.ActiveLeafID()
 		k.mu.Unlock()
 
 		k.emitTrace(committed)
+		if drainErr != nil {
+			k.emit(map[string]any{"type": "error", "code": "storage_error", "message": drainErr.Error()})
+		}
 		ev := map[string]any{
 			"type":           "turn_end",
 			"status":         status,
@@ -211,13 +224,14 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 
 		// Pure deterministic projection & streaming inference.
 		req := trace.Project(k.Profile, k.Log.ActivePath())
-		partials := make(map[int]*partialBlock)
+		partials := make(map[partialKey]*partialBlock)
 		res, err := k.Provider.Stream(ctx, req, func(d provider.Delta) {
 			if d.BlockType == trace.BlockText || d.BlockType == trace.BlockThinking {
-				pb := partials[d.BlockIndex]
+				pk := partialKey{idx: d.BlockIndex, blockType: d.BlockType}
+				pb := partials[pk]
 				if pb == nil {
 					pb = &partialBlock{blockType: d.BlockType}
-					partials[d.BlockIndex] = pb
+					partials[pk] = pb
 				}
 				pb.buf.WriteString(d.Text)
 			}
@@ -277,17 +291,26 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		remaining := k.mailbox
 		k.mailbox = nil
 		var trailing []trace.Entry
+		var drainErr error
 		if len(remaining) > 0 {
-			trailing, _ = k.Log.Append(remaining...)
+			trailing, drainErr = k.Log.Append(remaining...)
 		}
 		k.running, k.runRequested, k.cancelCurrent = false, false, nil
 		leaf := k.Log.ActiveLeafID()
 		k.mu.Unlock()
 
 		k.emitTrace(trailing)
+		if drainErr != nil {
+			k.emit(map[string]any{"type": "error", "code": "storage_error", "message": drainErr.Error()})
+		}
 		k.emit(map[string]any{"type": "turn_end", "status": "completed", "active_leaf_id": nullableID(leaf), "error": nil})
 		return
 	}
+}
+
+type partialKey struct {
+	idx       int
+	blockType string
 }
 
 type partialBlock struct {
@@ -295,18 +318,27 @@ type partialBlock struct {
 	buf       strings.Builder
 }
 
-func collectPartialBlocks(partials map[int]*partialBlock) []trace.Block {
+func collectPartialBlocks(partials map[partialKey]*partialBlock) []trace.Block {
 	if len(partials) == 0 {
 		return nil
 	}
-	idxs := make([]int, 0, len(partials))
-	for i := range partials {
-		idxs = append(idxs, i)
+	keys := make([]partialKey, 0, len(partials))
+	for k := range partials {
+		keys = append(keys, k)
 	}
-	sort.Ints(idxs)
-	out := make([]trace.Block, 0, len(idxs))
-	for _, i := range idxs {
-		pb := partials[i]
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].idx != keys[j].idx {
+			return keys[i].idx < keys[j].idx
+		}
+		// thinking precedes text if both share an index
+		if keys[i].blockType != keys[j].blockType {
+			return keys[i].blockType == trace.BlockThinking
+		}
+		return false
+	})
+	out := make([]trace.Block, 0, len(keys))
+	for _, k := range keys {
+		pb := partials[k]
 		if txt := pb.buf.String(); txt != "" {
 			out = append(out, trace.Block{Type: pb.blockType, Text: txt})
 		}

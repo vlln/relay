@@ -1,4 +1,5 @@
-// relay-tool-shell is a minimal reference external tool speaking the resident-jsonl contract.
+// relay-tool-shell is a minimal reference external tool speaking the resident-jsonl v3 contract
+// (including LSP-style soft cancel and live progress streaming).
 // It intentionally imports zero internal relay packages and monitors stdin EOF for
 // cross-platform cleanup even if the parent relay process is killed with SIGKILL.
 package main
@@ -16,6 +17,7 @@ import (
 )
 
 type request struct {
+	Type   string         `json:"type,omitempty"`
 	CallID string         `json:"call_id"`
 	Name   string         `json:"name"`
 	Input  map[string]any `json:"input"`
@@ -58,18 +60,30 @@ func (w *streamWriter) String() string {
 }
 
 func main() {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+
+	var activeMu sync.Mutex
+	var activeCallID string
+	var activeCancel context.CancelFunc
 
 	reqCh := make(chan request, 1)
 	go func() {
 		defer close(reqCh)
-		defer cancel() // stdin EOF (including parent SIGKILL) cancels any active command
+		defer rootCancel() // stdin EOF (including parent SIGKILL) cancels any active command
 		sc := bufio.NewScanner(os.Stdin)
 		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		for sc.Scan() {
 			var req request
 			if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+				continue
+			}
+			if req.Type == "cancel" {
+				activeMu.Lock()
+				if activeCancel != nil && (req.CallID == "" || req.CallID == activeCallID) {
+					activeCancel()
+				}
+				activeMu.Unlock()
 				continue
 			}
 			reqCh <- req
@@ -78,8 +92,21 @@ func main() {
 
 	enc := json.NewEncoder(os.Stdout)
 	for req := range reqCh {
-		content, isErr := dispatch(ctx, req.CallID, req.Name, req.Input, enc)
-		if ctx.Err() != nil {
+		callCtx, callCancel := context.WithCancel(rootCtx)
+		activeMu.Lock()
+		activeCallID = req.CallID
+		activeCancel = callCancel
+		activeMu.Unlock()
+
+		content, isErr := dispatch(callCtx, req.CallID, req.Name, req.Input, enc)
+
+		activeMu.Lock()
+		activeCallID = ""
+		activeCancel = nil
+		activeMu.Unlock()
+		callCancel()
+
+		if rootCtx.Err() != nil {
 			return
 		}
 		_ = enc.Encode(response{CallID: req.CallID, Content: content, IsError: isErr})
@@ -101,6 +128,9 @@ func dispatch(ctx context.Context, callID, name string, input map[string]any, en
 		cmd.Stdout = sw
 		cmd.Stderr = sw
 		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return "cancelled", true
+			}
 			return fmt.Sprintf("%s\nexit error: %v", sw.String(), err), true
 		}
 		return sw.String(), false

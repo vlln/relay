@@ -1,6 +1,6 @@
 // relay-compact is a minimal reference external Compaction Operator.
 // It reads egress JSONL from stdin and emits an `append(kind="compaction")` RPC frame
-// on stdout whenever an action's total_tokens exceeds --threshold.
+// on stdout whenever a completed non-tool action's total_tokens exceeds --threshold.
 // It intentionally imports zero internal relay packages.
 package main
 
@@ -21,7 +21,6 @@ func main() {
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	enc := json.NewEncoder(os.Stdout)
 
-	var lastActionID string
 	for sc.Scan() {
 		var ev map[string]any
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
@@ -34,19 +33,31 @@ func main() {
 		if entry == nil || entry["type"] != "action" {
 			continue
 		}
+		// Never emit compaction between an action(tool_use) and its pending observation(source="tool").
+		if content, ok := entry["content"].([]any); ok {
+			hasToolUse := false
+			for _, raw := range content {
+				if blk, ok := raw.(map[string]any); ok && blk["type"] == "tool_use" {
+					hasToolUse = true
+					break
+				}
+			}
+			if hasToolUse {
+				continue
+			}
+		}
 		id, _ := entry["id"].(string)
-		lastActionID = id
 		usage, _ := entry["usage"].(map[string]any)
-		if usage == nil {
+		if usage == nil || id == "" {
 			continue
 		}
 		total, _ := usage["total_tokens"].(float64)
-		if int(total) >= *threshold && lastActionID != "" {
+		if int(total) >= *threshold {
 			_ = enc.Encode(map[string]any{
 				"type":          "append",
 				"kind":          "compaction",
 				"summary":       fmt.Sprintf("%s (triggered at %d tokens)", *summary, int(total)),
-				"first_kept_id": lastActionID,
+				"first_kept_id": id,
 			})
 		}
 	}

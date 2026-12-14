@@ -174,11 +174,17 @@ func RunChat(cfg ChatConfig) error {
 		turnCancel = tcancel
 		turnMu.Unlock()
 
+		var turnErr error
 		for {
 			if err := p.send(map[string]any{"type": "run"}); err != nil {
+				turnErr = err
 				break
 			}
 			end := p.waitTurnEnd()
+			if end.Status == "closed" {
+				turnErr = fmt.Errorf("relay rpc exited unexpectedly")
+				break
+			}
 			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
 				break
 			}
@@ -202,6 +208,10 @@ func RunChat(cfg ChatConfig) error {
 		tcancel()
 		if runCtx.Err() != nil {
 			break
+		}
+		if turnErr != nil {
+			reportStatus(cfg.Out, "idle")
+			return turnErr
 		}
 		reportStatus(cfg.Out, "idle")
 	}
@@ -257,6 +267,9 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 			}
 			switch ev["type"] {
 			case "ready":
+				if pts, ok := ev["pending_tool_uses"].([]any); ok && len(pts) > 0 {
+					fmt.Fprintf(os.Stderr, "[chat] session has %d unresolved tool_use block(s) from prior run\n", len(pts))
+				}
 				select {
 				case readyCh <- struct{}{}:
 				default:
@@ -322,6 +335,7 @@ func (c *rpcClient) stop() {
 		return
 	}
 	c.closed = true
+	_, _ = c.stdin.Write([]byte(`{"type":"abort"}` + "\n"))
 	_ = c.stdin.Close()
 	c.mu.Unlock()
 	<-c.readDone

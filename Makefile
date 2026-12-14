@@ -1,29 +1,14 @@
-.PHONY: test relay-test vet relay-vet build relay-build quickstart verify-container-build verify-relay-container-build verify-image-signature
+.PHONY: test vet build build-ext
 
-IMAGE_TAG ?= relay:local
+test:
+	go test -count=1 -race ./tests/conformance/... ./tests/boundary/...
 
-test: relay-test
-
-relay-test:
-	go test ./...
-
-vet: relay-vet
-
-relay-vet:
+vet:
 	go vet ./...
 
-build: relay-build
-
-relay-build:
+build:
 	go build -o relay ./cmd/relay
 
-quickstart: build
-	./scripts/quickstart.sh
-
-verify-container-build: verify-relay-container-build
-
-verify-relay-container-build:
-	./scripts/verify-container-build.sh
-
-verify-image-signature:
-	./scripts/verify-image-signature.sh
+build-ext:
+	go build -o bin/relay-tool-shell ./ext/relay-tool-shell
+	go build -o bin/relay-compact ./ext/relay-compact
