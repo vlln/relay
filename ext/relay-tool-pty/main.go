@@ -510,7 +510,7 @@ func main() {
 		defer close(reqCh)
 		defer rootCancel()
 		sc := bufio.NewScanner(os.Stdin)
-		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 		for sc.Scan() {
 			var req request
 			if err := json.Unmarshal(sc.Bytes(), &req); err != nil {

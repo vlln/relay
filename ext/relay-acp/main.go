@@ -63,6 +63,8 @@ type acpServer struct {
 	sessionsDir string
 	toolsCfg    string
 	autoApprove bool
+	toolTimeout time.Duration
+	cancelGrace time.Duration
 
 	clientFSRead  bool
 	clientFSWrite bool
@@ -235,7 +237,7 @@ func (s *acpServer) handleInitialize(id json.RawMessage, params json.RawMessage)
 func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMCPServer) (*acpSession, error) {
 	cwd = strings.TrimSpace(cwd)
 	reg := runtime.NewRegistry()
-	reg.RegisterBuiltinsInDir(60*time.Second, cwd)
+	reg.RegisterBuiltinsInDir(s.toolTimeout, cwd)
 	reg.RegisterSkills(filepath.Join(s.profileDir, "skills"))
 
 	resolveAbs := func(p string) string {
@@ -348,8 +350,8 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 				Command:       s.mcpBin,
 				Args:          bridgeArgs,
 				Env:           envMap,
-				TimeoutMs:     60000,
-				CancelGraceMs: 300,
+				TimeoutMs:     int(s.toolTimeout.Milliseconds()),
+				CancelGraceMs: int(s.cancelGrace.Milliseconds()),
 				Tools:         toolNames,
 			})
 		}
@@ -858,7 +860,7 @@ func startRelayRPC(binPath, profileDir, sessionDir string, onDelta func(blockTyp
 	go func() {
 		defer close(r.readDone)
 		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 		for sc.Scan() {
 			raw := sc.Bytes()
 			var ev map[string]any
@@ -964,6 +966,8 @@ func main() {
 	sessionsDir := flag.String("sessions-dir", filepath.Join(os.TempDir(), "relay-acp-sessions"), "directory to store Relay session traces")
 	toolsCfg := flag.String("tools", "", "optional external resident-jsonl tools JSON config")
 	autoApprove := flag.Bool("auto-approve", false, "skip ACP session/request_permission prompts and auto-approve tools")
+	toolTimeout := flag.Duration("tool-timeout", 60*time.Second, "default timeout for built-in and session MCP tools")
+	cancelGrace := flag.Duration("cancel-grace", 300*time.Millisecond, "soft cancel grace period for session MCP tools")
 	flag.Parse()
 
 	if *profileDir == "" {
@@ -980,6 +984,8 @@ func main() {
 		sessionsDir: *sessionsDir,
 		toolsCfg:    *toolsCfg,
 		autoApprove: *autoApprove,
+		toolTimeout: *toolTimeout,
+		cancelGrace: *cancelGrace,
 		pending:     make(map[string]chan jsonRPCMsg),
 		sessions:    make(map[string]*acpSession),
 	}
@@ -987,7 +993,7 @@ func main() {
 
 	var wg sync.WaitGroup
 	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {

@@ -43,9 +43,11 @@ func NewClient(prof *profile.EffectiveProfile) *Client {
 	if prof.Manifest.Options.TimeoutMs > 0 {
 		timeout = time.Duration(prof.Manifest.Options.TimeoutMs) * time.Millisecond
 	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = timeout
 	return &Client{
 		cfg:  prof.Manifest.Provider,
-		http: &http.Client{Timeout: timeout},
+		http: &http.Client{Transport: tr},
 	}
 }
 
@@ -85,13 +87,14 @@ func (c *Client) doStreamPost(ctx context.Context, endpoint string, body any, he
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
-	for k, v := range c.cfg.Headers {
-		httpReq.Header.Set(k, v)
-	}
 	for k, v := range headers {
 		if v != "" {
 			httpReq.Header.Set(k, v)
 		}
+	}
+	// User-configured manifest provider.headers take precedence over built-in defaults.
+	for k, v := range c.cfg.Headers {
+		httpReq.Header.Set(k, v)
 	}
 	resp, err := c.http.Do(httpReq)
 	if err != nil {

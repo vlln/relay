@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"relay/internal/cli"
 	"relay/internal/compiler"
@@ -175,6 +176,7 @@ func cmdChat(args []string) error {
 	sessionDir := fs.String("session", "", "session directory")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
 	workDir := fs.String("cwd", "", "optional working directory for built-in local tools")
+	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for built-in local tools")
 	var prompt string
 	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit")
 	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
@@ -194,6 +196,7 @@ func cmdChat(args []string) error {
 		SessionDir:      *sessionDir,
 		ToolsConfigPath: *toolsCfg,
 		WorkDir:         *workDir,
+		ToolTimeout:     *toolTimeout,
 		Prompt:          prompt,
 		In:              os.Stdin,
 		Out:             os.Stdout,

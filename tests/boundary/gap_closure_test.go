@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"relay/internal/runtime"
 	"relay/internal/trace"
@@ -842,5 +843,102 @@ func TestRelayCompactCooldownAndPreserveUserTurn(t *testing.T) {
 	}
 	if emitted[0]["first_kept_id"] != "u2" || emitted[1]["first_kept_id"] != "u4" {
 		t.Fatalf("expected first_kept_id to preserve preceding user observation (u2, u4), got %v and %v", emitted[0]["first_kept_id"], emitted[1]["first_kept_id"])
+	}
+}
+
+func TestProviderHeaderOverrideAndStreamingTimeout(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := filepath.Join(tmp, "relay")
+	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
+		t.Fatalf("build relay: %v\n%s", err, string(out))
+	}
+
+	var gotAnthropicVer atomic.Value
+	var reqNum atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqNum.Add(1)
+		gotAnthropicVer.Store(r.Header.Get("anthropic-version"))
+		if n == 2 {
+			// Stall before sending response headers: must trip timeout_ms=200.
+			time.Sleep(600 * time.Millisecond)
+			return
+		}
+		// Send headers immediately, then stream SSE chunks over 450ms (> timeout_ms=200):
+		// active stream MUST NOT be killed mid-generation.
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5}}}\n\n")
+		fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		fl.Flush()
+		for i := 0; i < 3; i++ {
+			time.Sleep(150 * time.Millisecond)
+			fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok-\"}}\n\n")
+			fl.Flush()
+		}
+		fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n")
+		fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		fl.Flush()
+	}))
+	defer srv.Close()
+
+	profDir := filepath.Join(tmp, "prof")
+	_ = os.MkdirAll(profDir, 0o755)
+	manifest := fmt.Sprintf(`{
+  "version": 3, "name": "hdr-timeout",
+  "provider": {
+    "protocol":"anthropic", "base_url":%q, "api_key_env":"K", "model":"m",
+    "headers": {"anthropic-version": "2099-01-01"}
+  },
+  "options": {"max_tokens": 128, "timeout_ms": 200}
+}`, srv.URL)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(manifest), 0o644)
+
+	sessDir := filepath.Join(tmp, "sess")
+	c := exec.Command(relayBin, "rpc", "--profile", profDir, "--session", sessDir)
+	c.Env = append(os.Environ(), "K=x")
+	in, _ := c.StdinPipe()
+	out, _ := c.StdoutPipe()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close(); _ = c.Wait() }()
+
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = in.Write(append(b, '\n'))
+	}
+	waitType := func(want string) map[string]any {
+		for sc.Scan() {
+			var ev map[string]any
+			if json.Unmarshal(sc.Bytes(), &ev) == nil && ev["type"] == want {
+				return ev
+			}
+		}
+		t.Fatalf("closed before %s", want)
+		return nil
+	}
+
+	waitType("ready")
+
+	// Turn 1: active stream > timeout_ms must succeed AND carry overridden anthropic-version header.
+	send(map[string]any{"type": "append", "source": "user", "content": "turn1"})
+	send(map[string]any{"type": "run"})
+	end1 := waitType("turn_end")
+	if end1["status"] != "completed" {
+		t.Fatalf("active SSE stream longer than timeout_ms should succeed, got: %#v", end1)
+	}
+	if v, _ := gotAnthropicVer.Load().(string); v != "2099-01-01" {
+		t.Fatalf("expected provider.headers to override anthropic-version to 2099-01-01, got %q", v)
+	}
+
+	// Turn 2: stalled before response headers must trip ResponseHeaderTimeout.
+	send(map[string]any{"type": "append", "source": "user", "content": "turn2"})
+	send(map[string]any{"type": "run"})
+	end2 := waitType("turn_end")
+	if end2["status"] != "error" {
+		t.Fatalf("stalled header server should fail with timeout error, got: %#v", end2)
 	}
 }

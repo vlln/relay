@@ -101,7 +101,7 @@ func startStdioMCP(command string, args []string, cwd string) (*stdioMCP, error)
 	go func() {
 		defer close(c.readDone)
 		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 		for sc.Scan() {
 			var msg rpcMessage
 			if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
@@ -217,17 +217,22 @@ type httpMCP struct {
 	closedCh  chan struct{}
 }
 
-func newHTTPMCP(endpoint string, rawHeaders []string) *httpMCP {
+func newHTTPMCP(endpoint string, rawHeaders []string, timeout time.Duration) *httpMCP {
 	hdrs := make(map[string]string)
 	for _, h := range rawHeaders {
 		if k, v, ok := strings.Cut(h, ":"); ok {
 			hdrs[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = timeout
 	return &httpMCP{
 		url:      endpoint,
 		headers:  hdrs,
-		client:   &http.Client{Timeout: 120 * time.Second},
+		client:   &http.Client{Transport: tr},
 		closedCh: make(chan struct{}),
 	}
 }
@@ -278,7 +283,7 @@ func (h *httpMCP) call(ctx context.Context, method string, params any) (int64, r
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "text/event-stream") {
 		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 		for sc.Scan() {
 			line := sc.Text()
 			if !strings.HasPrefix(line, "data:") {
@@ -349,12 +354,13 @@ func main() {
 	cwd := flag.String("cwd", "", "optional working directory for stdio MCP server")
 	prefix := flag.String("prefix", "", "optional tool name prefix")
 	listTools := flag.Bool("list-tools", false, "export MCP tools/list as Relay v3 ToolDeclaration JSON and exit")
+	timeout := flag.Duration("timeout", 120*time.Second, "response header timeout for Streamable HTTP MCP requests")
 	flag.Parse()
 
 	args := flag.Args()
 	var mcp mcpTransport
 	if *urlFlag != "" {
-		mcp = newHTTPMCP(*urlFlag, headers)
+		mcp = newHTTPMCP(*urlFlag, headers, *timeout)
 	} else {
 		if len(args) == 0 {
 			fmt.Fprintln(os.Stderr, "usage: relay-mcp [--url <http-url> [--header 'K: V']] [--prefix <ns>] [--cwd <dir>] [--list-tools] [--] <mcp-cmd> [args...]")
@@ -429,7 +435,7 @@ func main() {
 	var wg sync.WaitGroup
 
 	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {

@@ -27,6 +27,7 @@ type ChatConfig struct {
 	SessionDir      string
 	ToolsConfigPath string
 	WorkDir         string
+	ToolTimeout     time.Duration
 	Prompt          string
 	In              io.Reader
 	Out             io.Writer
@@ -48,7 +49,11 @@ func RunChat(cfg ChatConfig) error {
 	}
 
 	reg := runtime.NewRegistry()
-	reg.RegisterBuiltinsInDir(60*time.Second, cfg.WorkDir)
+	toolTimeout := cfg.ToolTimeout
+	if toolTimeout <= 0 {
+		toolTimeout = 60 * time.Second
+	}
+	reg.RegisterBuiltinsInDir(toolTimeout, cfg.WorkDir)
 	reg.RegisterSkills(filepath.Join(cfg.ProfileDir, "skills"))
 	if cfg.ToolsConfigPath != "" {
 		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {
@@ -215,7 +220,7 @@ func RunChat(cfg ChatConfig) error {
 	}
 
 	scanner := bufio.NewScanner(cfg.In)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
 		if runCtx.Err() != nil {
 			break
@@ -320,7 +325,7 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*r
 	go func() {
 		defer close(c.readDone)
 		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 		outEndsWithNL := true
 		for sc.Scan() {
 			raw := sc.Bytes()
