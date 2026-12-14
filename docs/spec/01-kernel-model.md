@@ -5,13 +5,16 @@
 
 ---
 
-## 1. Layered Architecture & Core Axioms
+## 1. Layered Architecture, Core Axioms & Explicit Non-Goals
 
-Relay v3 cleanly separates **deterministic state & inference (Layer 0 Core)** from **side-effecting tool execution & process management (Layer 1 Runtime)**:
+Relay v3 applies network-stack encapsulation to Agent systems. Each layer owns its own protocol framing and treats adjacent layers as opaque:
 
-- **Layer 0 Core** (`internal/{trace,profile,compiler,provider,kernel}`): Pure event-sourced state machine with **zero `os/exec`** (`internal/kernel` imports zero `os`, `os/exec`, `syscall`, or `time`). Exposed directly via `relay rpc`.
-- **Layer 1 Runtime** (`internal/runtime`): Composable user-space tool registry supporting built-in local tools (`bash`, `read_file`, `write_file`), external `resident-jsonl` stateful tool processes (with LSP-style soft cancel), approval gating (`ApprovalFunc`), and live `tool_delta` progress streaming.
-- **Ready-to-Run CLI** (`relay chat`): Composes Layer 0 + Layer 1 + built-in tools + native terminal multiplexer lifecycle sync (e.g. Herdr) in a single binary.
+- **Layer 0 Core** (`internal/{trace,profile,compiler,provider,kernel}`): Pure event-sourced state machine with **zero `os/exec`** (`internal/kernel` imports zero `os`, `os/exec`, `syscall`, or `time`). Exposed directly via `relay rpc`. Treats `observation.content` and `tool_result.content` as opaque payloads.
+- **Layer 1 Runtime** (`internal/runtime`): Composable user-space tool registry supporting built-in local tools (`bash`, `read_file`, `write_file`), external `resident-jsonl` stateful tool processes (with LSP-style soft cancel), approval gating (`ApprovalFunc`), live `progress` streaming, and `<relay-runtime>` control-plane envelopes.
+- **Minimal Reference Host** (`relay chat` / `internal/cli`): Thin, unsandboxed smoke CLI composing Layer 0 + Layer 1 + native terminal multiplexer lifecycle sync (e.g. Herdr) in a single binary. Intentionally omits TUI/readline and interactive permission prompts.
+- **Layer 2 Application Harness (Out of Scope for `relay`)**: Full interactive coding-agent products, IDEs, or orchestrators built *on top of* `relay rpc` or `internal/runtime`.
+
+### Layer 0 Axioms
 
 All complexity outside four Layer 0 axioms is pushed out of the kernel:
 
@@ -20,6 +23,14 @@ All complexity outside four Layer 0 axioms is pushed out of the kernel:
 3. **Pure Deterministic Projection**: Every model inference request is a pure function of the frozen profile and the current active path:
    $$\text{ModelRequest} = \text{Project}(\text{EffectiveProfile},\ \text{ActivePath}(\text{events.jsonl}))$$
 4. **Pure Effect-Yielding Kernel (Zero `os/exec`, Zero Hooks)**: When an inference `action` contains `tool_use` blocks, Layer 0 **never executes tools itself**. It commits the `action` to `events.jsonl` and yields `turn_end(status="awaiting_tool", pending_tool_uses=[...])` back to the host/Layer 1 runtime.
+
+### Explicit Non-Goals (Layer 2 Boundaries)
+
+To prevent scope creep and preserve zero external dependencies (`go.mod` = 0 third-party modules), the following capabilities are **intentionally excluded** from `relay`:
+
+- **Permission policies & approval UI**: Layer 0 has zero concept of permissions. Layer 1 exposes `ApprovalFunc` and emits `<relay-runtime event="permission_denied">`, while `relay chat` intentionally runs unsandboxed without interactive prompts.
+- **Rich TUI / readline / multiline editors**: Terminal UX frameworks belong in Layer 2 hosts.
+- **Application workflows**: Todo/planning state, directory-level `CLAUDE.md` discovery, automatic compaction daemons, runtime skill/MCP registries, lifecycle hooks, and subagent orchestration belong in Layer 2 or external `ext/` utilities.
 
 ---
 
@@ -63,15 +74,16 @@ In all modern LLM APIs, an `action` containing `tool_use` blocks MUST be immedia
 
 ### 4.2 Commit & Yield Rules
 1. **When `Idle`**:
-   - `append` commits directly to `events.jsonl` (appending to `active_leaf_id`) and mirrors the committed entry to egress.
+   - If unresolved `pending_tool_uses` exist on the active leaf, any non-tool `append` is deferred into the FIFO Mailbox until `observation(source="tool")` lands, preserving `tool_use` → `tool_result` adjacency and causal FIFO order.
+   - Otherwise, `append` commits directly to `events.jsonl` (appending to `active_leaf_id`) and mirrors the committed entry to egress.
    - `run` transitions `Idle -> Running` and enters the Step loop.
-   - `checkout` commits a `leaf` entry and mirrors it to egress.
+   - `checkout` clears any deferred Mailbox entries, commits a `leaf` entry, and mirrors it to egress.
 2. **When `Running` (Single-Step Effect Loop)**:
    - Incoming `append`s are placed in the **Mailbox** (never rejected) and acknowledged immediately.
    - **Step Start (Barrier 1)**: Drain Mailbox in FIFO order and commit all entries atomically to `events.jsonl` (mirrored to egress).
    - **Inference**: Compute `req = Project(EffectiveProfile, ActivePath)` and stream LLM response (including `delta` for `text`, `thinking`, and `tool_use` arguments). Commit `action` to `events.jsonl` (mirrored to egress).
-   - **Effect Yield (if `action` has `tool_use` blocks)**: Drain any passive Mailbox entries? **No** — hold them or let the host append `observation(source="tool")` first so `tool_use` → `tool_result` adjacency is preserved! Emit `turn_end(status="awaiting_tool", pending_tool_uses=[...])` and transition to `Idle`.
-   - **Host / Layer 1 Execution**: The host (or `internal/runtime.Registry`) optionally runs approval checks, executes tools (streaming ephemeral `tool_delta` to UI without touching `events.jsonl`), sends `append(source="tool", content=[tool_result...])`, and calls `run` to resume.
+   - **Effect Yield (if `action` has `tool_use` blocks)**: Hold any queued Mailbox entries until `observation(source="tool")` lands so `tool_use` → `tool_result` adjacency is preserved. Emit `turn_end(status="awaiting_tool", pending_tool_uses=[...])` and transition to `Idle`.
+   - **Host / Layer 1 Execution**: The host (or `internal/runtime.Registry`) optionally runs approval checks, executes tools (streaming ephemeral `progress` to stderr/UI without touching `events.jsonl`), sends `append(source="tool", content=[tool_result...])`, and calls `run` to resume.
    - **Fixed-Point Check (Barrier 2 — Zero-Drop Guarantee)**: When `action` has **no** `tool_use` blocks, acquire the state lock before transitioning to `Idle`:
      - If Mailbox contains entries AND `run_requested` is true: drain Mailbox, commit, clear `run_requested`, and continue the loop.
      - If Mailbox contains passive entries (`run_requested == false`): drain and commit them after the final `action`, emit `turn_end(status="completed")`, and transition to `Idle`.
@@ -99,7 +111,7 @@ If a host crashes after Layer 0 committed `action(tool_use)` but before `observa
 - **Layer 1 Cancellation (During Tool Execution)**:
   - For external stateful `resident-jsonl` tools (e.g., PTY, browser, LSP), Layer 1 first sends `{"type":"cancel","call_id":"..."}` and waits `cancel_grace_ms` (default 200ms). If the tool acknowledges and cancels the single call, **the resident process and its state remain alive** for subsequent calls.
   - Only if the tool ignores soft cancel past the grace period does Layer 1 fall back to `killProcGroup` (`Setpgid` / Job Object).
-  - Uncompleted `tool_use` blocks receive synthetic `tool_result(is_error=true, content="aborted")` before returning control to the user.
+  - Uncompleted `tool_use` blocks receive synthetic `tool_result(is_error=true)` wrapped in the Layer 1 `<relay-runtime event="aborted" tool="...">` control-plane envelope (see `02-wire-and-trace.md` §4.4) before returning control to the host.
 
 ---
 
