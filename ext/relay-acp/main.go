@@ -15,11 +15,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"relay/internal/profile"
 	"relay/internal/runtime"
 	"relay/internal/trace"
 )
@@ -300,6 +302,7 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 	}
 
 	// Auto-attach ACP session mcpServers via relay-mcp bridge when available.
+	var discoveredTools []profile.ToolDeclaration
 	if len(mcpServers) > 0 && s.mcpBin != "" {
 		for _, ms := range mcpServers {
 			var bridgeArgs []string
@@ -331,15 +334,14 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 			if err != nil {
 				continue
 			}
-			var decls []struct {
-				Name string `json:"name"`
-			}
+			var decls []profile.ToolDeclaration
 			if json.Unmarshal(out, &decls) != nil || len(decls) == 0 {
 				continue
 			}
 			toolNames := make([]string, 0, len(decls))
 			for _, d := range decls {
 				toolNames = append(toolNames, d.Name)
+				discoveredTools = append(discoveredTools, d)
 			}
 			reg.RegisterExternal("", runtime.ExternalToolConfig{
 				Name:          ms.Name,
@@ -353,7 +355,35 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		}
 	}
 
-	rpc, err := startRelayRPC(s.relayBin, s.profileDir, sessDir, func(blockType, text string) {
+	effectiveProfileDir, err := prepareSessionProfile(s.profileDir, sessDir, discoveredTools)
+	if err != nil {
+		reg.Close()
+		return nil, fmt.Errorf("prepare session profile: %w", err)
+	}
+
+	// Release any existing in-process session handle BEFORE starting the new relay rpc
+	// so the OS-level exclusive <sessDir>/.lock is never contested on re-entrant session/load.
+	s.sessMu.Lock()
+	prev, hadPrev := s.sessions[sessID]
+	if hadPrev {
+		delete(s.sessions, sessID)
+	}
+	s.sessMu.Unlock()
+	if hadPrev {
+		prev.turnMu.Lock()
+		tc := prev.turnCancel
+		prev.turnMu.Unlock()
+		if tc != nil {
+			tc()
+		}
+		_ = prev.rpc.send(map[string]any{"type": "abort"})
+		prev.promptMu.Lock()
+		prev.promptMu.Unlock()
+		prev.reg.Close()
+		prev.rpc.stop()
+	}
+
+	rpc, err := startRelayRPC(s.relayBin, effectiveProfileDir, sessDir, func(blockType, text string) {
 		switch blockType {
 		case "text":
 			s.sendUpdate(sessID, map[string]any{
@@ -380,10 +410,6 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		allowAlways: make(map[string]bool),
 	}
 	s.sessMu.Lock()
-	if prev, ok := s.sessions[sessID]; ok {
-		prev.reg.Close()
-		prev.rpc.stop()
-	}
 	s.sessions[sessID] = sess
 	s.sessMu.Unlock()
 	return sess, nil
@@ -410,6 +436,74 @@ func (s *acpServer) handleSessionNew(id json.RawMessage, params json.RawMessage)
 	s.sendResult(id, map[string]any{"sessionId": sessID})
 }
 
+// prepareSessionProfile preserves Layer 0 Axiom 1 (frozen EffectiveProfile + deterministic
+// profile_fingerprint) while allowing ACP session/new mcpServers tool declarations to be
+// materialized into a session-scoped frozen EffectiveProfile at <sessDir>/.profile.
+func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.ToolDeclaration) (string, error) {
+	sessProfileDir := filepath.Join(sessDir, ".profile")
+	_, hasSessProfile := os.Stat(filepath.Join(sessProfileDir, "manifest.json"))
+
+	// On session/load of an existing session, reuse its frozen <sessDir>/.profile if it already exists
+	// and matches the trace header's profile_fingerprint.
+	if hasSessProfile == nil {
+		if log, err := trace.Open(filepath.Join(sessDir, "events.jsonl")); err == nil {
+			if sp, err := profile.Load(sessProfileDir); err == nil && sp.Fingerprint == log.Header().ProfileFingerprint {
+				return sessProfileDir, nil
+			}
+		}
+	}
+	if len(extraTools) == 0 {
+		if hasSessProfile == nil {
+			return sessProfileDir, nil
+		}
+		return baseProfileDir, nil
+	}
+
+	baseProf, err := profile.Load(baseProfileDir)
+	if err != nil {
+		return "", err
+	}
+	seen := make(map[string]bool, len(baseProf.Manifest.Tools))
+	for _, t := range baseProf.Manifest.Tools {
+		seen[t.Name] = true
+	}
+	merged := baseProf.Manifest
+	merged.Tools = append([]profile.ToolDeclaration(nil), baseProf.Manifest.Tools...)
+	added := 0
+	for _, t := range extraTools {
+		if strings.TrimSpace(t.Name) == "" || seen[t.Name] {
+			continue
+		}
+		seen[t.Name] = true
+		merged.Tools = append(merged.Tools, t)
+		added++
+	}
+	if added == 0 {
+		if hasSessProfile == nil {
+			return sessProfileDir, nil
+		}
+		return baseProfileDir, nil
+	}
+
+	if err := os.MkdirAll(sessProfileDir, 0o755); err != nil {
+		return "", err
+	}
+	manifestBytes, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	manifestBytes = append(manifestBytes, '\n')
+	if err := os.WriteFile(filepath.Join(sessProfileDir, "manifest.json"), manifestBytes, 0o644); err != nil {
+		return "", err
+	}
+	if sysBytes, err := os.ReadFile(filepath.Join(baseProfileDir, "system.md")); err == nil {
+		if err := os.WriteFile(filepath.Join(sessProfileDir, "system.md"), sysBytes, 0o644); err != nil {
+			return "", err
+		}
+	}
+	return sessProfileDir, nil
+}
+
 func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage) {
 	var p struct {
 		SessionID  string         `json:"sessionId"`
@@ -431,12 +525,53 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
 		return
 	}
+	if _, err := s.setupSession(p.SessionID, sessDir, p.CWD, p.MCPServers); err != nil {
+		s.sendError(id, -32000, err.Error())
+		return
+	}
+
 	path := log.PathToRoot(log.ActiveLeafID())
 
-	// Replay active timeline back to client as ACP session/update notifications before responding.
-	for _, e := range path {
+	// Mirror trace.Project semantics: respect latest compaction cut and omit stale ephemeral observations.
+	startIdx, lastCompactIdx := 0, -1
+	for i, e := range path {
+		if e.Type == trace.TypeCompaction {
+			lastCompactIdx = i
+		}
+	}
+	if lastCompactIdx >= 0 {
+		comp := path[lastCompactIdx]
+		if strings.TrimSpace(comp.Summary) != "" {
+			s.sendUpdate(p.SessionID, map[string]any{
+				"sessionUpdate": "user_message_chunk",
+				"content":       map[string]any{"type": "text", "text": "<compaction_summary>\n" + comp.Summary + "\n</compaction_summary>"},
+			})
+		}
+		startIdx = lastCompactIdx + 1
+		if comp.FirstKeptID != "" {
+			for i, e := range path {
+				if e.ID == comp.FirstKeptID {
+					startIdx = i
+					break
+				}
+			}
+		}
+	}
+	window := path[startIdx:]
+	lastActionIdx := -1
+	for i, e := range window {
+		if e.Type == trace.TypeAction {
+			lastActionIdx = i
+		}
+	}
+
+	// Replay projected active timeline back to client as ACP session/update notifications before responding.
+	for i, e := range window {
 		switch e.Type {
 		case trace.TypeObservation:
+			if e.IsEphemeral() && i < lastActionIdx {
+				continue
+			}
 			if e.Source == "user" {
 				for _, b := range e.Content {
 					if b.Type == trace.BlockText && b.Text != "" {
@@ -494,10 +629,6 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 		}
 	}
 
-	if _, err := s.setupSession(p.SessionID, sessDir, p.CWD, p.MCPServers); err != nil {
-		s.sendError(id, -32000, err.Error())
-		return
-	}
 	s.sendResult(id, map[string]any{})
 }
 
@@ -810,13 +941,17 @@ func randHex(n int) string {
 }
 
 func defaultMCPBin() string {
+	name := "relay-mcp"
+	if goruntime.GOOS == "windows" {
+		name += ".exe"
+	}
 	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), "relay-mcp")
+		cand := filepath.Join(filepath.Dir(exe), name)
 		if _, err := os.Stat(cand); err == nil {
 			return cand
 		}
 	}
-	if p, err := exec.LookPath("relay-mcp"); err == nil {
+	if p, err := exec.LookPath(name); err == nil {
 		return p
 	}
 	return ""

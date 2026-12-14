@@ -29,10 +29,12 @@ jobs:
       - name: Build relay and ext binaries
         shell: bash
         run: |
-          go build -o relay ./cmd/relay
-          go build -o bin/relay-tool-shell ./ext/relay-tool-shell
-          go build -o bin/relay-compact ./ext/relay-compact
-          go build -o bin/relay-mcp ./ext/relay-mcp
-          go build -o bin/relay-acp ./ext/relay-acp
+          EXT=""
+          if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
+          go build -o "relay${EXT}" ./cmd/relay
+          go build -o "bin/relay-tool-shell${EXT}" ./ext/relay-tool-shell
+          go build -o "bin/relay-compact${EXT}" ./ext/relay-compact
+          go build -o "bin/relay-mcp${EXT}" ./ext/relay-mcp
+          go build -o "bin/relay-acp${EXT}" ./ext/relay-acp
       - name: Run conformance and boundary suite with race detector
         run: go test -count=1 -race ./tests/conformance/... ./tests/boundary/...

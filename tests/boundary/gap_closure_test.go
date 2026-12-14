@@ -486,3 +486,361 @@ func TestLongSessionAutoCompactionClosure(t *testing.T) {
 		t.Fatalf("subsequent LLM requests never received compacted summary; msg counts=%v", counts)
 	}
 }
+
+func TestRelayACPReentryLoadAndCompactedReplay(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := filepath.Join(tmp, "relay")
+	acpBin := filepath.Join(tmp, "relay-acp")
+	for _, b := range [][2]string{{relayBin, "../../cmd/relay"}, {acpBin, "../../ext/relay-acp"}} {
+		if out, err := exec.Command("go", "build", "-o", b[0], b[1]).CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", b[1], err, string(out))
+		}
+	}
+
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":10}}}\n\n")
+		fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
+		fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		fl.Flush()
+	}))
+	defer stub.Close()
+
+	profDir := filepath.Join(tmp, "prof")
+	_ = os.MkdirAll(profDir, 0o755)
+	manifest := fmt.Sprintf(`{
+  "version": 3, "name": "acp-reentry",
+  "provider": {"protocol":"anthropic","base_url":%q,"api_key_env":"K","model":"m"},
+  "options": {"max_tokens": 256}
+}`, stub.URL)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(manifest), 0o644)
+
+	sessionsDir := filepath.Join(tmp, "sessions")
+	c := exec.Command(acpBin, "--relay", relayBin, "--profile", profDir, "--sessions-dir", sessionsDir, "--auto-approve")
+	c.Env = append(os.Environ(), "K=x")
+	in, _ := c.StdinPipe()
+	out, _ := c.StdoutPipe()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close(); _ = c.Wait() }()
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = in.Write(append(b, '\n'))
+	}
+	readMsg := func() map[string]any {
+		if !sc.Scan() {
+			t.Fatalf("relay-acp closed stdout unexpectedly")
+		}
+		var m map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			t.Fatalf("bad json: %v", err)
+		}
+		return m
+	}
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
+	_ = readMsg()
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": tmp}})
+	sessID := readMsg()["result"].(map[string]any)["sessionId"].(string)
+
+	// Run one turn so events.jsonl exists and is actively locked by this relay-acp process.
+	send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": map[string]any{"sessionId": sessID, "prompt": []map[string]any{{"type": "text", "text": "OLD_SECRET_BEFORE_COMPACT"}}}})
+	for {
+		m := readMsg()
+		if id, ok := m["id"].(float64); ok && int(id) == 3 {
+			break
+		}
+	}
+
+	// Bug 1 counterexample: calling session/load on the SAME already-open sessionId must NOT fail with .lock conflict.
+	send(map[string]any{"jsonrpc": "2.0", "id": 4, "method": "session/load", "params": map[string]any{"sessionId": sessID, "cwd": tmp}})
+	for {
+		m := readMsg()
+		if m["method"] == "session/update" {
+			continue
+		}
+		if id, ok := m["id"].(float64); ok && int(id) == 4 {
+			if m["error"] != nil {
+				t.Fatalf("Bug 1 reproduced: re-entrant session/load failed (likely .lock conflict): %#v", m)
+			}
+			break
+		}
+	}
+
+	// Now close process 1, append a stale ephemeral observation + compaction cut directly to events.jsonl,
+	// then reload in a fresh process to verify Bug 3 (compaction cut + ephemeral filtering).
+	_ = in.Close()
+	_ = c.Wait()
+
+	eventsPath := filepath.Join(sessionsDir, sessID, "events.jsonl")
+	log, err := trace.Open(eventsPath)
+	if err != nil {
+		t.Fatalf("open trace: %v", err)
+	}
+	keptEntries, err := log.Append(
+		trace.Entry{
+			Type:      trace.TypeObservation,
+			Source:    trace.SourceUser,
+			Ephemeral: trace.BoolPtr(true),
+			Content:   []trace.Block{{Type: trace.BlockText, Text: "STALE_EPHEMERAL_NOISE"}},
+		},
+		trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: "KEPT_USER_MSG"}},
+		},
+		trace.Entry{
+			Type:       trace.TypeAction,
+			StopReason: "end_turn",
+			Content:    []trace.Block{{Type: trace.BlockText, Text: "KEPT_AGENT_MSG"}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("append entries: %v", err)
+	}
+	// Compact everything before STALE_EPHEMERAL_NOISE (so OLD_SECRET_BEFORE_COMPACT is cut,
+	// and STALE_EPHEMERAL_NOISE is before KEPT_AGENT_MSG so it must also be omitted).
+	if _, err := log.Append(trace.Entry{
+		Type:        trace.TypeCompaction,
+		Summary:     "COMPACT_SUMMARY_MARKER",
+		FirstKeptID: keptEntries[0].ID,
+	}); err != nil {
+		t.Fatalf("append compaction: %v", err)
+	}
+
+	c2 := exec.Command(acpBin, "--relay", relayBin, "--profile", profDir, "--sessions-dir", sessionsDir, "--auto-approve")
+	c2.Env = append(os.Environ(), "K=x")
+	in2, _ := c2.StdinPipe()
+	out2, _ := c2.StdoutPipe()
+	if err := c2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in2.Close(); _ = c2.Wait() }()
+	sc2 := bufio.NewScanner(out2)
+	sc2.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	send2 := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = in2.Write(append(b, '\n'))
+	}
+	readMsg2 := func() map[string]any {
+		if !sc2.Scan() {
+			t.Fatalf("relay-acp #2 closed stdout unexpectedly")
+		}
+		var m map[string]any
+		_ = json.Unmarshal(sc2.Bytes(), &m)
+		return m
+	}
+
+	send2(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
+	_ = readMsg2()
+	send2(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": map[string]any{"sessionId": sessID, "cwd": tmp}})
+
+	var replayed []string
+	for {
+		m := readMsg2()
+		if m["method"] == "session/update" {
+			raw, _ := json.Marshal(m)
+			replayed = append(replayed, string(raw))
+			continue
+		}
+		if id, ok := m["id"].(float64); ok && int(id) == 2 {
+			if m["error"] != nil {
+				t.Fatalf("session/load #2 failed: %#v", m)
+			}
+			break
+		}
+	}
+	joined := strings.Join(replayed, "\n")
+	if strings.Contains(joined, "OLD_SECRET_BEFORE_COMPACT") {
+		t.Fatalf("Bug 3 reproduced: session/load replayed pre-compaction entry:\n%s", joined)
+	}
+	if strings.Contains(joined, "STALE_EPHEMERAL_NOISE") {
+		t.Fatalf("Bug 3 reproduced: session/load replayed stale ephemeral observation:\n%s", joined)
+	}
+	if !strings.Contains(joined, "COMPACT_SUMMARY_MARKER") || !strings.Contains(joined, "KEPT_USER_MSG") || !strings.Contains(joined, "KEPT_AGENT_MSG") {
+		t.Fatalf("session/load missing expected compacted summary or kept messages:\n%s", joined)
+	}
+}
+
+func TestRelayACPDynamicMCPToolsDeclaredToLLM(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := filepath.Join(tmp, "relay")
+	mcpBin := filepath.Join(tmp, "relay-mcp")
+	acpBin := filepath.Join(tmp, "relay-acp")
+	for _, b := range [][2]string{{relayBin, "../../cmd/relay"}, {mcpBin, "../../ext/relay-mcp"}, {acpBin, "../../ext/relay-acp"}} {
+		if out, err := exec.Command("go", "build", "-o", b[0], b[1]).CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v\n%s", b[1], err, string(out))
+		}
+	}
+
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "m", "version": "1"}}})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []map[string]any{
+				{"name": "dynamic_ide_tool", "description": "Injected by ACP mcpServers", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}}},
+			}}})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"content": []map[string]any{{"type": "text", "text": "dyn_ok"}}, "isError": false}})
+		}
+	}))
+	defer mcpSrv.Close()
+
+	var sawDynamicTool atomic.Bool
+	llmStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, tl := range body.Tools {
+			if tl.Name == "dynamic_ide_tool" {
+				sawDynamicTool.Store(true)
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":10}}}\n\n")
+		fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\n")
+		fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
+		fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		fl.Flush()
+	}))
+	defer llmStub.Close()
+
+	// Base manifest intentionally does NOT pre-declare dynamic_ide_tool!
+	profDir := filepath.Join(tmp, "prof")
+	_ = os.MkdirAll(profDir, 0o755)
+	manifest := fmt.Sprintf(`{
+  "version": 3, "name": "acp-dyn-mcp",
+  "provider": {"protocol":"anthropic","base_url":%q,"api_key_env":"K","model":"m"},
+  "options": {"max_tokens": 256},
+  "tools": []
+}`, llmStub.URL)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(manifest), 0o644)
+
+	sessionsDir := filepath.Join(tmp, "sessions")
+	c := exec.Command(acpBin, "--relay", relayBin, "--mcp-bin", mcpBin, "--profile", profDir, "--sessions-dir", sessionsDir, "--auto-approve")
+	c.Env = append(os.Environ(), "K=x")
+	in, _ := c.StdinPipe()
+	out, _ := c.StdoutPipe()
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close(); _ = c.Wait() }()
+	sc := bufio.NewScanner(out)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = in.Write(append(b, '\n'))
+	}
+	readMsg := func() map[string]any {
+		if !sc.Scan() {
+			t.Fatalf("relay-acp closed stdout unexpectedly")
+		}
+		var m map[string]any
+		_ = json.Unmarshal(sc.Bytes(), &m)
+		return m
+	}
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
+	_ = readMsg()
+	send(map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "session/new",
+		"params": map[string]any{
+			"cwd":        tmp,
+			"mcpServers": []map[string]any{{"name": "dyn", "url": mcpSrv.URL}},
+		},
+	})
+	sessID := readMsg()["result"].(map[string]any)["sessionId"].(string)
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": map[string]any{"sessionId": sessID, "prompt": []map[string]any{{"type": "text", "text": "hi"}}}})
+	for {
+		m := readMsg()
+		if id, ok := m["id"].(float64); ok && int(id) == 3 {
+			break
+		}
+	}
+	if !sawDynamicTool.Load() {
+		t.Fatalf("Bug 2 reproduced: LLM request did not receive dynamic_ide_tool declared via ACP session/new mcpServers")
+	}
+
+	// Also verify session/load on the same session succeeds without profile_fingerprint mismatch!
+	send(map[string]any{"jsonrpc": "2.0", "id": 4, "method": "session/load", "params": map[string]any{"sessionId": sessID, "cwd": tmp}})
+	for {
+		m := readMsg()
+		if m["method"] == "session/update" {
+			continue
+		}
+		if id, ok := m["id"].(float64); ok && int(id) == 4 {
+			if m["error"] != nil {
+				t.Fatalf("session/load after dynamic mcpServers failed: %#v", m)
+			}
+			break
+		}
+	}
+}
+
+func TestRelayCompactCooldownAndPreserveUserTurn(t *testing.T) {
+	tmp := t.TempDir()
+	compactBin := filepath.Join(tmp, "relay-compact")
+	if out, err := exec.Command("go", "build", "-o", compactBin, "../../ext/relay-compact").CombinedOutput(); err != nil {
+		t.Fatalf("build relay-compact: %v\n%s", err, string(out))
+	}
+
+	// Turn 1 below threshold (20), turns 2..4 above threshold (100) with --cooldown 2:
+	// - turn 2 compacts prior turn 1 while keeping u2 (first_kept_id="u2")
+	// - turn 3 is skipped by cooldown (1/2)
+	// - turn 4 compacts prior turns while keeping u4 (first_kept_id="u4")
+	var lines []string
+	toks := []int{20, 100, 100, 100}
+	for i := 1; i <= 4; i++ {
+		lines = append(lines, fmt.Sprintf(`{"type":"trace","entry":{"type":"observation","id":"u%d","source":"user","content":[{"type":"text","text":"q%d"}]}}`, i, i))
+		lines = append(lines, fmt.Sprintf(`{"type":"trace","entry":{"type":"action","id":"a%d","content":[{"type":"text","text":"r%d"}],"usage":{"total_tokens":%d}}}`, i, i, toks[i-1]))
+	}
+	cmd := exec.Command(compactBin, "--threshold", "50", "--cooldown", "2")
+	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("relay-compact failed: %v\n%s", err, string(out))
+	}
+
+	var emitted []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("bad json: %v", err)
+		}
+		emitted = append(emitted, m)
+	}
+	if len(emitted) != 2 {
+		t.Fatalf("expected 2 compactions with cooldown=2, got %d: %#v", len(emitted), emitted)
+	}
+	if emitted[0]["first_kept_id"] != "u2" || emitted[1]["first_kept_id"] != "u4" {
+		t.Fatalf("expected first_kept_id to preserve preceding user observation (u2, u4), got %v and %v", emitted[0]["first_kept_id"], emitted[1]["first_kept_id"])
+	}
+}
