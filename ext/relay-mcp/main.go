@@ -11,6 +11,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 )
+
+var errMCPClosed = errors.New("mcp server closed stdout")
 
 type rpcMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -94,8 +97,7 @@ func startMCP(command string, args []string, cwd string) (*mcpClient, error) {
 			}
 		}
 		c.pendMu.Lock()
-		for id, ch := range c.pending {
-			ch <- rpcMessage{Error: &rpcError{Code: -32000, Message: "mcp server closed stdout"}}
+		for id := range c.pending {
 			delete(c.pending, id)
 		}
 		c.pendMu.Unlock()
@@ -135,6 +137,8 @@ func (c *mcpClient) call(ctx context.Context, method string, params any) (int64,
 	select {
 	case resp := <-ch:
 		return id, resp, nil
+	case <-c.readDone:
+		return id, rpcMessage{}, errMCPClosed
 	case <-ctx.Done():
 		c.pendMu.Lock()
 		delete(c.pending, id)
@@ -250,6 +254,7 @@ func main() {
 	// Fail fast if downstream MCP server crashes so Layer 1 residentProcess detects EOF and lazily restarts.
 	go func() {
 		<-mcp.readDone
+		mcp.close()
 		os.Exit(1)
 	}()
 
@@ -308,6 +313,9 @@ func main() {
 				"arguments": callArgs,
 			})
 			if err != nil {
+				if errors.Is(err, errMCPClosed) {
+					return
+				}
 				emit(relayResp{CallID: r.CallID, Content: "aborted", IsError: true})
 				return
 			}
