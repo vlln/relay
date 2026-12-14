@@ -85,6 +85,7 @@ func RunChat(cfg ChatConfig) error {
 
 	var turnMu sync.Mutex
 	var turnCancel context.CancelFunc
+	var lastAbortAt time.Time
 	var toolWG sync.WaitGroup
 
 	if isStdin || cfg.Prompt != "" {
@@ -97,6 +98,10 @@ func RunChat(cfg ChatConfig) error {
 				if sig == os.Interrupt && cfg.Prompt == "" {
 					turnMu.Lock()
 					tc := turnCancel
+					if tc != nil {
+						lastAbortAt = time.Now()
+					}
+					recentAbort := time.Since(lastAbortAt) < time.Second
 					turnMu.Unlock()
 					if tc != nil {
 						// Cancel active turn/tool (LSP soft cancel or bash process group kill) without exiting REPL.
@@ -104,6 +109,10 @@ func RunChat(cfg ChatConfig) error {
 						if p := getProc(); p != nil {
 							_ = p.send(map[string]any{"type": "abort"})
 						}
+						continue
+					}
+					if recentAbort {
+						// Absorb panic double-tap Ctrl-C immediately after cancelling a turn.
 						continue
 					}
 				}
@@ -149,6 +158,11 @@ func RunChat(cfg ChatConfig) error {
 			var progMu sync.Mutex
 			lastCallID := ""
 			endsWithNL := true
+			if len(end.PendingToolUses) > 0 {
+				first := end.PendingToolUses[0]
+				fmt.Fprintf(cfg.ErrOut, "[tool:%s]\n", first.Name)
+				lastCallID = first.ID
+			}
 			onProgress := func(callID, name, chunk string) {
 				if chunk == "" {
 					return
@@ -307,6 +321,7 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*r
 		defer close(c.readDone)
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		outEndsWithNL := true
 		for sc.Scan() {
 			raw := sc.Bytes()
 			var ev map[string]any
@@ -337,13 +352,15 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*r
 				if ev["block_type"] == "text" {
 					if txt, _ := ev["text"].(string); txt != "" {
 						fmt.Fprint(out, txt)
+						outEndsWithNL = strings.HasSuffix(txt, "\n")
 					}
 				}
 			case "turn_end":
 				var te turnEndEvent
 				_ = json.Unmarshal(raw, &te)
-				if te.Status != "awaiting_tool" {
+				if te.Status != "awaiting_tool" || !outEndsWithNL {
 					fmt.Fprintln(out)
+					outEndsWithNL = true
 				}
 				if te.Status == "aborted" {
 					fmt.Fprintln(errOut, "[aborted]")
@@ -412,8 +429,17 @@ func (c *rpcClient) stop() {
 	_ = c.cmd.Wait()
 }
 
+func isTTYWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && (fi.Mode()&os.ModeCharDevice) != 0
+}
+
 func reportStatus(out io.Writer, state string) {
-	if os.Getenv("RELAY_OSC_STATUS") == "1" {
+	if os.Getenv("RELAY_OSC_STATUS") == "1" && isTTYWriter(out) {
 		fmt.Fprintf(out, "\x1b]7501;state=%s:app=relay\x1b\\", state)
 	}
 	sendHerdrRPC("pane.report_agent", map[string]any{
