@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +41,7 @@ type Event struct {
 	Error           *string `json:"error,omitempty"`
 	Code            string  `json:"code,omitempty"`
 	Message         string  `json:"message,omitempty"`
+	Retryable       bool    `json:"retryable,omitempty"`
 }
 
 // EgressSink receives thread-safe egress events emitted by the kernel.
@@ -79,12 +82,8 @@ func (k *Kernel) emitTrace(entries []trace.Entry) {
 
 // PendingToolUses returns any unresolved tool_use blocks on the active leaf.
 func (k *Kernel) PendingToolUses() []trace.Block {
-	path := k.Log.ActivePath()
-	if len(path) == 0 {
-		return nil
-	}
-	last := path[len(path)-1]
-	if last.Type != trace.TypeAction {
+	last, ok := k.Log.ActiveLeaf()
+	if !ok || last.Type != trace.TypeAction {
 		return nil
 	}
 	var out []trace.Block
@@ -286,7 +285,8 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 				finish("aborted", nil, nil)
 				return
 			}
-			k.emit(Event{Type: "error", Code: "provider_error", Message: err.Error()})
+			code, retryable := classifyProviderError(err)
+			k.emit(Event{Type: "error", Code: code, Message: err.Error(), Retryable: retryable})
 			finishErr(err)
 			return
 		}
@@ -295,6 +295,7 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 			Type: trace.TypeAction, Content: res.Content, StopReason: res.StopReason, ResponseID: res.ResponseID, Usage: res.Usage,
 		})
 		if err != nil {
+			k.emit(Event{Type: "error", Code: "storage_error", Message: err.Error()})
 			finishErr(err)
 			return
 		}
@@ -319,25 +320,8 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 			k.mu.Unlock()
 			continue
 		}
-		remaining := k.mailbox
-		k.mailbox = nil
-		var trailing []trace.Entry
-		var drainErr error
-		if len(remaining) > 0 {
-			trailing, drainErr = k.Log.Append(remaining...)
-		}
-		k.running, k.runRequested, k.cancelCurrent = false, false, nil
-		leaf := k.Log.ActiveLeafID()
 		k.mu.Unlock()
-
-		k.emitTrace(trailing)
-		if drainErr != nil {
-			msg := drainErr.Error()
-			k.emit(Event{Type: "error", Code: "storage_error", Message: msg})
-			k.emit(Event{Type: "turn_end", Status: "error", ActiveLeafID: strPtr(leaf), Error: &msg})
-			return
-		}
-		k.emit(Event{Type: "turn_end", Status: "completed", ActiveLeafID: strPtr(leaf)})
+		finish("completed", nil, nil)
 		return
 	}
 }
@@ -385,6 +369,27 @@ func nullableID(id string) any {
 		return nil
 	}
 	return id
+}
+
+func classifyProviderError(err error) (string, bool) {
+	var httpErr *provider.HTTPError
+	if errors.As(err, &httpErr) {
+		switch {
+		case httpErr.StatusCode == 429:
+			return "rate_limit", true
+		case httpErr.StatusCode == 401 || httpErr.StatusCode == 403:
+			return "auth_error", false
+		case httpErr.StatusCode == 408 || httpErr.StatusCode == 409 || httpErr.StatusCode >= 500:
+			return "upstream_error", true
+		case httpErr.StatusCode >= 400 && httpErr.StatusCode < 500:
+			return "invalid_request", false
+		}
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return "network_error", true
+	}
+	return "provider_error", false
 }
 
 var smallInts = [...]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}

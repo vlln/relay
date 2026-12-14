@@ -658,6 +658,24 @@ func (l *Log) ActiveLeafID() string {
 	return l.activeLeafID
 }
 
+// ActiveLeaf returns the current active leaf entry in O(1) without loading branch prefixes.
+func (l *Log) ActiveLeaf() (Entry, bool) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.activeLeafID == "" {
+		return Entry{}, false
+	}
+	loc, ok := l.byID[l.activeLeafID]
+	if !ok {
+		return Entry{}, false
+	}
+	ents := l.branches[loc.branch]
+	if loc.idx < 0 || loc.idx >= len(ents) {
+		return Entry{}, false
+	}
+	return ents[loc.idx], true
+}
+
 func (l *Log) ActiveBranch() string {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

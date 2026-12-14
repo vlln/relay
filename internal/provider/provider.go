@@ -26,6 +26,16 @@ type Delta struct {
 	ToolName   string `json:"tool_name,omitempty"`
 }
 
+// HTTPError preserves the upstream HTTP status code for kernel error classification.
+type HTTPError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("provider HTTP %d: %s", e.StatusCode, e.Body)
+}
+
 type ActionResult struct {
 	Content    []trace.Block
 	StopReason string
@@ -103,7 +113,7 @@ func (c *Client) doStreamPost(ctx context.Context, endpoint string, body any, he
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		resp.Body.Close()
-		return nil, fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(errBody))}
 	}
 	return resp, nil
 }
