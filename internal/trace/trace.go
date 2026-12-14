@@ -204,7 +204,8 @@ type Log struct {
 	blobCache        *blobCache
 	header           SessionHeader
 	branches         map[string][]Entry // branchName -> linear entries loaded on demand or active chain
-	branchLoaded     map[string]bool
+	branchLoaded      map[string]bool
+	branchCompactions map[string][]int
 	byID             map[string]entryLoc
 	activeLeafID     string
 }
@@ -285,8 +286,9 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 			blobThreshold: DefaultBlobThreshold,
 			blobCache:     newBlobCache(defaultBlobCacheBytes),
 			header:        hdr,
-			branches:      map[string][]Entry{"main": nil},
-			branchLoaded:  map[string]bool{"main": true},
+			branches:          map[string][]Entry{"main": nil},
+			branchLoaded:      map[string]bool{"main": true},
+			branchCompactions: make(map[string][]int),
 			byID:          make(map[string]entryLoc),
 		}, nil
 	}
@@ -332,8 +334,9 @@ func Open(path string) (*Log, error) {
 		blobThreshold: DefaultBlobThreshold,
 		blobCache:     newBlobCache(defaultBlobCacheBytes),
 		header:        hdr,
-		branches:      make(map[string][]Entry),
-		branchLoaded:  make(map[string]bool),
+		branches:          make(map[string][]Entry),
+		branchLoaded:      make(map[string]bool),
+		branchCompactions: make(map[string][]int),
 		byID:          make(map[string]entryLoc),
 	}
 
@@ -418,6 +421,9 @@ func (l *Log) loadBranchLocked(branch string) error {
 				break // tear-safe: discard incomplete trailing line
 			}
 			return fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, p, err)
+		}
+		if e.Type == TypeCompaction {
+			l.branchCompactions[branch] = append(l.branchCompactions[branch], len(entries))
 		}
 		l.byID[e.ID] = entryLoc{branch: branch, idx: len(entries)}
 		entries = append(entries, e)
@@ -646,6 +652,9 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 	}
 	for _, e := range committed {
 		idx := len(l.branches[targetBranch])
+		if e.Type == TypeCompaction {
+			l.branchCompactions[targetBranch] = append(l.branchCompactions[targetBranch], idx)
+		}
 		l.branches[targetBranch] = append(l.branches[targetBranch], e)
 		l.byID[e.ID] = entryLoc{branch: targetBranch, idx: idx}
 		l.activeLeafID = e.ID
@@ -810,7 +819,147 @@ func (l *Log) ReadBlobStringCached(sha256Hex string) (string, error) {
 
 // Project projects the active causal path using the bounded immutable CAS blob string cache.
 func (l *Log) Project(prof *profile.EffectiveProfile) ModelRequest {
-	return ProjectWithBlobStrings(prof, l.ActivePath(), l.ReadBlobStringCached)
+	window, summary, localFoldIdx := l.activeProjectWindow()
+	return projectWindowWithBlobStrings(prof, window, summary, localFoldIdx, l.ReadBlobStringCached)
+}
+
+func (l *Log) activeProjectWindow() ([]Entry, string, int) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.activeLeafID == "" {
+		return nil, "", -1
+	}
+	loc, ok := l.byID[l.activeLeafID]
+	if !ok {
+		return nil, "", -1
+	}
+	type seg struct {
+		branch  string
+		entries []Entry
+		base    int
+	}
+	var rev []seg
+	curBranch := loc.branch
+	curLimitID := l.activeLeafID
+	seen := make(map[string]bool)
+	for curBranch != "" && !seen[curBranch] {
+		seen[curBranch] = true
+		ents := l.branches[curBranch]
+		end := len(ents)
+		if curLimitID != "" {
+			if lloc, ok := l.byID[curLimitID]; ok && lloc.branch == curBranch && lloc.idx < len(ents) && ents[lloc.idx].ID == curLimitID {
+				end = lloc.idx + 1
+			} else {
+				found := false
+				for i, e := range ents {
+					if e.ID == curLimitID {
+						end = i + 1
+						found = true
+						break
+					}
+				}
+				if !found {
+					end = 0
+				}
+			}
+		}
+		if end > 0 {
+			rev = append(rev, seg{branch: curBranch, entries: ents[:end]})
+		}
+		meta := l.header.Branches[curBranch]
+		if meta.ParentBranch == nil {
+			break
+		}
+		curBranch = *meta.ParentBranch
+		if meta.ParentRecordID != nil {
+			curLimitID = *meta.ParentRecordID
+		} else {
+			curLimitID = ""
+		}
+	}
+	if len(rev) == 0 {
+		return nil, "", -1
+	}
+	segs := make([]seg, len(rev))
+	segByBranch := make(map[string]seg, len(rev))
+	total := 0
+	for i := 0; i < len(rev); i++ {
+		sg := rev[len(rev)-1-i]
+		sg.base = total
+		total += len(sg.entries)
+		segs[i] = sg
+		segByBranch[sg.branch] = sg
+	}
+	resolveGlobal := func(id string) (int, bool) {
+		if id == "" {
+			return 0, false
+		}
+		lloc, ok := l.byID[id]
+		if !ok {
+			return 0, false
+		}
+		sg, ok := segByBranch[lloc.branch]
+		if !ok || lloc.idx >= len(sg.entries) || sg.entries[lloc.idx].ID != id {
+			return 0, false
+		}
+		return sg.base + lloc.idx, true
+	}
+
+	startIdx, lastCutIdx := 0, -1
+	maxFoldIdx := -1
+	var lastCutEntry Entry
+	for _, sg := range segs {
+		for _, idx := range l.branchCompactions[sg.branch] {
+			if idx >= len(sg.entries) {
+				break
+			}
+			e := sg.entries[idx]
+			gIdx := sg.base + idx
+			if e.FoldBeforeID != "" {
+				if fIdx, ok := resolveGlobal(e.FoldBeforeID); ok && fIdx > maxFoldIdx {
+					maxFoldIdx = fIdx
+				}
+			}
+			if e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "" {
+				lastCutIdx = gIdx
+				lastCutEntry = e
+				candStart := gIdx + 1
+				if e.FirstKeptID != "" {
+					if kIdx, ok := resolveGlobal(e.FirstKeptID); ok {
+						candStart = kIdx
+					}
+				}
+				if candStart > startIdx {
+					startIdx = candStart
+				}
+			}
+		}
+	}
+	var summary string
+	if lastCutIdx >= 0 {
+		summary = lastCutEntry.Summary
+	}
+	windowLen := total - startIdx
+	if windowLen <= 0 {
+		return nil, summary, -1
+	}
+	window := make([]Entry, 0, windowLen)
+	for _, sg := range segs {
+		sgEnd := sg.base + len(sg.entries)
+		if sgEnd <= startIdx {
+			continue
+		}
+		from := 0
+		if startIdx > sg.base {
+			from = startIdx - sg.base
+		}
+		window = append(window, sg.entries[from:]...)
+	}
+	localFoldIdx := -1
+	if maxFoldIdx >= 0 {
+		localFoldIdx = maxFoldIdx - startIdx
+	}
+	return window, summary, localFoldIdx
 }
 
 func (l *Log) ActivePath() []Entry {
@@ -939,7 +1088,6 @@ func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBl
 }
 
 func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
-	messages := make([]ModelMessage, 0, len(activePath))
 	startIdx, lastCutIdx := 0, -1
 	maxFoldIdx := -1
 	var idIndex map[string]int
@@ -971,17 +1119,26 @@ func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, 
 			}
 		}
 	}
+	var summary string
 	if lastCutIdx >= 0 {
-		comp := activePath[lastCutIdx]
-		if strings.TrimSpace(comp.Summary) != "" {
-			messages = appendMessage(messages, "user", []Block{{
-				Type: BlockText,
-				Text: "<compaction_summary>\n" + comp.Summary + "\n</compaction_summary>",
-			}})
-		}
+		summary = activePath[lastCutIdx].Summary
+	}
+	localFoldIdx := -1
+	if maxFoldIdx >= 0 {
+		localFoldIdx = maxFoldIdx - startIdx
+	}
+	return projectWindowWithBlobStrings(prof, activePath[startIdx:], summary, localFoldIdx, readBlob)
+}
+
+func projectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry, summary string, localFoldIdx int, readBlob func(sha256 string) (string, error)) ModelRequest {
+	messages := make([]ModelMessage, 0, len(window)+1)
+	if strings.TrimSpace(summary) != "" {
+		messages = appendMessage(messages, "user", []Block{{
+			Type: BlockText,
+			Text: "<compaction_summary>\n" + summary + "\n</compaction_summary>",
+		}})
 	}
 
-	window := activePath[startIdx:]
 	lastActionIdx := -1
 	for i, e := range window {
 		if e.Type == TypeAction {
@@ -992,7 +1149,7 @@ func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, 
 	var lastActionToolUseIDs map[string]bool
 	var pendingMissing []Block
 	for i, e := range window {
-		folded := maxFoldIdx >= 0 && (startIdx+i) < maxFoldIdx
+		folded := localFoldIdx >= 0 && i < localFoldIdx
 		switch e.Type {
 		case TypeObservation:
 			if e.IsEphemeral() && i < lastActionIdx {
