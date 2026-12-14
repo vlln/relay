@@ -14,12 +14,12 @@ import (
 )
 
 type SourceManifest struct {
-	Extends  string                      `json:"extends,omitempty"`
-	Version  int                         `json:"version,omitempty"`
-	Name     string                      `json:"name,omitempty"`
-	Provider *profile.ProviderConfig     `json:"provider,omitempty"`
-	Options  *profile.Options            `json:"options,omitempty"`
-	Tools    []profile.ToolRuntimeConfig `json:"tools,omitempty"`
+	Extends  string                    `json:"extends,omitempty"`
+	Version  int                       `json:"version,omitempty"`
+	Name     string                    `json:"name,omitempty"`
+	Provider *profile.ProviderConfig   `json:"provider,omitempty"`
+	Options  *profile.Options          `json:"options,omitempty"`
+	Tools    []profile.ToolDeclaration `json:"tools,omitempty"`
 }
 
 type BuildResult struct {
@@ -35,7 +35,7 @@ func Build(srcDir, outDir string) (BuildResult, error) {
 	}
 
 	var merged profile.Manifest
-	merged.Version = 2
+	merged.Version = 3
 	systemParts := make(map[string]string)
 
 	for _, dir := range chain {
@@ -65,7 +65,6 @@ func Build(srcDir, outDir string) (BuildResult, error) {
 			}
 		}
 
-		// Collect SYSTEM.d/*.md fragments (later overlays override same-named files).
 		sysDir := filepath.Join(dir, "SYSTEM.d")
 		if entries, err := os.ReadDir(sysDir); err == nil {
 			for _, ent := range entries {
@@ -117,7 +116,6 @@ func Build(srcDir, outDir string) (BuildResult, error) {
 		}
 	}
 
-	// Verify the built artifact using the runtime loader itself.
 	loaded, err := profile.Load(outDir)
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("compiled profile invalid: %w", err)

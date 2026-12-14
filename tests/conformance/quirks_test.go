@@ -10,7 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"context"
 	"testing"
+
+	"relay/internal/runtime"
+	"relay/internal/trace"
 	"time"
 )
 
@@ -136,22 +140,35 @@ done
 		sessDir := filepath.Join(tmp, "sess")
 		_ = os.MkdirAll(profDir, 0755)
 		manifest := map[string]any{
-			"version": 2, "name": "flaky",
+			"version": 3, "name": "flaky",
 			"provider": map[string]any{"protocol": "anthropic", "base_url": srv.URL, "model": "m"},
-			"tools": []map[string]any{{
-				"name": "flaky", "command": toolScript, "timeout_ms": 10000,
-				"declarations": []map[string]any{{"name": "flaky"}},
-			}},
+			"tools": []map[string]any{{"name": "flaky"}},
 		}
 		mb, _ := json.Marshal(manifest)
 		_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), mb, 0644)
 
+		reg := runtime.NewRegistry()
+		reg.RegisterExternal("", runtime.ExternalToolConfig{Name: "flaky", Command: toolScript, TimeoutMs: 10000, Tools: []string{"flaky"}})
+		defer reg.Close()
+
 		s := startRPCSession(t, profDir, sessDir)
 		s.send(map[string]any{"type": "append", "content": "run flaky"})
 		s.send(map[string]any{"type": "run"})
-		ev := s.waitForType("turn_end")
-		if ev["status"] != "completed" {
-			t.Fatalf("expected completed after tool crash+1MB recovery, got %#v", ev)
+		for {
+			ev := s.waitForType("turn_end")
+			if ev["status"] == "awaiting_tool" {
+				rawTools, _ := json.Marshal(ev["pending_tool_uses"])
+				var toolUses []trace.Block
+				_ = json.Unmarshal(rawTools, &toolUses)
+				results, _ := reg.Execute(context.Background(), toolUses, nil, nil)
+				s.send(map[string]any{"type": "append", "source": "tool", "content": results})
+				s.send(map[string]any{"type": "run"})
+				continue
+			}
+			if ev["status"] != "completed" {
+				t.Fatalf("expected completed after tool crash+1MB recovery, got %#v", ev)
+			}
+			break
 		}
 		mu.Lock()
 		defer mu.Unlock()

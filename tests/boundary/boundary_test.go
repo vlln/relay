@@ -18,7 +18,8 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"
-	"relay/internal/tool"
+	"context"
+	"relay/internal/runtime"
 	"relay/internal/trace"
 )
 
@@ -57,11 +58,11 @@ func (s *memSink) waitTurnEnd(t *testing.T, timeout time.Duration) map[string]an
 	}
 }
 
-func makeProfile(t *testing.T, baseURL string, tools []profile.ToolRuntimeConfig) *profile.EffectiveProfile {
+func makeProfile(t *testing.T, baseURL string, tools []profile.ToolDeclaration) *profile.EffectiveProfile {
 	t.Helper()
 	dir := t.TempDir()
 	m := profile.Manifest{
-		Version: 2,
+		Version: 3,
 		Name:    "boundary-test",
 		Provider: profile.ProviderConfig{
 			Protocol: profile.ProtocolAnthropic,
@@ -106,7 +107,7 @@ func TestTurnEndMailboxRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink := newMemSink()
-	k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), sink)
+	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	defer k.Close()
 
 	const iterations = 120
@@ -192,19 +193,18 @@ done
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, []profile.ToolRuntimeConfig{{
-		Name:         "slow",
-		Command:      toolScript,
-		TimeoutMs:    5000,
-		Declarations: []profile.ToolDeclaration{{Name: "slow"}},
-	}})
+	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "slow"}})
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "order-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sink := newMemSink()
-	k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), sink)
+	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	defer k.Close()
+
+	reg := runtime.NewRegistry()
+	reg.RegisterExternal("", runtime.ExternalToolConfig{Name: "slow", Command: toolScript, TimeoutMs: 5000, Tools: []string{"slow"}})
+	defer reg.Close()
 
 	_, _ = k.Append(trace.Entry{
 		Type:    trace.TypeObservation,
@@ -212,17 +212,14 @@ done
 		Content: []trace.Block{{Type: trace.BlockText, Text: "start"}},
 	})
 	k.Run()
-
-	// Wait until tool is mid-flight, then inject async worker event.
-	time.Sleep(50 * time.Millisecond)
-	queued, err := k.Append(trace.Entry{
-		Type:    trace.TypeObservation,
-		Source:  "worker:99",
-		Content: []trace.Block{{Type: trace.BlockText, Text: "build green"}},
-	})
-	if err != nil || !queued {
-		t.Fatalf("expected queued=true during tool execution, got queued=%v err=%v", queued, err)
+	ev1 := sink.waitTurnEnd(t, 3*time.Second)
+	if ev1["status"] != "awaiting_tool" {
+		t.Fatalf("expected awaiting_tool, got %#v", ev1)
 	}
+	results, _ := reg.Execute(context.Background(), k.PendingToolUses(), nil, nil)
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: results})
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: "worker:99", Content: []trace.Block{{Type: trace.BlockText, Text: "build green"}}})
+	k.Run()
 	k.WaitIdle()
 
 	entries := log.Entries()
@@ -273,19 +270,18 @@ done
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, []profile.ToolRuntimeConfig{{
-		Name:         "hang",
-		Command:      toolScript,
-		TimeoutMs:    30000,
-		Declarations: []profile.ToolDeclaration{{Name: "hang"}},
-	}})
+	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "hang"}})
 	log, err := trace.OpenOrCreate(filepath.Join(tmp, "events.jsonl"), "abort-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sink := newMemSink()
-	k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), sink)
+	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	defer k.Close()
+
+	reg := runtime.NewRegistry()
+	reg.RegisterExternal("", runtime.ExternalToolConfig{Name: "hang", Command: toolScript, TimeoutMs: 30000, CancelGraceMs: 50, Tools: []string{"hang"}})
+	defer reg.Close()
 
 	_, _ = k.Append(trace.Entry{
 		Type:    trace.TypeObservation,
@@ -293,6 +289,17 @@ done
 		Content: []trace.Block{{Type: trace.BlockText, Text: "hang now"}},
 	})
 	k.Run()
+	ev := sink.waitTurnEnd(t, 3*time.Second)
+	if ev["status"] != "awaiting_tool" {
+		t.Fatalf("expected awaiting_tool, got %#v", ev)
+	}
+
+	toolCtx, cancelTool := context.WithCancel(context.Background())
+	doneTool := make(chan []trace.Block, 1)
+	go func() {
+		res, _ := reg.Execute(toolCtx, k.PendingToolUses(), nil, nil)
+		doneTool <- res
+	}()
 
 	// Wait for grandchild PID file to appear.
 	var grandchildPID int
@@ -310,11 +317,9 @@ done
 		t.Fatalf("grandchild pid never appeared")
 	}
 
-	k.Abort()
-	ev := sink.waitTurnEnd(t, 3*time.Second)
-	if ev["status"] != "aborted" {
-		t.Fatalf("expected aborted status, got %#v", ev)
-	}
+	cancelTool()
+	abortedResults := <-doneTool
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: abortedResults})
 
 	// Verify grandchild process was killed via process-group SIGKILL (either gone or Zombie awaiting PID 1 reap).
 	time.Sleep(50 * time.Millisecond)
@@ -420,7 +425,7 @@ func TestMidStreamTCPDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink := newMemSink()
-	k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), sink)
+	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	defer k.Close()
 
 	_, _ = k.Append(trace.Entry{

@@ -1,5 +1,4 @@
-// Package tool manages long-lived external tool processes speaking the resident-jsonl contract.
-package tool
+package runtime
 
 import (
 	"bufio"
@@ -14,17 +13,28 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"relay/internal/profile"
 )
 
-type callRequest struct {
-	CallID string         `json:"call_id"`
-	Name   string         `json:"name"`
-	Input  map[string]any `json:"input"`
+// ExternalToolConfig describes an external resident-jsonl tool process managed by Layer 1 runtime.
+type ExternalToolConfig struct {
+	Name          string            `json:"name"`
+	Command       string            `json:"command"`
+	Args          []string          `json:"args,omitempty"`
+	CWD           string            `json:"cwd,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	TimeoutMs     int               `json:"timeout_ms,omitempty"`
+	CancelGraceMs int               `json:"cancel_grace_ms,omitempty"`
+	Tools         []string          `json:"tools"`
 }
 
-type callResponse struct {
+type extRequest struct {
+	Type   string         `json:"type,omitempty"`
+	CallID string         `json:"call_id"`
+	Name   string         `json:"name,omitempty"`
+	Input  map[string]any `json:"input,omitempty"`
+}
+
+type extResponse struct {
 	Type    string `json:"type,omitempty"`
 	CallID  string `json:"call_id"`
 	Chunk   string `json:"chunk,omitempty"`
@@ -33,13 +43,13 @@ type callResponse struct {
 }
 
 type residentProcess struct {
-	cfg        profile.ToolRuntimeConfig
-	profileDir string
-	mu         sync.Mutex
-	cmd        *exec.Cmd
-	stdin      io.WriteCloser
-	stdout     *bufio.Reader
-	waitDone   chan struct{}
+	cfg      ExternalToolConfig
+	baseDir  string
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	stdout   *bufio.Reader
+	waitDone chan struct{}
 }
 
 func (p *residentProcess) ensureStartedLocked() error {
@@ -52,15 +62,15 @@ func (p *residentProcess) ensureStartedLocked() error {
 		}
 	}
 	command := p.cfg.Command
-	if !filepath.IsAbs(command) && filepath.Dir(command) != "." {
-		command = filepath.Join(p.profileDir, command)
+	if p.baseDir != "" && !filepath.IsAbs(command) && filepath.Dir(command) != "." {
+		command = filepath.Join(p.baseDir, command)
 	}
 	cmd := exec.Command(command, p.cfg.Args...)
 	if p.cfg.CWD != "" {
-		if filepath.IsAbs(p.cfg.CWD) {
+		if filepath.IsAbs(p.cfg.CWD) || p.baseDir == "" {
 			cmd.Dir = p.cfg.CWD
 		} else {
-			cmd.Dir = filepath.Join(p.profileDir, p.cfg.CWD)
+			cmd.Dir = filepath.Join(p.baseDir, p.cfg.CWD)
 		}
 	}
 	cmd.Env = os.Environ()
@@ -115,7 +125,7 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 	if input == nil {
 		input = map[string]any{}
 	}
-	reqBytes, err := json.Marshal(callRequest{CallID: callID, Name: name, Input: input})
+	reqBytes, err := json.Marshal(extRequest{CallID: callID, Name: name, Input: input})
 	if err != nil {
 		return fmt.Sprintf("marshal tool request: %v", err), true, nil
 	}
@@ -123,8 +133,9 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 		p.cleanupLocked()
 		return fmt.Sprintf("tool write failed: %v", err), true, nil
 	}
+
 	type readResult struct {
-		resp callResponse
+		resp extResponse
 		err  error
 	}
 	finalCh := make(chan readResult, 1)
@@ -138,7 +149,7 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 				finalCh <- readResult{err: err}
 				return
 			}
-			var resp callResponse
+			var resp extResponse
 			if uerr := json.Unmarshal(line, &resp); uerr != nil {
 				finalCh <- readResult{err: fmt.Errorf("invalid tool response JSON: %w", uerr)}
 				return
@@ -148,8 +159,6 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 					select {
 					case progressCh <- resp.Chunk:
 					case <-ctx.Done():
-						finalCh <- readResult{err: ctx.Err()}
-						return
 					}
 				}
 				continue
@@ -158,19 +167,37 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 			return
 		}
 	}()
+
+	grace := 200 * time.Millisecond
+	if p.cfg.CancelGraceMs > 0 {
+		grace = time.Duration(p.cfg.CancelGraceMs) * time.Millisecond
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
-			p.cleanupLocked()
-			<-finalCh
+			// LSP-style soft cancel first: stateful tools (PTY/browser/LSP) can cancel just this call_id
+			// without losing their long-lived process state. Fallback to killProcGroup after grace period.
+			if cancelBytes, merr := json.Marshal(extRequest{Type: "cancel", CallID: callID}); merr == nil && p.stdin != nil {
+				_, _ = p.stdin.Write(append(cancelBytes, '\n'))
+			}
+			select {
+			case <-finalCh:
+				// Stateful tool cleanly acknowledged cancel; keep process alive!
+			case <-time.After(grace):
+				p.cleanupLocked()
+				<-finalCh
+			}
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return fmt.Sprintf("tool timed out after %dms", p.cfg.TimeoutMs), true, nil
 			}
 			return "aborted", true, ctx.Err()
+
 		case chunk, ok := <-progressCh:
 			if ok && onProgress != nil {
 				onProgress(chunk)
 			}
+
 		case rr := <-finalCh:
 			for chunk := range progressCh {
 				if onProgress != nil {
@@ -178,54 +205,13 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 				}
 			}
 			if rr.err != nil {
-				if !errors.Is(rr.err, io.EOF) && !strings.HasPrefix(rr.err.Error(), "invalid tool response JSON:") {
-					p.cleanupLocked()
-				} else if errors.Is(rr.err, io.EOF) {
-					p.cleanupLocked()
-				}
 				if strings.HasPrefix(rr.err.Error(), "invalid tool response JSON:") {
 					return rr.err.Error(), true, nil
 				}
+				p.cleanupLocked()
 				return fmt.Sprintf("tool read failed: %v", rr.err), true, nil
 			}
 			return rr.resp.Content, rr.resp.IsError, nil
 		}
-	}
-}
-
-type Manager struct {
-	byTool map[string]*residentProcess
-	procs  []*residentProcess
-}
-
-func NewManager(prof *profile.EffectiveProfile) *Manager {
-	m := &Manager{byTool: make(map[string]*residentProcess)}
-	for _, rt := range prof.Manifest.Tools {
-		proc := &residentProcess{cfg: rt, profileDir: prof.Dir}
-		m.procs = append(m.procs, proc)
-		for _, decl := range rt.Declarations {
-			m.byTool[decl.Name] = proc
-		}
-	}
-	return m
-}
-
-func (m *Manager) Call(ctx context.Context, callID, name string, input map[string]any) (string, bool, error) {
-	return m.CallStream(ctx, callID, name, input, nil)
-}
-
-func (m *Manager) CallStream(ctx context.Context, callID, name string, input map[string]any, onProgress func(string)) (string, bool, error) {
-	proc, ok := m.byTool[name]
-	if !ok {
-		return fmt.Sprintf("unknown tool %q", name), true, nil
-	}
-	return proc.call(ctx, callID, name, input, onProgress)
-}
-
-func (m *Manager) Close() {
-	for _, p := range m.procs {
-		p.mu.Lock()
-		p.cleanupLocked()
-		p.mu.Unlock()
 	}
 }

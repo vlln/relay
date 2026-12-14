@@ -1,6 +1,6 @@
-// Package kernel implements the Kolmogorov-minimal Relay v2 execution state machine:
-// 4 verbs (append, run, abort, checkout), ordered Mailbox with Step-boundary atomicity,
-// and abort trace balancing.
+// Package kernel implements the Kolmogorov-minimal Relay v3 effect-yielding microkernel:
+// 4 verbs (append, run, abort, checkout), ordered Mailbox, deterministic Project(),
+// direct Provider streaming, and zero OS subprocess execution.
 package kernel
 
 import (
@@ -13,7 +13,6 @@ import (
 
 	"relay/internal/profile"
 	"relay/internal/provider"
-	"relay/internal/tool"
 	"relay/internal/trace"
 )
 
@@ -27,7 +26,6 @@ type EgressSink interface {
 type Kernel struct {
 	Profile  *profile.EffectiveProfile
 	Log      *trace.Log
-	Tools    *tool.Manager
 	Provider *provider.Client
 	Egress   EgressSink
 
@@ -39,8 +37,8 @@ type Kernel struct {
 	mailbox       []trace.Entry
 }
 
-func New(prof *profile.EffectiveProfile, log *trace.Log, tools *tool.Manager, prov *provider.Client, egress EgressSink) *Kernel {
-	return &Kernel{Profile: prof, Log: log, Tools: tools, Provider: prov, Egress: egress}
+func New(prof *profile.EffectiveProfile, log *trace.Log, prov *provider.Client, egress EgressSink) *Kernel {
+	return &Kernel{Profile: prof, Log: log, Provider: prov, Egress: egress}
 }
 
 func (k *Kernel) emit(event map[string]any) {
@@ -53,6 +51,25 @@ func (k *Kernel) emitTrace(entries []trace.Entry) {
 	for _, e := range entries {
 		k.emit(map[string]any{"type": "trace", "entry": e})
 	}
+}
+
+// PendingToolUses returns any unresolved tool_use blocks on the active leaf.
+func (k *Kernel) PendingToolUses() []trace.Block {
+	path := k.Log.ActivePath()
+	if len(path) == 0 {
+		return nil
+	}
+	last := path[len(path)-1]
+	if last.Type != trace.TypeAction {
+		return nil
+	}
+	var out []trace.Block
+	for _, b := range last.Content {
+		if b.Type == trace.BlockToolUse {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // Append enqueues an observation or compaction entry. Never returns ErrBusy.
@@ -75,7 +92,8 @@ func (k *Kernel) Append(entry trace.Entry) (bool, error) {
 	return false, nil
 }
 
-// Run idempotently drives the Worker loop until a fixed point.
+// Run idempotently executes a single deterministic inference step and yields
+// (status="completed" or "awaiting_tool") back to the host.
 func (k *Kernel) Run() bool {
 	k.mu.Lock()
 	if k.running {
@@ -87,11 +105,11 @@ func (k *Kernel) Run() bool {
 	done := make(chan struct{})
 	k.running, k.runRequested, k.cancelCurrent, k.workerDone = true, false, cancel, done
 	k.mu.Unlock()
-	go k.workerLoop(ctx, cancel, done)
+	go k.stepLoop(ctx, cancel, done)
 	return false
 }
 
-// Abort cancels any in-flight LLM stream or tool execution.
+// Abort cancels any in-flight LLM stream.
 func (k *Kernel) Abort() bool {
 	k.mu.Lock()
 	k.runRequested = false
@@ -120,7 +138,7 @@ func (k *Kernel) Checkout(targetID *string) error {
 	return nil
 }
 
-// WaitIdle blocks until any active Worker turn completes.
+// WaitIdle blocks until any active inference step completes.
 func (k *Kernel) WaitIdle() {
 	k.mu.Lock()
 	done := k.workerDone
@@ -130,23 +148,20 @@ func (k *Kernel) WaitIdle() {
 	}
 }
 
-// Close aborts any active turn, waits for idle, and terminates tool processes.
+// Close aborts any active step, waits for idle, and releases the session lock.
 func (k *Kernel) Close() {
 	k.Abort()
 	k.WaitIdle()
-	if k.Tools != nil {
-		k.Tools.Close()
-	}
 	if k.Log != nil {
 		_ = k.Log.Close()
 	}
 }
 
-func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
+func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done chan struct{}) {
 	defer close(done)
 	defer cancel()
 
-	finish := func(status string, errMsg *string) {
+	finish := func(status string, pendingTools []trace.Block, errMsg *string) {
 		k.mu.Lock()
 		remaining := k.mailbox
 		k.mailbox = nil
@@ -159,11 +174,20 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 		k.mu.Unlock()
 
 		k.emitTrace(committed)
-		k.emit(map[string]any{"type": "turn_end", "status": status, "active_leaf_id": nullableID(leaf), "error": errMsg})
+		ev := map[string]any{
+			"type":           "turn_end",
+			"status":         status,
+			"active_leaf_id": nullableID(leaf),
+			"error":          errMsg,
+		}
+		if len(pendingTools) > 0 {
+			ev["pending_tool_uses"] = pendingTools
+		}
+		k.emit(ev)
 	}
 	finishErr := func(err error) {
 		msg := err.Error()
-		finish("error", &msg)
+		finish("error", nil, &msg)
 	}
 
 	for {
@@ -181,7 +205,7 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 			k.emitTrace(committed)
 		}
 		if ctx.Err() != nil {
-			finish("aborted", nil)
+			finish("aborted", nil, nil)
 			return
 		}
 
@@ -214,7 +238,7 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 				if appendErr == nil {
 					k.emitTrace(committed)
 				}
-				finish("aborted", nil)
+				finish("aborted", nil, nil)
 				return
 			}
 			k.emit(map[string]any{"type": "error", "code": "provider_error", "message": err.Error()})
@@ -238,35 +262,12 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 			}
 		}
 		if len(toolUses) > 0 {
-			results := make([]trace.Block, 0, len(toolUses))
-			aborted := false
-			for i, tc := range toolUses {
-				content, isErr, callErr := k.Tools.CallStream(ctx, tc.ID, tc.Name, tc.Input, func(chunk string) {
-					k.emit(map[string]any{"type": "tool_delta", "tool_use_id": tc.ID, "name": tc.Name, "chunk": chunk})
-				})
-				if callErr != nil || ctx.Err() != nil {
-					aborted = true
-					for _, rem := range toolUses[i:] {
-						results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: rem.ID, Content: "aborted", IsError: true})
-					}
-					break
-				}
-				results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: tc.ID, Content: content, IsError: isErr})
-			}
-			committedTool, err := k.Log.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: results})
-			if err != nil {
-				finishErr(err)
-				return
-			}
-			k.emitTrace(committedTool)
-			if aborted {
-				finish("aborted", nil)
-				return
-			}
-			continue
+			// Effect yield: hand tool_use blocks to user-space driver and return to Idle.
+			finish("awaiting_tool", toolUses, nil)
+			return
 		}
 
-		// Barrier 2: atomic fixed-point check before transitioning to Idle.
+		// Barrier 2: if new observations arrived AND run was requested during streaming, continue.
 		k.mu.Lock()
 		if len(k.mailbox) > 0 && k.runRequested {
 			k.runRequested = false
@@ -299,18 +300,18 @@ func collectPartialBlocks(partials map[int]*partialBlock) []trace.Block {
 		return nil
 	}
 	idxs := make([]int, 0, len(partials))
-	for idx := range partials {
-		idxs = append(idxs, idx)
+	for i := range partials {
+		idxs = append(idxs, i)
 	}
 	sort.Ints(idxs)
-	blocks := make([]trace.Block, 0, len(idxs))
-	for _, idx := range idxs {
-		pb := partials[idx]
-		if text := pb.buf.String(); text != "" {
-			blocks = append(blocks, trace.Block{Type: pb.blockType, Text: text})
+	out := make([]trace.Block, 0, len(idxs))
+	for _, i := range idxs {
+		pb := partials[i]
+		if txt := pb.buf.String(); txt != "" {
+			out = append(out, trace.Block{Type: pb.blockType, Text: txt})
 		}
 	}
-	return blocks
+	return out
 }
 
 func nullableID(id string) any {

@@ -107,6 +107,14 @@ func TestPiMinedProductionRegressions(t *testing.T) {
 				}
 			}
 			if ev["type"] == "turn_end" {
+				if ev["status"] == "awaiting_tool" {
+					s.send(map[string]any{
+						"type": "append", "source": "tool",
+						"content": []map[string]any{{"type": "tool_result", "tool_use_id": "call_orphan", "content": "ok"}},
+					})
+					s.send(map[string]any{"type": "run"})
+					continue
+				}
 				break
 			}
 		}

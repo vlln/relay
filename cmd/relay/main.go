@@ -14,7 +14,6 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"
-	"relay/internal/tool"
 	"relay/internal/trace"
 )
 
@@ -70,10 +69,9 @@ func cmdRPC(args []string) error {
 	if err != nil {
 		return err
 	}
-	tools := tool.NewManager(prof)
 	prov := provider.NewClient(prof)
 	sink := kernel.NewJSONLSink(os.Stdout)
-	k := kernel.New(prof, log, tools, prov, sink)
+	k := kernel.New(prof, log, prov, sink)
 	defer k.Close()
 
 	sigCh := make(chan os.Signal, 1)
@@ -131,6 +129,7 @@ func cmdChat(args []string) error {
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
 	sessionDir := fs.String("session", "", "session directory")
+	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -142,11 +141,12 @@ func cmdChat(args []string) error {
 		return err
 	}
 	return cli.RunChat(cli.ChatConfig{
-		BinaryPath: exe,
-		ProfileDir: *profileDir,
-		SessionDir: *sessionDir,
-		In:         os.Stdin,
-		Out:        os.Stdout,
+		BinaryPath:      exe,
+		ProfileDir:      *profileDir,
+		SessionDir:      *sessionDir,
+		ToolsConfigPath: *toolsCfg,
+		In:              os.Stdin,
+		Out:             os.Stdout,
 	})
 }
 

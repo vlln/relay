@@ -1,6 +1,7 @@
 package boundary_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,12 +15,13 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"
-	"relay/internal/tool"
+	"relay/internal/runtime"
 	"relay/internal/trace"
 )
 
-// Probe 12: UX streaming primitives — tool_use argument deltas (all 3 protocols)
-// and ephemeral tool_delta progress streaming during tool execution (zero trace pollution).
+// Probe 12: v3 Layer 0 + Layer 1 UX streaming primitives —
+// (a) Layer 0 streams tool_use argument deltas (all 3 protocols) and yields turn_end(status="awaiting_tool");
+// (b) Layer 1 runtime streams ephemeral progress chunks (zero trace pollution in events.jsonl).
 func TestUXStreamingToolArgsAndToolDelta(t *testing.T) {
 	protocols := []struct {
 		name      string
@@ -105,14 +107,8 @@ done
 			}))
 			defer srv.Close()
 
-			prof := makeProfile(t, srv.URL, []profile.ToolRuntimeConfig{
-				{
-					Name:    "prog_rt",
-					Command: toolScript,
-					Declarations: []profile.ToolDeclaration{
-						{Name: "prog_tool", Description: "Streaming progress tool"},
-					},
-				},
+			prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{
+				{Name: "prog_tool", Description: "Streaming progress tool"},
 			})
 			prof.Manifest.Provider.Protocol = tc.protocol
 
@@ -125,21 +121,26 @@ done
 
 			var evMu sync.Mutex
 			var allEvents []map[string]any
-			doneCh := make(chan map[string]any, 1)
+			doneCh := make(chan map[string]any, 4)
 			recSink := funcSink(func(ev map[string]any) {
 				evMu.Lock()
 				allEvents = append(allEvents, ev)
 				evMu.Unlock()
 				if ev["type"] == "turn_end" {
-					select {
-					case doneCh <- ev:
-					default:
-					}
+					doneCh <- ev
 				}
 			})
 
-			k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), recSink)
+			k := kernel.New(prof, log, provider.NewClient(prof), recSink)
 			defer k.Close()
+
+			reg := runtime.NewRegistry()
+			defer reg.Close()
+			reg.RegisterExternal("", runtime.ExternalToolConfig{
+				Name:    "prog_rt",
+				Command: toolScript,
+				Tools:   []string{"prog_tool"},
+			})
 
 			if _, err := k.Append(trace.Entry{
 				Type:    trace.TypeObservation,
@@ -148,56 +149,218 @@ done
 			}); err != nil {
 				t.Fatal(err)
 			}
-			k.Run()
 
+			// Step 1: Layer 0 yields awaiting_tool.
+			k.Run()
+			var ev1 map[string]any
 			select {
-			case ev := <-doneCh:
-				if ev["status"] != "completed" {
-					t.Fatalf("expected completed, got %#v", ev)
-				}
+			case ev1 = <-doneCh:
 			case <-time.After(5 * time.Second):
-				t.Fatal("timed out waiting for turn_end")
+				t.Fatal("timed out waiting for awaiting_tool turn_end")
+			}
+			if ev1["status"] != "awaiting_tool" {
+				t.Fatalf("expected awaiting_tool, got %#v", ev1)
+			}
+			pending := k.PendingToolUses()
+			if len(pending) != 1 || pending[0].ID != "call_ux" || pending[0].Name != "prog_tool" {
+				t.Fatalf("unexpected PendingToolUses: %#v", pending)
+			}
+
+			// Step 2: Layer 1 executes pending tool_use and streams ephemeral progress.
+			var toolDeltaBuf strings.Builder
+			results, aborted := reg.Execute(context.Background(), pending, nil, func(callID, name, chunk string) {
+				if callID == "call_ux" && name == "prog_tool" {
+					toolDeltaBuf.WriteString(chunk)
+				}
+			})
+			if aborted || len(results) != 1 || results[0].IsError {
+				t.Fatalf("unexpected runtime execution result: aborted=%v results=%#v", aborted, results)
+			}
+			if _, err := k.Append(trace.Entry{
+				Type:    trace.TypeObservation,
+				Source:  trace.SourceTool,
+				Content: results,
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			// Step 3: Layer 0 completes turn.
+			k.Run()
+			var ev2 map[string]any
+			select {
+			case ev2 = <-doneCh:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for completed turn_end")
+			}
+			if ev2["status"] != "completed" {
+				t.Fatalf("expected completed, got %#v", ev2)
 			}
 
 			var toolArgBuf strings.Builder
-			var toolDeltaBuf strings.Builder
 			sawToolName := false
+			evMu.Lock()
 			for _, ev := range allEvents {
-				switch ev["type"] {
-				case "delta":
-					if ev["block_type"] == trace.BlockToolUse {
-						if ev["tool_name"] == "prog_tool" && ev["tool_use_id"] == "call_ux" {
-							sawToolName = true
-						}
-						if txt, ok := ev["text"].(string); ok {
-							toolArgBuf.WriteString(txt)
-						}
+				if ev["type"] == "delta" && ev["block_type"] == trace.BlockToolUse {
+					if ev["tool_name"] == "prog_tool" && ev["tool_use_id"] == "call_ux" {
+						sawToolName = true
 					}
-				case "tool_delta":
-					if ev["tool_use_id"] == "call_ux" && ev["name"] == "prog_tool" {
-						if ch, ok := ev["chunk"].(string); ok {
-							toolDeltaBuf.WriteString(ch)
-						}
+					if txt, ok := ev["text"].(string); ok {
+						toolArgBuf.WriteString(txt)
 					}
 				}
 			}
+			evMu.Unlock()
 
 			if !sawToolName || toolArgBuf.String() != `{"step":3}` {
 				t.Fatalf("expected streamed tool_use delta for prog_tool with args {\"step\":3}, sawToolName=%v args=%q", sawToolName, toolArgBuf.String())
 			}
 			if toolDeltaBuf.String() != "step 1\nstep 2\n" {
-				t.Fatalf("expected streamed tool_delta chunks 'step 1\\nstep 2\\n', got %q", toolDeltaBuf.String())
+				t.Fatalf("expected streamed progress chunks 'step 1\\nstep 2\\n', got %q", toolDeltaBuf.String())
 			}
 
-			// Verify zero trace pollution: events.jsonl must never contain tool_delta.
+			// Verify zero trace pollution: events.jsonl must never contain tool_delta or progress frames.
 			rawTrace, err := os.ReadFile(eventsPath)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(rawTrace), "tool_delta") {
-				t.Fatalf("ephemeral tool_delta leaked into persistent events.jsonl")
+			if strings.Contains(string(rawTrace), "tool_delta") || strings.Contains(string(rawTrace), `"type":"progress"`) {
+				t.Fatalf("ephemeral progress leaked into persistent events.jsonl")
 			}
 		})
+	}
+}
+
+// Probe 13: Layer 1 LSP-style soft cancel — cancelling a slow call sends {"type":"cancel","call_id":...}
+// and preserves the resident tool's exact PID and in-memory state for subsequent calls.
+func TestLayer1SoftCancelPreservesResidentState(t *testing.T) {
+	toolScript := filepath.Join(t.TempDir(), "stateful_tool.py")
+	scriptBody := `#!/usr/bin/env python3
+import json, os, sys, threading
+
+pid = os.getpid()
+counter = 0
+cancel_event = threading.Event()
+lock = threading.Lock()
+active_call = None
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def run_call(call_id, inp):
+    global counter, active_call
+    action = inp.get("action")
+    if action == "inc":
+        with lock:
+            counter += 1
+            val = counter
+        emit({"call_id": call_id, "content": f"pid={pid} count={val}", "is_error": False})
+    elif action == "slow":
+        cancel_event.clear()
+        emit({"type": "progress", "call_id": call_id, "chunk": "started"})
+        cancelled = cancel_event.wait(timeout=5.0)
+        if cancelled:
+            emit({"call_id": call_id, "content": "soft-cancelled", "is_error": True})
+        else:
+            emit({"call_id": call_id, "content": "finished-slow", "is_error": False})
+    with lock:
+        active_call = None
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("type") == "cancel":
+        cancel_event.set()
+        continue
+    call_id = msg["call_id"]
+    inp = msg.get("input") or {}
+    with lock:
+        active_call = call_id
+    threading.Thread(target=run_call, args=(call_id, inp), daemon=True).start()
+`
+	if err := os.WriteFile(toolScript, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := runtime.NewRegistry()
+	defer reg.Close()
+	reg.RegisterExternal("", runtime.ExternalToolConfig{
+		Name:          "stateful_pty_mock",
+		Command:       "python3",
+		Args:          []string{toolScript},
+		CancelGraceMs: 1000,
+		Tools:         []string{"stateful"},
+	})
+
+	// Call 1: increment counter -> establishes PID and count=1.
+	res1, aborted := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "c1", Name: "stateful", Input: map[string]any{"action": "inc"},
+	}}, nil, nil)
+	if aborted || len(res1) != 1 || res1[0].IsError {
+		t.Fatalf("call 1 failed: aborted=%v res=%#v", aborted, res1)
+	}
+	parts1 := strings.Fields(res1[0].Content)
+	if len(parts1) != 2 || parts1[1] != "count=1" {
+		t.Fatalf("unexpected call 1 output: %q", res1[0].Content)
+	}
+	pid1 := parts1[0]
+
+	// Call 2: slow call, cancel once progress arrives -> must soft-cancel without killing PID.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	res2, aborted2 := reg.Execute(ctx2, []trace.Block{{
+		Type: trace.BlockToolUse, ID: "c2", Name: "stateful", Input: map[string]any{"action": "slow"},
+	}}, nil, func(_, _, chunk string) {
+		if chunk == "started" {
+			cancel2()
+		}
+	})
+	if !aborted2 || len(res2) != 1 || !res2[0].IsError {
+		t.Fatalf("expected call 2 aborted, got aborted=%v res=%#v", aborted2, res2)
+	}
+
+	// Call 3: increment counter again -> MUST have exact same PID and count=2!
+	res3, aborted3 := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "c3", Name: "stateful", Input: map[string]any{"action": "inc"},
+	}}, nil, nil)
+	if aborted3 || len(res3) != 1 || res3[0].IsError {
+		t.Fatalf("call 3 failed: aborted=%v res=%#v", aborted3, res3)
+	}
+	want3 := pid1 + " count=2"
+	if res3[0].Content != want3 {
+		t.Fatalf("resident process lost state or restarted after soft cancel: want %q, got %q", want3, res3[0].Content)
+	}
+}
+
+// Probe 14: Layer 1 ApprovalFunc hook blocks side-effecting tool execution before handler runs.
+func TestLayer1ApprovalDenialBlocksExecution(t *testing.T) {
+	markerPath := filepath.Join(t.TempDir(), "should_not_exist")
+	reg := runtime.NewRegistry()
+	defer reg.Close()
+	reg.Register("danger", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
+		_ = os.WriteFile(markerPath, []byte("executed"), 0o644)
+		return "executed", false, nil
+	})
+
+	approve := func(ctx context.Context, call trace.Block) (bool, string) {
+		if call.Name == "danger" {
+			return false, "denied by approval policy"
+		}
+		return true, ""
+	}
+
+	results, aborted := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "call_deny", Name: "danger", Input: map[string]any{"cmd": "rm -rf /"},
+	}}, approve, nil)
+	if aborted || len(results) != 1 {
+		t.Fatalf("unexpected Execute result: aborted=%v results=%#v", aborted, results)
+	}
+	if !results[0].IsError || results[0].Content != "denied by approval policy" {
+		t.Fatalf("expected denial tool_result, got %#v", results[0])
+	}
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("denied tool handler was executed (marker file exists)")
 	}
 }
 

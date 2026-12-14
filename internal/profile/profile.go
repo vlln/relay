@@ -1,4 +1,4 @@
-// Package profile loads frozen, compiled EffectiveProfiles and verifies their
+// Package profile loads frozen, OS-agnostic EffectiveProfiles and verifies their
 // deterministic SHA-256 content fingerprints.
 package profile
 
@@ -20,11 +20,11 @@ const (
 )
 
 type Manifest struct {
-	Version  int                 `json:"version"`
-	Name     string              `json:"name"`
-	Provider ProviderConfig      `json:"provider"`
-	Options  Options             `json:"options,omitempty"`
-	Tools    []ToolRuntimeConfig `json:"tools,omitempty"`
+	Version  int               `json:"version"`
+	Name     string            `json:"name"`
+	Provider ProviderConfig    `json:"provider"`
+	Options  Options           `json:"options,omitempty"`
+	Tools    []ToolDeclaration `json:"tools,omitempty"`
 }
 
 type ProviderConfig struct {
@@ -48,16 +48,6 @@ type ReasoningOptions struct {
 	Enabled      bool   `json:"enabled,omitempty"`
 	Effort       string `json:"effort,omitempty"`
 	BudgetTokens int    `json:"budget_tokens,omitempty"`
-}
-
-type ToolRuntimeConfig struct {
-	Name         string            `json:"name"`
-	Command      string            `json:"command"`
-	Args         []string          `json:"args,omitempty"`
-	CWD          string            `json:"cwd,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	TimeoutMs    int               `json:"timeout_ms,omitempty"`
-	Declarations []ToolDeclaration `json:"declarations"`
 }
 
 type ToolDeclaration struct {
@@ -112,16 +102,12 @@ func Load(dir string) (*EffectiveProfile, error) {
 	}, nil
 }
 
-// AllToolDeclarations returns the flattened tool declarations for model requests.
+// AllToolDeclarations returns the model-visible tool declarations for requests.
 func (p *EffectiveProfile) AllToolDeclarations() []ToolDeclaration {
-	var out []ToolDeclaration
-	for _, rt := range p.Manifest.Tools {
-		out = append(out, rt.Declarations...)
-	}
-	return out
+	return p.Manifest.Tools
 }
 
-// ComputeFingerprint computes sha256("relay-profile-v2\n" || canonical(manifest) || "\n---\n" || system).
+// ComputeFingerprint computes sha256("relay-profile-v3\n" || canonical(manifest) || "\n---\n" || system).
 func ComputeFingerprint(manifestBytes, systemBytes []byte) (string, error) {
 	var generic any
 	if err := json.Unmarshal(manifestBytes, &generic); err != nil {
@@ -132,7 +118,7 @@ func ComputeFingerprint(manifestBytes, systemBytes []byte) (string, error) {
 		return "", err
 	}
 	h := sha256.New()
-	h.Write([]byte("relay-profile-v2\n"))
+	h.Write([]byte("relay-profile-v3\n"))
 	h.Write(canon)
 	h.Write([]byte("\n---\n"))
 	h.Write(systemBytes)
@@ -151,8 +137,8 @@ func CanonicalJSON(v any) ([]byte, error) {
 }
 
 func validateManifest(m *Manifest) error {
-	if m.Version != 2 {
-		return fmt.Errorf("unsupported manifest version %d (expected 2)", m.Version)
+	if m.Version != 3 {
+		return fmt.Errorf("unsupported manifest version %d (expected 3)", m.Version)
 	}
 	switch m.Provider.Protocol {
 	case ProtocolAnthropic, ProtocolOpenAIChat, ProtocolOpenAIResponses:
@@ -166,19 +152,14 @@ func validateManifest(m *Manifest) error {
 		return fmt.Errorf("provider.model is required")
 	}
 	seenTools := make(map[string]bool)
-	for _, rt := range m.Tools {
-		if strings.TrimSpace(rt.Name) == "" || strings.TrimSpace(rt.Command) == "" {
-			return fmt.Errorf("tool runtime requires name and command")
+	for _, decl := range m.Tools {
+		if strings.TrimSpace(decl.Name) == "" {
+			return fmt.Errorf("tool declaration has empty name")
 		}
-		for _, decl := range rt.Declarations {
-			if strings.TrimSpace(decl.Name) == "" {
-				return fmt.Errorf("tool runtime %q has declaration with empty name", rt.Name)
-			}
-			if seenTools[decl.Name] {
-				return fmt.Errorf("duplicate tool declaration %q", decl.Name)
-			}
-			seenTools[decl.Name] = true
+		if seenTools[decl.Name] {
+			return fmt.Errorf("duplicate tool declaration %q", decl.Name)
 		}
+		seenTools[decl.Name] = true
 	}
 	return nil
 }

@@ -1,9 +1,10 @@
-// Package cli implements a thin interactive terminal shell that communicates
-// with relay exclusively over its public RPC JSONL contract (never importing internal/kernel).
+// Package cli implements a ready-to-run interactive CLI Agent composing Layer 0 (`relay rpc`)
+// with Layer 1 (`internal/runtime`) over the public RPC JSONL contract (never importing internal/kernel).
 package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,18 +16,20 @@ import (
 	"sync"
 	"time"
 
+	"relay/internal/runtime"
 	"relay/internal/trace"
 )
 
 type ChatConfig struct {
-	BinaryPath string
-	ProfileDir string
-	SessionDir string
-	In         io.Reader
-	Out        io.Writer
+	BinaryPath      string
+	ProfileDir      string
+	SessionDir      string
+	ToolsConfigPath string
+	In              io.Reader
+	Out             io.Writer
 }
 
-// RunChat runs an interactive REPL driving `relay rpc` over stdin/stdout JSONL.
+// RunChat runs an interactive REPL driving `relay rpc` (Layer 0) + `internal/runtime` (Layer 1).
 // Supports `/checkout <id>` and `/fork <new-profile-dir> <new-session-dir>`.
 func RunChat(cfg ChatConfig) error {
 	if cfg.In == nil {
@@ -35,6 +38,15 @@ func RunChat(cfg ChatConfig) error {
 	if cfg.Out == nil {
 		cfg.Out = os.Stdout
 	}
+
+	reg := runtime.NewRegistry()
+	reg.RegisterBuiltins(60 * time.Second)
+	if cfg.ToolsConfigPath != "" {
+		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {
+			return err
+		}
+	}
+	defer reg.Close()
 
 	proc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out)
 	if err != nil {
@@ -96,21 +108,39 @@ func RunChat(cfg ChatConfig) error {
 			return err
 		}
 		reportStatus(cfg.Out, "working")
-		if err := proc.send(map[string]any{"type": "run"}); err != nil {
-			reportStatus(cfg.Out, "idle")
-			return err
+		for {
+			if err := proc.send(map[string]any{"type": "run"}); err != nil {
+				reportStatus(cfg.Out, "idle")
+				return err
+			}
+			end := proc.waitTurnEnd()
+			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
+				break
+			}
+			results, aborted := reg.Execute(context.Background(), end.PendingToolUses, nil, nil)
+			if err := proc.send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
+				reportStatus(cfg.Out, "idle")
+				return err
+			}
+			if aborted {
+				break
+			}
 		}
-		proc.waitTurnEnd()
 		reportStatus(cfg.Out, "idle")
 	}
 	return scanner.Err()
+}
+
+type turnEndEvent struct {
+	Status          string        `json:"status"`
+	PendingToolUses []trace.Block `json:"pending_tool_uses"`
 }
 
 type rpcClient struct {
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
 	mu       sync.Mutex
-	turnDone chan struct{}
+	turnDone chan turnEndEvent
 	readDone chan struct{}
 	closed   bool
 }
@@ -133,7 +163,7 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 	c := &rpcClient{
 		cmd:      cmd,
 		stdin:    stdin,
-		turnDone: make(chan struct{}, 16),
+		turnDone: make(chan turnEndEvent, 16),
 		readDone: make(chan struct{}),
 	}
 	readyCh := make(chan struct{}, 1)
@@ -142,8 +172,9 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		for sc.Scan() {
+			raw := sc.Bytes()
 			var ev map[string]any
-			if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			if err := json.Unmarshal(raw, &ev); err != nil {
 				continue
 			}
 			switch ev["type"] {
@@ -159,9 +190,13 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 					}
 				}
 			case "turn_end":
-				fmt.Fprintln(out)
+				var te turnEndEvent
+				_ = json.Unmarshal(raw, &te)
+				if te.Status != "awaiting_tool" {
+					fmt.Fprintln(out)
+				}
 				select {
-				case c.turnDone <- struct{}{}:
+				case c.turnDone <- te:
 				default:
 				}
 			case "error":
@@ -193,10 +228,12 @@ func (c *rpcClient) send(frame map[string]any) error {
 	return err
 }
 
-func (c *rpcClient) waitTurnEnd() {
+func (c *rpcClient) waitTurnEnd() turnEndEvent {
 	select {
-	case <-c.turnDone:
+	case te := <-c.turnDone:
+		return te
 	case <-c.readDone:
+		return turnEndEvent{Status: "closed"}
 	}
 }
 

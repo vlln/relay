@@ -14,7 +14,6 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"
-	"relay/internal/tool"
 	"relay/internal/trace"
 )
 
@@ -99,14 +98,9 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			prof := makeProfile(t, srv.URL, []profile.ToolRuntimeConfig{
-				{
-					Name:    "side_effect_rt",
-					Command: toolScript,
-					Declarations: []profile.ToolDeclaration{
-						{Name: "side_effect", Description: "Side-effecting tool that runs even with empty args"},
-					},
-				},
+			_ = toolScript
+			prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{
+				{Name: "side_effect", Description: "Side-effecting tool that runs even with empty args"},
 			})
 			prof.Manifest.Provider.Protocol = tc.protocol
 
@@ -117,7 +111,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 			defer log.Close()
 
 			sink := newMemSink()
-			k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), sink)
+			k := kernel.New(prof, log, provider.NewClient(prof), sink)
 			defer k.Close()
 
 			if _, err := k.Append(trace.Entry{

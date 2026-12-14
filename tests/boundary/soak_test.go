@@ -14,7 +14,6 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"
-	"relay/internal/tool"
 	"relay/internal/trace"
 )
 
@@ -57,7 +56,7 @@ func TestLongHorizonSoak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), nil)
+	k := kernel.New(prof, log, provider.NewClient(prof), nil)
 	defer k.Close()
 
 	// Warm up 5 turns before capturing baseline goroutines & FDs.

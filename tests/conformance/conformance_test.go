@@ -15,7 +15,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"context"
 	"testing"
+
+	"relay/internal/runtime"
+	"relay/internal/trace"
 	"time"
 )
 
@@ -206,7 +210,7 @@ func writeFrozenProfile(t *testing.T, dir, protocol, baseURL, model, system stri
 		t.Fatal(err)
 	}
 	manifest := map[string]any{
-		"version": 2,
+		"version": 3,
 		"name":    "test-agent",
 		"provider": map[string]any{
 			"protocol": protocol,
@@ -217,20 +221,15 @@ func writeFrozenProfile(t *testing.T, dir, protocol, baseURL, model, system stri
 	}
 	if withShell {
 		manifest["tools"] = []map[string]any{{
-			"name":       "shell",
-			"command":    shellBin,
-			"timeout_ms": 10000,
-			"declarations": []map[string]any{{
-				"name":        "bash",
-				"description": "run bash",
-				"parameters": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"cmd": map[string]any{"type": "string"},
-					},
-					"required": []string{"cmd"},
+			"name":        "bash",
+			"description": "run bash",
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"cmd": map[string]any{"type": "string"},
 				},
-			}},
+				"required": []string{"cmd"},
+			},
 		}}
 	}
 	b, _ := json.Marshal(manifest)
@@ -593,6 +592,10 @@ func TestAllDirectVendorProtocolsAndShellTool(t *testing.T) {
 			sessDir := filepath.Join(tmp, "sess")
 			writeFrozenProfile(t, profDir, tc.protocol, stub.srv.URL, "model-x", "sys", true)
 
+			reg := runtime.NewRegistry()
+			reg.RegisterExternal("", runtime.ExternalToolConfig{Name: "shell", Command: shellBin, TimeoutMs: 10000, Tools: []string{"bash"}})
+			defer reg.Close()
+
 			s := startRPCSession(t, profDir, sessDir)
 			s.send(map[string]any{"type": "append", "content": "run echo"})
 			s.send(map[string]any{"type": "run"})
@@ -604,6 +607,15 @@ func TestAllDirectVendorProtocolsAndShellTool(t *testing.T) {
 					sawDelta = true
 				}
 				if ev["type"] == "turn_end" {
+					if ev["status"] == "awaiting_tool" {
+						rawTools, _ := json.Marshal(ev["pending_tool_uses"])
+						var toolUses []trace.Block
+						_ = json.Unmarshal(rawTools, &toolUses)
+						results, _ := reg.Execute(context.Background(), toolUses, nil, nil)
+						s.send(map[string]any{"type": "append", "source": "tool", "content": results})
+						s.send(map[string]any{"type": "run"})
+						continue
+					}
 					if ev["status"] != "completed" {
 						t.Fatalf("protocol %s failed: %#v", tc.protocol, ev)
 					}
@@ -632,7 +644,7 @@ func TestBuildDeterminismAndChatCLI(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(srcDir, "SYSTEM.d", "01-role.md"), []byte("Role A"), 0644)
 	_ = os.WriteFile(filepath.Join(srcDir, "SYSTEM.d", "02-rules.md"), []byte("Rule B"), 0644)
 	manifest := map[string]any{
-		"version": 2,
+		"version": 3,
 		"name":    "built",
 		"provider": map[string]any{
 			"protocol": "anthropic",

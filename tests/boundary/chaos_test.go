@@ -18,7 +18,6 @@ import (
 
 	"relay/internal/kernel"
 	"relay/internal/provider"
-	"relay/internal/tool"
 	"relay/internal/trace"
 )
 
@@ -48,7 +47,7 @@ func TestMultiSessionChaosAndZeroGoroutineLeak(t *testing.T) {
 				t.Errorf("session %d open: %v", idx, err)
 				return
 			}
-			k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), newMemSink())
+			k := kernel.New(prof, log, provider.NewClient(prof), newMemSink())
 			defer k.Close()
 
 			rng := rand.New(rand.NewSource(int64(idx + 1)))
@@ -114,7 +113,7 @@ func FuzzRPCFrameHandling(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		k := kernel.New(prof, log, tool.NewManager(prof), provider.NewClient(prof), newMemSink())
+		k := kernel.New(prof, log, provider.NewClient(prof), newMemSink())
 		defer k.Close()
 		// Avoid triggering real network calls in fuzz loop by stripping "run" frames.
 		safe := strings.ReplaceAll(stream, `"run"`, `"noop"`)
@@ -155,7 +154,7 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	sink := newMemSink()
-	k := kernel.New(prof, reopened, tool.NewManager(prof), provider.NewClient(prof), sink)
+	k := kernel.New(prof, reopened, provider.NewClient(prof), sink)
 	defer k.Close()
 
 	k.Run()
@@ -199,22 +198,19 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	sessDir := filepath.Join(tmp, "sess")
 	_ = os.MkdirAll(profDir, 0755)
 	manifest := map[string]any{
-		"version": 2, "name": "eof-test",
+		"version": 3, "name": "eof-test",
 		"provider": map[string]any{"protocol": "anthropic", "base_url": srv.URL, "model": "m"},
-		"tools": []map[string]any{{
-			"name": "shell", "command": toolBin, "timeout_ms": 15000,
-			"declarations": []map[string]any{{"name": "bash"}},
-		}},
+		"tools": []map[string]any{{"name": "bash"}},
 	}
 	mb, _ := json.Marshal(manifest)
 	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), mb, 0644)
 
-	cmd := exec.Command(relayBin, "rpc", "-profile", profDir, "-session", sessDir)
+	toolsCfgPath := filepath.Join(tmp, "tools.json")
+	tb, _ := json.Marshal([]map[string]any{{"name": "shell", "command": toolBin, "timeout_ms": 15000, "tools": []string{"bash"}}})
+	_ = os.WriteFile(toolsCfgPath, tb, 0644)
+
+	cmd := exec.Command(relayBin, "chat", "-profile", profDir, "-session", sessDir, "-tools", toolsCfgPath)
 	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,15 +224,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 		}
 		_ = cmd.Wait()
 	}()
-
-	// Drain ready frame.
-	var ready map[string]any
-	if err := json.NewDecoder(stdout).Decode(&ready); err != nil {
-		t.Fatalf("read ready: %v", err)
-	}
-	enc := json.NewEncoder(stdin)
-	_ = enc.Encode(map[string]any{"id": "1", "type": "append", "content": "spawn sleep"})
-	_ = enc.Encode(map[string]any{"id": "2", "type": "run"})
+	_, _ = fmt.Fprintln(stdin, "spawn sleep")
 
 	// Wait for grandchild PID to be written.
 	var gcPID int
@@ -289,7 +277,7 @@ func TestMultiProcessSessionLockAndSIGKILLRelease(t *testing.T) {
 	sessDir := filepath.Join(tmp, "sess")
 	_ = os.MkdirAll(profDir, 0755)
 	manifest := map[string]any{
-		"version": 2, "name": "lock-test",
+		"version": 3, "name": "lock-test",
 		"provider": map[string]any{"protocol": "openai_chat", "base_url": "http://127.0.0.1:1/v1", "model": "m"},
 	}
 	mb, _ := json.Marshal(manifest)

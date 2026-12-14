@@ -44,10 +44,16 @@ type ingressFrame struct {
 // ServeRPC runs the full-duplex NDJSON control loop over in until EOF.
 func (k *Kernel) ServeRPC(in io.Reader) {
 	hdr := k.Log.Header()
-	k.emit(map[string]any{
-		"type": "ready", "session_id": hdr.ID,
-		"profile_fingerprint": hdr.ProfileFingerprint, "active_leaf_id": nullableID(k.Log.ActiveLeafID()),
-	})
+	ready := map[string]any{
+		"type":                "ready",
+		"session_id":          hdr.ID,
+		"profile_fingerprint": hdr.ProfileFingerprint,
+		"active_leaf_id":      nullableID(k.Log.ActiveLeafID()),
+	}
+	if pending := k.PendingToolUses(); len(pending) > 0 {
+		ready["pending_tool_uses"] = pending
+	}
+	k.emit(ready)
 	br := bufio.NewReaderSize(in, 64*1024)
 	for {
 		line, err := br.ReadString('\n')
