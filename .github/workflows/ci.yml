@@ -17,11 +17,19 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
-      - name: Verify zero external dependencies
+      - name: Verify architectural boundaries (zero deps, zero internal tests, zero L0 os/exec)
         shell: bash
         run: |
           if grep -q '^require' go.mod; then
             echo "go.mod must have zero third-party dependencies"
+            exit 1
+          fi
+          if [ -n "$(find internal -name '*_test.go')" ]; then
+            echo "internal/*_test.go is forbidden; use tests/conformance or tests/boundary"
+            exit 1
+          fi
+          if grep -rn '"os/exec"' internal/kernel internal/trace internal/provider internal/profile; then
+            echo "os/exec is forbidden in Layer 0 Core"
             exit 1
           fi
       - name: Vet
@@ -31,6 +39,7 @@ jobs:
         run: |
           EXT=""
           if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
+          mkdir -p bin
           go build -o "relay${EXT}" ./cmd/relay
           go build -o "bin/relay-tool-shell${EXT}" ./ext/relay-tool-shell
           go build -o "bin/relay-tool-pty${EXT}" ./ext/relay-tool-pty
