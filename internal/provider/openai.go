@@ -132,6 +132,10 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	}
 	defer resp.Body.Close()
 
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+		return parseOpenAIChatJSON(resp.Body, onDelta)
+	}
+
 	var result ActionResult
 	var textBuf, thinkBuf strings.Builder
 	type pendingCall struct{ id, name, args string }
@@ -306,6 +310,10 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 	}
 	defer resp.Body.Close()
 
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+		return parseOpenAIResponsesJSON(resp.Body, onDelta)
+	}
+
 	var result ActionResult
 	var textBuf, thinkBuf strings.Builder
 	type pendingFC struct{ callID, name, args string }
@@ -415,6 +423,116 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 		result.Content = append(result.Content, trace.Block{
 			Type: trace.BlockToolUse, ID: fc.callID, Name: fc.name, Input: inp,
 		})
+	}
+	return result, nil
+}
+
+func parseOpenAIChatJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return ActionResult{}, fmt.Errorf("openai_chat JSON read: %w", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return ActionResult{}, fmt.Errorf("openai_chat JSON decode: %w", err)
+	}
+	if errObj, ok := doc["error"]; ok && errObj != nil {
+		return ActionResult{}, fmt.Errorf("openai_chat error: %s", string(body))
+	}
+	var result ActionResult
+	if id, ok := doc["id"].(string); ok {
+		result.ResponseID = id
+	}
+	if u, ok := doc["usage"].(map[string]any); ok {
+		result.Usage = &trace.Usage{
+			Input: intFromAny(u["prompt_tokens"]), Output: intFromAny(u["completion_tokens"]), TotalTokens: intFromAny(u["total_tokens"]),
+		}
+	}
+	choices, _ := doc["choices"].([]any)
+	if len(choices) == 0 {
+		return result, nil
+	}
+	ch0, _ := choices[0].(map[string]any)
+	if fr, ok := ch0["finish_reason"].(string); ok {
+		result.StopReason = fr
+	}
+	msg, _ := ch0["message"].(map[string]any)
+	if rc, ok := msg["reasoning_content"].(string); ok && rc != "" {
+		emitDelta(onDelta, 0, trace.BlockThinking, rc)
+		result.Content = append(result.Content, trace.Block{Type: trace.BlockThinking, Text: rc})
+	}
+	if txt, ok := msg["content"].(string); ok && txt != "" {
+		emitDelta(onDelta, 1, trace.BlockText, txt)
+		result.Content = append(result.Content, trace.Block{Type: trace.BlockText, Text: txt})
+	}
+	if tcs, ok := msg["tool_calls"].([]any); ok {
+		for idx, rawTC := range tcs {
+			tc, _ := rawTC.(map[string]any)
+			id, _ := tc["id"].(string)
+			fn, _ := tc["function"].(map[string]any)
+			name, _ := fn["name"].(string)
+			args, _ := fn["arguments"].(string)
+			emitToolDelta(onDelta, idx, id, name, args)
+			inp, err := parseArgsJSON(args)
+			if err != nil {
+				return ActionResult{}, fmt.Errorf("openai_chat tool %q (finish_reason=%q): %w", name, result.StopReason, err)
+			}
+			result.Content = append(result.Content, trace.Block{
+				Type: trace.BlockToolUse, ID: id, Name: name, Input: inp,
+			})
+		}
+	}
+	return result, nil
+}
+
+func parseOpenAIResponsesJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return ActionResult{}, fmt.Errorf("openai_responses JSON read: %w", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return ActionResult{}, fmt.Errorf("openai_responses JSON decode: %w", err)
+	}
+	if errObj, ok := doc["error"]; ok && errObj != nil {
+		return ActionResult{}, fmt.Errorf("openai_responses error: %s", string(body))
+	}
+	var result ActionResult
+	result.ResponseID, _ = doc["id"].(string)
+	result.StopReason, _ = doc["status"].(string)
+	if u, ok := doc["usage"].(map[string]any); ok {
+		result.Usage = &trace.Usage{
+			Input: intFromAny(u["input_tokens"]), Output: intFromAny(u["output_tokens"]), TotalTokens: intFromAny(u["total_tokens"]),
+		}
+	}
+	items, _ := doc["output"].([]any)
+	fcIdx := 0
+	for _, rawItem := range items {
+		item, _ := rawItem.(map[string]any)
+		switch item["type"] {
+		case "message":
+			contents, _ := item["content"].([]any)
+			for _, rawC := range contents {
+				c, _ := rawC.(map[string]any)
+				if txt, ok := c["text"].(string); ok && txt != "" {
+					emitDelta(onDelta, 1, trace.BlockText, txt)
+					result.Content = append(result.Content, trace.Block{Type: trace.BlockText, Text: txt})
+				}
+			}
+		case "function_call":
+			callID, _ := item["call_id"].(string)
+			name, _ := item["name"].(string)
+			args, _ := item["arguments"].(string)
+			emitToolDelta(onDelta, fcIdx, callID, name, args)
+			fcIdx++
+			inp, err := parseArgsJSON(args)
+			if err != nil {
+				return ActionResult{}, fmt.Errorf("openai_responses tool %q (status=%q): %w", name, result.StopReason, err)
+			}
+			result.Content = append(result.Content, trace.Block{
+				Type: trace.BlockToolUse, ID: callID, Name: name, Input: inp,
+			})
+		}
 	}
 	return result, nil
 }
