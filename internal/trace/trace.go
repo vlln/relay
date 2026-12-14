@@ -482,11 +482,17 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Build active causal ID set for compaction validation (Invariant 3).
-	activePath := l.activePathLocked()
-	activeIDs := make(map[string]bool, len(activePath)+len(entries))
-	for _, ae := range activePath {
-		activeIDs[ae.ID] = true
+	// Build active causal ID set ONLY when validating a compaction entry (keeps normal Append O(1)).
+	var activeIDs map[string]bool
+	for _, e := range entries {
+		if e.Type == TypeCompaction {
+			activePath := l.activePathLocked()
+			activeIDs = make(map[string]bool, len(activePath)+len(entries))
+			for _, ae := range activePath {
+				activeIDs[ae.ID] = true
+			}
+			break
+		}
 	}
 
 	committed := make([]Entry, 0, len(entries))
@@ -527,13 +533,17 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 			}
 			e.Content = blocks
 		}
-		activeIDs[e.ID] = true
+		if activeIDs != nil {
+			activeIDs[e.ID] = true
+		}
 		committed = append(committed, e)
 		raw = append(raw, e)
 	}
 
 	// If HEAD points to an interior node or root checkout, mint a new branch BEFORE appending (Invariant 2).
 	targetBranch := l.header.HEAD.Branch
+	var mintedBranch string
+	prevHead := l.header.HEAD
 	if l.header.HEAD.RecordID != nil {
 		parentRec := *l.header.HEAD.RecordID
 		newBranch := l.nextBranchNameLocked()
@@ -549,14 +559,23 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 		l.header.HEAD = HeadPointer{Branch: newBranch, RecordID: nil}
 		if err := writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header); err != nil {
 			delete(l.header.Branches, newBranch)
+			l.header.HEAD = prevHead
 			return nil, fmt.Errorf("register branch %s: %w", newBranch, err)
 		}
 		l.branches[newBranch] = nil
 		l.branchLoaded[newBranch] = true
 		targetBranch = newBranch
+		mintedBranch = newBranch
 	}
 
 	if err := appendLinesFsync(l.branchPath(targetBranch), raw); err != nil {
+		if mintedBranch != "" {
+			delete(l.header.Branches, mintedBranch)
+			delete(l.branches, mintedBranch)
+			delete(l.branchLoaded, mintedBranch)
+			l.header.HEAD = prevHead
+			_ = writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header)
+		}
 		return nil, err
 	}
 	for _, e := range committed {
@@ -609,12 +628,33 @@ func (l *Log) externalizeBlockLocked(b *Block) error {
 	return nil
 }
 
-// ReadBlob retrieves the raw bytes of a content-addressed blob from blobs/sha256-<sha256>.
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ReadBlob retrieves and verifies the raw bytes of a content-addressed blob from blobs/sha256-<sha256>.
 func (l *Log) ReadBlob(sha256Hex string) ([]byte, error) {
-	if strings.ContainsAny(sha256Hex, `/\`) || sha256Hex == "" {
+	if !isValidSHA256Hex(sha256Hex) {
 		return nil, fmt.Errorf("invalid blob sha256 %q", sha256Hex)
 	}
-	return os.ReadFile(filepath.Join(l.dir, "blobs", "sha256-"+sha256Hex))
+	data, err := os.ReadFile(filepath.Join(l.dir, "blobs", "sha256-"+sha256Hex))
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); got != sha256Hex {
+		return nil, fmt.Errorf("corrupt blob %s: sha256 mismatch (got %s)", sha256Hex, got)
+	}
+	return data, nil
 }
 
 func (l *Log) ActivePath() []Entry {
@@ -636,12 +676,24 @@ func (l *Log) PathToRoot(targetID string) []Entry {
 	if targetID == "" {
 		return nil
 	}
-	if _, ok := l.byID[targetID]; !ok {
+	loc, ok := l.byID[targetID]
+	if !ok {
 		l.ensureAllBranchesLoadedLocked()
+		loc, ok = l.byID[targetID]
+		if !ok {
+			return nil
+		}
+	}
+	if chain, err := l.branchChainLocked(loc.branch); err == nil {
+		for _, br := range chain {
+			_ = l.loadBranchLocked(br)
+		}
 	}
 	return l.pathToRootLocked(targetID)
 }
 
+// pathToRootLocked is strictly read-only (safe under RLock). Callers must ensure the
+// target branch's ancestry chain is loaded (guaranteed for activeLeafID by Open/Checkout/Append).
 func (l *Log) pathToRootLocked(targetID string) []Entry {
 	if targetID == "" {
 		return nil
@@ -660,22 +712,23 @@ func (l *Log) pathToRootLocked(targetID string) []Entry {
 	seen := make(map[string]bool)
 	for curBranch != "" && !seen[curBranch] {
 		seen[curBranch] = true
-		if !l.branchLoaded[curBranch] {
-			_ = l.loadBranchLocked(curBranch)
-		}
 		ents := l.branches[curBranch]
 		end := len(ents)
 		if curLimitID != "" {
-			found := false
-			for i, e := range ents {
-				if e.ID == curLimitID {
-					end = i + 1
-					found = true
-					break
+			if lloc, ok := l.byID[curLimitID]; ok && lloc.branch == curBranch && lloc.idx < len(ents) && ents[lloc.idx].ID == curLimitID {
+				end = lloc.idx + 1
+			} else {
+				found := false
+				for i, e := range ents {
+					if e.ID == curLimitID {
+						end = i + 1
+						found = true
+						break
+					}
 				}
-			}
-			if !found {
-				end = 0
+				if !found {
+					end = 0
+				}
 			}
 		}
 		if end > 0 {
@@ -769,7 +822,7 @@ func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBl
 			if e.IsEphemeral() && i < lastActionIdx {
 				continue
 			}
-			blocks := hydrateBlocks(projectObservationBlocks(e), folded, readBlob)
+			blocks := projectObservationBlocks(e.Source, e.TS, hydrateBlocks(e.Content, folded, readBlob))
 			if e.Source == SourceTool {
 				var valid []Block
 				for _, b := range blocks {
@@ -874,20 +927,20 @@ func missingToolResults(actionBlocks []Block, rest []Entry) ([]Block, bool) {
 	return synth, hasNextTool
 }
 
-func projectObservationBlocks(e Entry) []Block {
-	if e.Source == SourceUser || e.Source == SourceTool {
-		return e.Content
+func projectObservationBlocks(source, ts string, content []Block) []Block {
+	if source == SourceUser || source == SourceTool {
+		return content
 	}
 	var textParts []string
 	var other []Block
-	for _, b := range e.Content {
-		if b.Type == BlockText && b.BlobRef == nil {
+	for _, b := range content {
+		if b.Type == BlockText {
 			textParts = append(textParts, b.Text)
 		} else {
 			other = append(other, b)
 		}
 	}
-	framed := fmt.Sprintf("<event source=%q ts=%q>\n%s\n</event>", e.Source, e.TS, strings.Join(textParts, "\n"))
+	framed := fmt.Sprintf("<event source=%q ts=%q>\n%s\n</event>", source, ts, strings.Join(textParts, "\n"))
 	return append([]Block{{Type: BlockText, Text: framed}}, other...)
 }
 

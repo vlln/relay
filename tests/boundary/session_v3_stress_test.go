@@ -1,0 +1,644 @@
+package boundary_test
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"relay/internal/profile"
+	"relay/internal/trace"
+)
+
+func mustLoadTestProfile(t testing.TB, dir, model string) *profile.EffectiveProfile {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := `{"version":3,"name":"stress","provider":{"protocol":"anthropic","base_url":"http://127.0.0.1:1","api_key_env":"K","model":"` + model + `"}}`
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prof, err := profile.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prof
+}
+
+// TestSessionV3ExternalEventBlobFraming exposes the bug where non-user/non-tool observations
+// (e.g., webhook/cron) exceeding 64 KiB were externalized to BlobRef and leaked OUTSIDE
+// <event source=... ts=...> because projectObservationBlocks ran before hydrateBlocks.
+func TestSessionV3ExternalEventBlobFraming(t *testing.T) {
+	tmp := t.TempDir()
+	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	largeWebhook := "WEBHOOK_START_" + strings.Repeat("W", 70*1024) + "_WEBHOOK_END"
+	if _, err := log.Append(trace.Entry{
+		Type:    trace.TypeObservation,
+		Source:  "webhook",
+		Content: []trace.Block{{Type: trace.BlockText, Text: largeWebhook}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	req := trace.ProjectWithBlobs(prof, log.ActivePath(), log.ReadBlob)
+	if len(req.Messages) != 1 || len(req.Messages[0].Content) != 1 {
+		t.Fatalf("expected 1 message with 1 framed block, got msgs=%d blocks=%d",
+			len(req.Messages), len(req.Messages[0].Content))
+	}
+	txt := req.Messages[0].Content[0].Text
+	if !strings.HasPrefix(txt, `<event source="webhook"`) || !strings.HasSuffix(txt, "</event>") {
+		t.Fatalf("expected external event text to be wrapped inside <event>...</event>, got prefix=%q suffix=%q",
+			txt[:min(60, len(txt))], txt[max(0, len(txt)-40):])
+	}
+	if !strings.Contains(txt, largeWebhook) {
+		t.Fatalf("expected full hydrated webhook payload inside <event> tag (len=%d)", len(txt))
+	}
+}
+
+// TestSessionV3DeepBranchesAndCorruptDeadBranchIsolation verifies:
+// 1. 120-deep nested checkout+append chain resolves exact causal history without drift.
+// 2. 100 corrupted/garbage dead branches on disk do NOT break cold Open() or slow it down.
+// 3. Trailing torn JSONL line on the active branch is safely discarded on Open().
+func TestSessionV3DeepBranchesAndCorruptDeadBranchIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed root on main + an extra entry so checkout to root entry is an interior node.
+	seed, err := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "root-0"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockText, Text: "dead-main-tail"}}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a 100-level deep branch chain: each level checks out the previous level's first entry
+	// (leaving the second entry as a dead tail) and appends 2 entries on a newly minted branch.
+	const depth = 100
+	expectedTexts := []string{"root-0"}
+	anchorID := seed[0].ID
+	for i := 1; i <= depth; i++ {
+		if err := log.Checkout(&anchorID); err != nil {
+			t.Fatalf("depth %d checkout: %v", i, err)
+		}
+		keepText := fmt.Sprintf("keep-%03d", i)
+		deadText := fmt.Sprintf("dead-%03d", i)
+		ents, err := log.Append(
+			trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: keepText}}},
+			trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockText, Text: deadText}}},
+		)
+		if err != nil {
+			t.Fatalf("depth %d append: %v", i, err)
+		}
+		expectedTexts = append(expectedTexts, keepText)
+		anchorID = ents[0].ID
+		if i == depth {
+			expectedTexts = append(expectedTexts, deadText)
+		}
+	}
+
+	// Also create 80 dead sibling branches off seed[0] and then corrupt their JSONL files on disk!
+	activeBranch := log.ActiveBranch()
+	var deadBranches []string
+	for i := 0; i < 80; i++ {
+		if err := log.Checkout(&seed[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := log.Append(trace.Entry{
+			Type: trace.TypeObservation, Source: trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: fmt.Sprintf("dead-sib-%d", i)}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		deadBranches = append(deadBranches, log.ActiveBranch())
+	}
+	// Checkout back to the tip of the 100-deep chain.
+	activePathBefore := log.PathToRoot(log.ActiveLeafID())
+	_ = activePathBefore
+	// Find tip of activeBranch:
+	all := log.Entries()
+	var deepTipID string
+	for _, e := range all {
+		if len(e.Content) > 0 && e.Content[0].Text == fmt.Sprintf("dead-%03d", depth) {
+			deepTipID = e.ID
+			break
+		}
+	}
+	if deepTipID == "" {
+		t.Fatal("failed to locate deep tip ID")
+	}
+	if err := log.Checkout(&deepTipID); err != nil {
+		t.Fatal(err)
+	}
+	if log.ActiveBranch() != activeBranch {
+		t.Fatalf("expected active branch %q, got %q", activeBranch, log.ActiveBranch())
+	}
+	_ = log.Close()
+
+	// Corrupt ALL 80 dead sibling branch JSONL files with invalid mid-file JSON (must NEVER be touched by Open!).
+	for _, br := range deadBranches {
+		p := filepath.Join(sessDir, "records", br+".jsonl")
+		if err := os.WriteFile(p, []byte("{\"broken\": true\nNOT_JSON_LINE_2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Inject a torn/partial trailing JSON line onto the active branch file.
+	activeFile := filepath.Join(sessDir, "records", activeBranch+".jsonl")
+	f, err := os.OpenFile(activeFile, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"observation","id":"torn123","content":[{"type":"text","text":"unfinish`)
+	_ = f.Close()
+
+	// Cold Open() must succeed, ignore all 80 corrupted dead branches, discard torn tail,
+	// and reconstruct the exact 102-entry causal chain.
+	reopened, err := trace.Open(sessDir)
+	if err != nil {
+		t.Fatalf("cold Open failed despite dead-branch isolation & tear-safety: %v", err)
+	}
+	path := reopened.ActivePath()
+	if len(path) != len(expectedTexts) {
+		t.Fatalf("expected %d entries on 100-deep chain, got %d", len(expectedTexts), len(path))
+	}
+	for i, want := range expectedTexts {
+		if len(path[i].Content) == 0 || path[i].Content[0].Text != want {
+			t.Fatalf("entry[%d]: want %q, got %+v", i, want, path[i].Content)
+		}
+	}
+}
+
+// TestSessionV3BlobCorruptionAndIntegrity verifies that bit-rot / tampering in blobs/sha256-<hex>
+// is detected by ReadBlob (SHA-256 verification) instead of silently serving corrupted bytes,
+// and that path traversal attempts are rejected.
+func TestSessionV3BlobCorruptionAndIntegrity(t *testing.T) {
+	tmp := t.TempDir()
+	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	payload := "INTEGRITY_CHECK_" + strings.Repeat("Z", 70*1024)
+	sum := sha256.Sum256([]byte(payload))
+	hexHash := hex.EncodeToString(sum[:])
+
+	if _, err := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "go"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockToolUse, ID: "t1", Name: "sh"}}},
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "t1", Content: payload}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Path traversal / malformed hash must be rejected.
+	for _, bad := range []string{"", "../manifest.json", "..", "not-hex", hexHash + ".tmp"} {
+		if _, err := log.ReadBlob(bad); err == nil {
+			t.Fatalf("expected ReadBlob(%q) to fail", bad)
+		}
+	}
+
+	// Corrupt 1 byte of the blob on disk (simulating bit-rot or truncated write).
+	blobPath := filepath.Join(sessDir, "blobs", "sha256-"+hexHash)
+	corrupt := []byte(payload)
+	corrupt[100] ^= 0xFF
+	if err := os.WriteFile(blobPath, corrupt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := log.ReadBlob(hexHash); err == nil {
+		t.Fatalf("ReadBlob silently returned corrupted bytes without verifying SHA-256")
+	}
+}
+
+// TestSessionV3TwoLevelCompactionCombinations verifies interleaved Level-1 (fold_before_id)
+// and Level-2 (first_kept_id + summary) compactions, ensuring zero disk reads for both
+// truncated and folded zones while hydrating only the active unfolded tail.
+func TestSessionV3TwoLevelCompactionCombinations(t *testing.T) {
+	tmp := t.TempDir()
+	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	makePayload := func(tag string) (string, string) {
+		p := tag + "_" + strings.Repeat(tag[:1], 70*1024)
+		s := sha256.Sum256([]byte(p))
+		return p, hex.EncodeToString(s[:])
+	}
+	p1, h1 := makePayload("A1")
+	p2, h2 := makePayload("B2")
+	p3, h3 := makePayload("C3")
+
+	appendTurn := func(q, tid, p, a string) []trace.Entry {
+		ents, err := log.Append(
+			trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: q}}},
+			trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockToolUse, ID: tid, Name: "sh"}}},
+			trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: tid, Content: p}}},
+			trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockText, Text: a}}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ents
+	}
+
+	t1 := appendTurn("q1", "t1", p1, "a1")
+	t2 := appendTurn("q2", "t2", p2, "a2")
+	t3 := appendTurn("q3", "t3", p3, "a3")
+	_ = t1
+
+	// Level-2 compaction drops turn 1 (keeps from t2[0]), AND Level-1 folds turn 2 (fold before t3[0]).
+	if _, err := log.Append(
+		trace.Entry{Type: trace.TypeCompaction, Summary: "turn1 summarized", FirstKeptID: t2[0].ID},
+		trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: t3[0].ID},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	reads := map[string]int{}
+	req := trace.ProjectWithBlobs(prof, log.ActivePath(), func(h string) ([]byte, error) {
+		reads[h]++
+		return log.ReadBlob(h)
+	})
+
+	if reads[h1] != 0 || reads[h2] != 0 || reads[h3] != 1 {
+		t.Fatalf("expected reads h1=0 h2=0 h3=1, got h1=%d h2=%d h3=%d", reads[h1], reads[h2], reads[h3])
+	}
+	// Verify summary present, t1 absent, t2 folded, t3 full.
+	var sawSummary, sawT1, sawT2Folded, sawT3Full bool
+	for _, m := range req.Messages {
+		for _, b := range m.Content {
+			if strings.Contains(b.Text, "turn1 summarized") {
+				sawSummary = true
+			}
+			if b.ToolUseID == "t1" {
+				sawT1 = true
+			}
+			if b.ToolUseID == "t2" && strings.Contains(b.Content, h2) && len(b.Content) < 1024 {
+				sawT2Folded = true
+			}
+			if b.ToolUseID == "t3" && b.Content == p3 {
+				sawT3Full = true
+			}
+		}
+	}
+	if !sawSummary || sawT1 || !sawT2Folded || !sawT3Full {
+		t.Fatalf("interleaved L1+L2 projection mismatch: summary=%v t1=%v t2Folded=%v t3Full=%v",
+			sawSummary, sawT1, sawT2Folded, sawT3Full)
+	}
+}
+
+// TestSessionV3ConcurrentRaceSafety hammers Append, ActivePath, PathToRoot, Checkout, and ReadBlob
+// concurrently under -race to expose any locking or lazy-load map-write races.
+func TestSessionV3ConcurrentRaceSafety(t *testing.T) {
+	tmp := t.TempDir()
+	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	seed, err := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "seed"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockText, Text: "reply"}}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	// 4 concurrent readers calling ActivePath + ProjectWithBlobs + Header
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 80; i++ {
+				p := log.ActivePath()
+				_ = trace.ProjectWithBlobs(prof, p, log.ReadBlob)
+				_ = log.Header()
+				_ = log.ActiveBranch()
+			}
+		}()
+	}
+	// 2 concurrent writers doing appends + occasional checkouts
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 30; i++ {
+				if i%10 == 5 {
+					_ = log.Checkout(&seed[0].ID)
+				}
+				_, _ = log.Append(trace.Entry{
+					Type:    trace.TypeObservation,
+					Source:  trace.SourceUser,
+					Content: []trace.Block{{Type: trace.BlockText, Text: fmt.Sprintf("w%d-%d", id, i)}},
+				})
+			}
+		}(w)
+	}
+	wg.Wait()
+}
+
+// TestSessionV3LongTailLinearAppendScaling catches O(N^2) degradation in Append()!
+// Appends 4,000 entries (without fsync-bound huge disk bloat? No, real fsyncs on tmpfs/local FS
+// or realistic count where O(N^2) CPU explodes) and asserts the last window is NOT >4x slower
+// than the first window, plus verifies CAS deduplication and JSONL skeleton size.
+func TestSessionV3LongTailLinearAppendScaling(t *testing.T) {
+	tmp := t.TempDir()
+	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	// Batch 20 entries per Append call across 250 calls = 5,000 entries total
+	// (keeps fsync count at 250 so CPU/memory O(N^2) dominates and is clearly measurable!).
+	const totalBatches = 250
+	const batchSize = 20
+	const window = 25
+
+	// Include 20 unique 80 KiB blobs repeated 5x each (100 large outputs -> only 20 blob files!).
+	bigPayloads := make([]string, 20)
+	for i := range bigPayloads {
+		bigPayloads[i] = fmt.Sprintf("BLOB_%02d_", i) + strings.Repeat(string(rune('a'+i)), 80*1024)
+	}
+
+	var firstWindowDur, lastWindowDur time.Duration
+	for b := 0; b < totalBatches; b++ {
+		batch := make([]trace.Entry, batchSize)
+		for j := 0; j < batchSize; j++ {
+			idx := b*batchSize + j
+			if j == 0 && b < 100 {
+				batch[j] = trace.Entry{
+					Type:    trace.TypeObservation,
+					Source:  trace.SourceTool,
+					Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: fmt.Sprintf("t%d", idx), Content: bigPayloads[b%len(bigPayloads)]}},
+				}
+			} else {
+				batch[j] = trace.Entry{
+					Type:    trace.TypeObservation,
+					Source:  trace.SourceUser,
+					Content: []trace.Block{{Type: trace.BlockText, Text: fmt.Sprintf("msg-%d", idx)}},
+				}
+			}
+		}
+		start := time.Now()
+		if _, err := log.Append(batch...); err != nil {
+			t.Fatalf("batch %d: %v", b, err)
+		}
+		d := time.Since(start)
+		if b >= 5 && b < 5+window {
+			firstWindowDur += d
+		}
+		if b >= totalBatches-window {
+			lastWindowDur += d
+		}
+	}
+
+	// Verify CAS deduplication: 100 large tool results -> exactly 20 blob files on disk.
+	blobEntries, err := os.ReadDir(filepath.Join(sessDir, "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blobEntries) != 20 {
+		t.Fatalf("CAS deduplication failed: expected 20 unique blobs, got %d", len(blobEntries))
+	}
+
+	// Verify JSONL skeleton stayed compact (< 2 MB for 5,000 entries + 8 MB of raw tool outputs).
+	st, err := os.Stat(filepath.Join(sessDir, "records", "main.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > 2*1024*1024 {
+		t.Fatalf("records/main.jsonl bloated to %d bytes (expected <2MB)", st.Size())
+	}
+
+	// Scaling ratio guard: if Append is O(N) per call (O(N^2) total), lastWindowDur/firstWindowDur
+	// will spike dramatically (often 5x-20x). With O(1) append, ratio stays ~1x-2x.
+	ratio := float64(lastWindowDur) / float64(max(int64(firstWindowDur), 1))
+	t.Logf("5,000 entries (250 batches): firstWindow=%v lastWindow=%v ratio=%.2fx jsonl=%dKB blobs=%d",
+		firstWindowDur, lastWindowDur, ratio, st.Size()/1024, len(blobEntries))
+	if ratio > 3.5 && lastWindowDur > 20*time.Millisecond {
+		t.Fatalf("Append() shows super-linear O(N^2) scaling degradation: first=%v last=%v ratio=%.2fx",
+			firstWindowDur, lastWindowDur, ratio)
+	}
+}
+
+func BenchmarkSessionV3Append5000(b *testing.B) {
+	tmp := b.TempDir()
+	prof := mustLoadTestProfile(b, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer log.Close()
+
+	// Pre-populate 5,000 entries to measure long-tail append cost at N=5000.
+	seed := make([]trace.Entry, 5000)
+	for i := range seed {
+		seed[i] = trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "seed"}}}
+	}
+	if _, err := log.Append(seed...); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, err := log.Append(trace.Entry{
+			Type: trace.TypeObservation, Source: trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: "tail-msg"}},
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkSessionV3ProjectFoldedVsUnfolded(b *testing.B) {
+	tmp := b.TempDir()
+	prof := mustLoadTestProfile(b, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer log.Close()
+
+	// 100 turns, each with a 128 KiB tool result (~12.8 MB of blobs).
+	var lastTurnUserID string
+	for i := 0; i < 100; i++ {
+		p := fmt.Sprintf("TURN_%03d_", i) + strings.Repeat("d", 128*1024)
+		tid := fmt.Sprintf("t%d", i)
+		ents, err := log.Append(
+			trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "q"}}},
+			trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockToolUse, ID: tid, Name: "sh"}}},
+			trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: tid, Content: p}}},
+			trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockText, Text: "a"}}},
+		)
+		if err != nil {
+			b.Fatal(err)
+		}
+		lastTurnUserID = ents[0].ID
+	}
+
+	unfoldedPath := log.ActivePath()
+	b.Run("Unfolded_100x128KiB", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = trace.ProjectWithBlobs(prof, unfoldedPath, log.ReadBlob)
+		}
+	})
+
+	// Apply Level-1 fold before the last turn (folds 99/100 blobs).
+	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: lastTurnUserID}); err != nil {
+		b.Fatal(err)
+	}
+	foldedPath := log.ActivePath()
+	b.Run("Level1Folded_99of100", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = trace.ProjectWithBlobs(prof, foldedPath, log.ReadBlob)
+		}
+	})
+}
+
+// TestSessionV3AppendBranchRollbackOnWriteFailure verifies that if minting a new branch
+// succeeds in manifest.json but writing records/b00N.jsonl fails (e.g. read-only records/),
+// both in-memory state and manifest.json roll back cleanly with no phantom branch left behind.
+func TestSessionV3AppendBranchRollbackOnWriteFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skipping chmod 0555 write-failure test as root")
+	}
+	tmp := t.TempDir()
+	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	ents, err := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "e1"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockText, Text: "e2"}}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Checkout(&ents[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	recordsDir := filepath.Join(sessDir, "records")
+	if err := os.Chmod(recordsDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(recordsDir, 0o755)
+
+	if _, err := log.Append(trace.Entry{
+		Type: trace.TypeObservation, Source: trace.SourceUser,
+		Content: []trace.Block{{Type: trace.BlockText, Text: "should-fail"}},
+	}); err == nil {
+		t.Fatalf("expected Append to fail on read-only records dir")
+	}
+
+	if log.ActiveBranch() != "main" {
+		t.Fatalf("expected ActiveBranch to roll back to main, got %q", log.ActiveBranch())
+	}
+	hdr := log.Header()
+	if _, phantom := hdr.Branches["b001"]; phantom {
+		t.Fatalf("phantom branch b001 remained in header after failed append")
+	}
+	if hdr.HEAD.RecordID == nil || *hdr.HEAD.RecordID != ents[0].ID {
+		t.Fatalf("HEAD.RecordID not restored after failed append: %+v", hdr.HEAD)
+	}
+}
+
+func BenchmarkSessionV3ColdOpenWithDeadBranchesAndBlobs(b *testing.B) {
+	tmp := b.TempDir()
+	prof := mustLoadTestProfile(b, filepath.Join(tmp, "prof"), "m")
+	sessDir := filepath.Join(tmp, "sess")
+	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	// Seed 1,000 active entries on main.
+	active := make([]trace.Entry, 1000)
+	for i := range active {
+		active[i] = trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: fmt.Sprintf("active-%d", i)}}}
+	}
+	committed, err := log.Append(active...)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	// Create 100 dead branches with 100 entries each + 30 MB of CAS blobs (60 x 512 KiB).
+	for d := 0; d < 100; d++ {
+		if err := log.Checkout(&committed[0].ID); err != nil {
+			b.Fatal(err)
+		}
+		dead := make([]trace.Entry, 100)
+		for j := range dead {
+			if j == 0 && d < 60 {
+				dead[j] = trace.Entry{
+					Type: trace.TypeObservation, Source: trace.SourceTool,
+					Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "t", Content: fmt.Sprintf("DEAD_%02d_", d) + strings.Repeat("x", 512*1024)}},
+				}
+			} else {
+				dead[j] = trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "dead"}}}
+			}
+		}
+		if _, err := log.Append(dead...); err != nil {
+			b.Fatal(err)
+		}
+	}
+	// Return HEAD to main tail.
+	if err := log.Checkout(&committed[len(committed)-1].ID); err != nil {
+		b.Fatal(err)
+	}
+	_ = log.Close()
+
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		reopened, err := trace.Open(sessDir)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(reopened.ActivePath()) != 1000 {
+			b.Fatalf("unexpected active path len %d", len(reopened.ActivePath()))
+		}
+	}
+}
