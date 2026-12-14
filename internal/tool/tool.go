@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,7 +25,9 @@ type callRequest struct {
 }
 
 type callResponse struct {
+	Type    string `json:"type,omitempty"`
 	CallID  string `json:"call_id"`
+	Chunk   string `json:"chunk,omitempty"`
 	Content string `json:"content"`
 	IsError bool   `json:"is_error"`
 }
@@ -98,7 +101,7 @@ func (p *residentProcess) cleanupLocked() {
 	p.cmd, p.stdin, p.stdout, p.waitDone = nil, nil, nil, nil
 }
 
-func (p *residentProcess) call(ctx context.Context, callID, name string, input map[string]any) (string, bool, error) {
+func (p *residentProcess) call(ctx context.Context, callID, name string, input map[string]any, onProgress func(string)) (string, bool, error) {
 	if p.cfg.TimeoutMs > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(p.cfg.TimeoutMs)*time.Millisecond)
@@ -121,33 +124,72 @@ func (p *residentProcess) call(ctx context.Context, callID, name string, input m
 		return fmt.Sprintf("tool write failed: %v", err), true, nil
 	}
 	type readResult struct {
-		line []byte
+		resp callResponse
 		err  error
 	}
-	resCh := make(chan readResult, 1)
+	finalCh := make(chan readResult, 1)
+	progressCh := make(chan string, 64)
 	stdout := p.stdout
 	go func() {
-		line, err := stdout.ReadBytes('\n')
-		resCh <- readResult{line: line, err: err}
+		defer close(progressCh)
+		for {
+			line, err := stdout.ReadBytes('\n')
+			if err != nil {
+				finalCh <- readResult{err: err}
+				return
+			}
+			var resp callResponse
+			if uerr := json.Unmarshal(line, &resp); uerr != nil {
+				finalCh <- readResult{err: fmt.Errorf("invalid tool response JSON: %w", uerr)}
+				return
+			}
+			if resp.Type == "progress" {
+				if onProgress != nil && resp.Chunk != "" {
+					select {
+					case progressCh <- resp.Chunk:
+					case <-ctx.Done():
+						finalCh <- readResult{err: ctx.Err()}
+						return
+					}
+				}
+				continue
+			}
+			finalCh <- readResult{resp: resp}
+			return
+		}
 	}()
-	select {
-	case <-ctx.Done():
-		p.cleanupLocked()
-		<-resCh
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Sprintf("tool timed out after %dms", p.cfg.TimeoutMs), true, nil
-		}
-		return "aborted", true, ctx.Err()
-	case rr := <-resCh:
-		if rr.err != nil {
+	for {
+		select {
+		case <-ctx.Done():
 			p.cleanupLocked()
-			return fmt.Sprintf("tool read failed: %v", rr.err), true, nil
+			<-finalCh
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return fmt.Sprintf("tool timed out after %dms", p.cfg.TimeoutMs), true, nil
+			}
+			return "aborted", true, ctx.Err()
+		case chunk, ok := <-progressCh:
+			if ok && onProgress != nil {
+				onProgress(chunk)
+			}
+		case rr := <-finalCh:
+			for chunk := range progressCh {
+				if onProgress != nil {
+					onProgress(chunk)
+				}
+			}
+			if rr.err != nil {
+				if !errors.Is(rr.err, io.EOF) && !strings.HasPrefix(rr.err.Error(), "invalid tool response JSON:") {
+					p.cleanupLocked()
+				} else if errors.Is(rr.err, io.EOF) {
+					p.cleanupLocked()
+				}
+				if strings.HasPrefix(rr.err.Error(), "invalid tool response JSON:") {
+					return rr.err.Error(), true, nil
+				}
+				return fmt.Sprintf("tool read failed: %v", rr.err), true, nil
+			}
+			return rr.resp.Content, rr.resp.IsError, nil
 		}
-		var resp callResponse
-		if err := json.Unmarshal(rr.line, &resp); err != nil {
-			return fmt.Sprintf("invalid tool response JSON: %v", err), true, nil
-		}
-		return resp.Content, resp.IsError, nil
 	}
 }
 
@@ -169,11 +211,15 @@ func NewManager(prof *profile.EffectiveProfile) *Manager {
 }
 
 func (m *Manager) Call(ctx context.Context, callID, name string, input map[string]any) (string, bool, error) {
+	return m.CallStream(ctx, callID, name, input, nil)
+}
+
+func (m *Manager) CallStream(ctx context.Context, callID, name string, input map[string]any, onProgress func(string)) (string, bool, error) {
 	proc, ok := m.byTool[name]
 	if !ok {
 		return fmt.Sprintf("unknown tool %q", name), true, nil
 	}
-	return proc.call(ctx, callID, name, input)
+	return proc.call(ctx, callID, name, input, onProgress)
 }
 
 func (m *Manager) Close() {

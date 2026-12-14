@@ -153,8 +153,10 @@ func startRPC(binPath, profileDir, sessionDir string, out io.Writer) (*rpcClient
 				default:
 				}
 			case "delta":
-				if txt, _ := ev["text"].(string); txt != "" {
-					fmt.Fprint(out, txt)
+				if ev["block_type"] == "text" {
+					if txt, _ := ev["text"].(string); txt != "" {
+						fmt.Fprint(out, txt)
+					}
 				}
 			case "turn_end":
 				fmt.Fprintln(out)

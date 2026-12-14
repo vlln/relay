@@ -113,6 +113,7 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 			case "tool_use":
 				b.ID, _ = cb["id"].(string)
 				b.Name, _ = cb["name"].(string)
+				emitToolDelta(onDelta, idx, b.ID, b.Name, "")
 			}
 			blocks[idx] = b
 		case "content_block_delta":
@@ -137,6 +138,9 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 			case "input_json_delta":
 				pj, _ := d["partial_json"].(string)
 				jsonBufs[idx] += pj
+				if pj != "" {
+					emitToolDelta(onDelta, idx, b.ID, b.Name, pj)
+				}
 			}
 		case "message_delta":
 			if d, ok := ev["delta"].(map[string]any); ok {

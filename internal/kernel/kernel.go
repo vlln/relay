@@ -197,7 +197,14 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 				}
 				pb.buf.WriteString(d.Text)
 			}
-			k.emit(map[string]any{"type": "delta", "block_index": d.BlockIndex, "block_type": d.BlockType, "text": d.Text})
+			ev := map[string]any{"type": "delta", "block_index": d.BlockIndex, "block_type": d.BlockType, "text": d.Text}
+			if d.ToolUseID != "" {
+				ev["tool_use_id"] = d.ToolUseID
+			}
+			if d.ToolName != "" {
+				ev["tool_name"] = d.ToolName
+			}
+			k.emit(ev)
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -234,7 +241,9 @@ func (k *Kernel) workerLoop(ctx context.Context, cancel context.CancelFunc, done
 			results := make([]trace.Block, 0, len(toolUses))
 			aborted := false
 			for i, tc := range toolUses {
-				content, isErr, callErr := k.Tools.Call(ctx, tc.ID, tc.Name, tc.Input)
+				content, isErr, callErr := k.Tools.CallStream(ctx, tc.ID, tc.Name, tc.Input, func(chunk string) {
+					k.emit(map[string]any{"type": "tool_delta", "tool_use_id": tc.ID, "name": tc.Name, "chunk": chunk})
+				})
 				if callErr != nil || ctx.Err() != nil {
 					aborted = true
 					for _, rem := range toolUses[i:] {

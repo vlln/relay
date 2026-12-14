@@ -22,6 +22,8 @@ type Delta struct {
 	BlockIndex int    `json:"block_index"`
 	BlockType  string `json:"block_type"`
 	Text       string `json:"text"`
+	ToolUseID  string `json:"tool_use_id,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
 }
 
 type ActionResult struct {
@@ -151,5 +153,11 @@ func readSSE(r io.Reader, onEvent func(eventType, data string) error) error {
 func emitDelta(cb func(Delta), idx int, blockType, text string) {
 	if cb != nil && text != "" {
 		cb(Delta{BlockIndex: idx, BlockType: blockType, Text: text})
+	}
+}
+
+func emitToolDelta(cb func(Delta), idx int, toolUseID, toolName, argsDelta string) {
+	if cb != nil && (argsDelta != "" || toolName != "") {
+		cb(Delta{BlockIndex: idx, BlockType: trace.BlockToolUse, Text: argsDelta, ToolUseID: toolUseID, ToolName: toolName})
 	}
 }

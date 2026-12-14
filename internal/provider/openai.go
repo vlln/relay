@@ -163,11 +163,16 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 					pc.id = id
 				}
 				if fn, ok := tc["function"].(map[string]any); ok {
-					if name, ok := fn["name"].(string); ok {
-						pc.name += name
+					nameChunk, _ := fn["name"].(string)
+					argsChunk, _ := fn["arguments"].(string)
+					if nameChunk != "" {
+						pc.name += nameChunk
 					}
-					if args, ok := fn["arguments"].(string); ok {
-						pc.args += args
+					if argsChunk != "" {
+						pc.args += argsChunk
+					}
+					if nameChunk != "" || argsChunk != "" {
+						emitToolDelta(onDelta, idx, pc.id, pc.name, argsChunk)
 					}
 				}
 			}
@@ -308,12 +313,19 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 			emitDelta(onDelta, 0, trace.BlockThinking, d)
 		case "response.output_item.added", "response.output_item.done":
 			if item, ok := ev["item"].(map[string]any); ok && item["type"] == "function_call" {
-				upsertFC(item)
+				fc := upsertFC(item)
+				if t == "response.output_item.added" {
+					emitToolDelta(onDelta, len(fcOrder)-1, fc.callID, fc.name, "")
+				}
 			}
 		case "response.function_call_arguments.delta":
-			if fc := fcs[ev["item_id"].(string)]; fc != nil {
+			itemID, _ := ev["item_id"].(string)
+			if fc := fcs[itemID]; fc != nil {
 				d, _ := ev["delta"].(string)
 				fc.args += d
+				if d != "" {
+					emitToolDelta(onDelta, len(fcOrder)-1, fc.callID, fc.name, d)
+				}
 			}
 		case "response.completed":
 			sawCompleted = true

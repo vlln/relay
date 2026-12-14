@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -20,10 +21,40 @@ type request struct {
 	Input  map[string]any `json:"input"`
 }
 
+type progress struct {
+	Type   string `json:"type"`
+	CallID string `json:"call_id"`
+	Chunk  string `json:"chunk"`
+}
+
 type response struct {
 	CallID  string `json:"call_id"`
 	Content string `json:"content"`
 	IsError bool   `json:"is_error"`
+}
+
+type streamWriter struct {
+	mu     sync.Mutex
+	buf    bytes.Buffer
+	callID string
+	enc    *json.Encoder
+}
+
+func (w *streamWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf.Write(p)
+	_ = w.enc.Encode(progress{Type: "progress", CallID: w.callID, Chunk: string(p)})
+	return len(p), nil
+}
+
+func (w *streamWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
 }
 
 func main() {
@@ -47,7 +78,7 @@ func main() {
 
 	enc := json.NewEncoder(os.Stdout)
 	for req := range reqCh {
-		content, isErr := dispatch(ctx, req.Name, req.Input)
+		content, isErr := dispatch(ctx, req.CallID, req.Name, req.Input, enc)
 		if ctx.Err() != nil {
 			return
 		}
@@ -55,7 +86,7 @@ func main() {
 	}
 }
 
-func dispatch(ctx context.Context, name string, input map[string]any) (string, bool) {
+func dispatch(ctx context.Context, callID, name string, input map[string]any, enc *json.Encoder) (string, bool) {
 	switch name {
 	case "bash":
 		cmdStr, _ := input["cmd"].(string)
@@ -66,13 +97,13 @@ func dispatch(ctx context.Context, name string, input map[string]any) (string, b
 		configureProcGroup(cmd)
 		cmd.Cancel = func() error { return killGroup(cmd) }
 		cmd.WaitDelay = 200 * time.Millisecond
-		var buf bytes.Buffer
-		cmd.Stdout = &buf
-		cmd.Stderr = &buf
+		sw := &streamWriter{callID: callID, enc: enc}
+		cmd.Stdout = sw
+		cmd.Stderr = sw
 		if err := cmd.Run(); err != nil {
-			return fmt.Sprintf("%s\nexit error: %v", buf.String(), err), true
+			return fmt.Sprintf("%s\nexit error: %v", sw.String(), err), true
 		}
-		return buf.String(), false
+		return sw.String(), false
 
 	case "read_file":
 		path, _ := input["path"].(string)
