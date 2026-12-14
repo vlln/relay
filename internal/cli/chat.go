@@ -39,6 +39,7 @@ func RunChat(cfg ChatConfig) error {
 		return err
 	}
 	defer proc.stop()
+	emitOSCStatus(cfg.Out, "idle")
 
 	scanner := bufio.NewScanner(cfg.In)
 	for scanner.Scan() {
@@ -87,10 +88,12 @@ func RunChat(cfg ChatConfig) error {
 		if err := proc.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
 			return err
 		}
+		emitOSCStatus(cfg.Out, "working")
 		if err := proc.send(map[string]any{"type": "run"}); err != nil {
 			return err
 		}
 		proc.waitTurnEnd()
+		emitOSCStatus(cfg.Out, "idle")
 	}
 	return scanner.Err()
 }
@@ -190,4 +193,10 @@ func (c *rpcClient) stop() {
 	c.mu.Unlock()
 	<-c.readDone
 	_ = c.cmd.Wait()
+}
+
+func emitOSCStatus(out io.Writer, state string) {
+	if os.Getenv("HERDR_PANE_ID") != "" || os.Getenv("RELAY_OSC_STATUS") == "1" {
+		fmt.Fprintf(out, "\x1b]7501;state=%s:app=relay\x1b\\", state)
+	}
 }
