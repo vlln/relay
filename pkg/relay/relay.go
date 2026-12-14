@@ -4,6 +4,7 @@
 package relay
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -80,7 +81,11 @@ func Open(opts OpenOptions) (*Engine, ReadyInfo, error) {
 	if err != nil {
 		return nil, ReadyInfo{}, err
 	}
-	k := kernel.New(prof, log, provider.NewClient(prof), opts.Egress)
+	sink := opts.Egress
+	if sink != nil {
+		sink = normalizedSink{inner: sink}
+	}
+	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	hdr := log.Header()
 	e := &Engine{k: k}
 	var leafPtr *string
@@ -177,3 +182,19 @@ func (e *Engine) WaitIdle() { e.k.WaitIdle() }
 
 // Close waits for idle and closes the underlying trace log.
 func (e *Engine) Close() { e.k.Close() }
+
+type normalizedSink struct{ inner EgressSink }
+
+func (s normalizedSink) Emit(event map[string]any) {
+	switch event["type"] {
+	case "trace", "turn_end":
+		if b, err := json.Marshal(event); err == nil {
+			var norm map[string]any
+			if json.Unmarshal(b, &norm) == nil {
+				s.inner.Emit(norm)
+				return
+			}
+		}
+	}
+	s.inner.Emit(event)
+}
