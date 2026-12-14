@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -18,6 +19,20 @@ import (
 	"relay/internal/provider"
 	"relay/internal/trace"
 )
+
+const relayVersion = "3.0.0"
+
+var errUsage = errors.New("usage error")
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	if strings.TrimSpace(v) != "" {
+		*s = append(*s, v)
+	}
+	return nil
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -36,18 +51,38 @@ func main() {
 		err = cmdProject(os.Args[2:])
 	case "chat":
 		err = cmdChat(os.Args[2:])
+	case "version", "--version", "-v":
+		fmt.Printf("relay %s\n", relayVersion)
+		return
+	case "help", "--help", "-h":
+		usage()
+		return
 	default:
 		usage()
 		os.Exit(2)
 	}
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
 		fmt.Fprintf(os.Stderr, "relay: %v\n", err)
+		if errors.Is(err, errUsage) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: relay <rpc|build|fork|project|chat> [flags]")
+	fmt.Fprintln(os.Stderr, `usage: relay <command> [flags]
+
+Commands:
+  rpc      Run pure Layer 0 Core JSONL RPC microkernel (--profile, --session)
+  chat     Run minimal reference host CLI (--profile, --session, --tools, --cwd, -p/--prompt)
+  build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills)
+  fork     Fork a session trace to a new profile (--from, --to, --profile, --at)
+  project  Project a trace to ModelRequest or dataset JSONL (--profile, --session, --mode)
+  version  Print relay version`)
 }
 
 func cmdRPC(args []string) error {
@@ -55,10 +90,10 @@ func cmdRPC(args []string) error {
 	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
 	sessionDir := fs.String("session", "", "session directory")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *profileDir == "" || *sessionDir == "" {
-		return fmt.Errorf("rpc requires --profile and --session")
+		return fmt.Errorf("%w: rpc requires --profile and --session", errUsage)
 	}
 
 	prof, err := profile.Load(*profileDir)
@@ -94,22 +129,20 @@ func cmdBuild(args []string) error {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	src := fs.String("src", "", "source profile directory")
 	out := fs.String("out", "", "output frozen EffectiveProfile directory")
-	contextFiles := fs.String("context", "", "comma-separated project context files (e.g. AGENTS.md)")
-	skillsDirs := fs.String("skills", "", "comma-separated skill directories containing <name>/SKILL.md")
+	var contextFiles stringSliceFlag
+	var skillsDirs stringSliceFlag
+	fs.Var(&contextFiles, "context", "repeatable project context file (e.g. --context AGENTS.md)")
+	fs.Var(&skillsDirs, "skills", "repeatable skills directory containing <name>/SKILL.md")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *src == "" || *out == "" {
-		return fmt.Errorf("build requires --src and --out")
+		return fmt.Errorf("%w: build requires --src and --out", errUsage)
 	}
-	var opts compiler.BuildOptions
-	if *contextFiles != "" {
-		opts.ContextFiles = strings.Split(*contextFiles, ",")
-	}
-	if *skillsDirs != "" {
-		opts.SkillsDirs = strings.Split(*skillsDirs, ",")
-	}
-	res, err := compiler.BuildWithOptions(*src, *out, opts)
+	res, err := compiler.BuildWithOptions(*src, *out, compiler.BuildOptions{
+		ContextFiles: contextFiles,
+		SkillsDirs:   skillsDirs,
+	})
 	if err != nil {
 		return err
 	}
@@ -124,10 +157,10 @@ func cmdFork(args []string) error {
 	newProfile := fs.String("profile", "", "target frozen EffectiveProfile directory")
 	stripThinking := fs.Bool("strip-thinking-signatures", true, "strip encrypted thinking signatures at fork boundary")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *src == "" || *dst == "" || *newProfile == "" {
-		return fmt.Errorf("fork requires --from, --to, and --profile")
+		return fmt.Errorf("%w: fork requires --from, --to, and --profile", errUsage)
 	}
 	res, err := trace.Fork(filepath.Join(*src, "events.jsonl"), *dst, *entryID, *newProfile, *stripThinking)
 	if err != nil {
@@ -141,12 +174,15 @@ func cmdChat(args []string) error {
 	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
 	sessionDir := fs.String("session", "", "session directory")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
-	prompt := fs.String("p", "", "run a single non-interactive prompt and exit")
+	workDir := fs.String("cwd", "", "optional working directory for built-in local tools")
+	var prompt string
+	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit")
+	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *profileDir == "" || *sessionDir == "" {
-		return fmt.Errorf("chat requires --profile and --session")
+		return fmt.Errorf("%w: chat requires --profile and --session", errUsage)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -157,7 +193,8 @@ func cmdChat(args []string) error {
 		ProfileDir:      *profileDir,
 		SessionDir:      *sessionDir,
 		ToolsConfigPath: *toolsCfg,
-		Prompt:          *prompt,
+		WorkDir:         *workDir,
+		Prompt:          prompt,
 		In:              os.Stdin,
 		Out:             os.Stdout,
 		ErrOut:          os.Stderr,
@@ -171,10 +208,10 @@ func cmdProject(args []string) error {
 	entryID := fs.String("at", "", "optional entry id (defaults to active leaf)")
 	mode := fs.String("mode", "request", "output mode: request | dataset")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *profileDir == "" || *sessionDir == "" {
-		return fmt.Errorf("project requires --profile and --session")
+		return fmt.Errorf("%w: project requires --profile and --session", errUsage)
 	}
 	prof, err := profile.Load(*profileDir)
 	if err != nil {
@@ -238,6 +275,6 @@ func cmdProject(args []string) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("unsupported mode %q (want request or dataset)", *mode)
+		return fmt.Errorf("%w: unsupported mode %q (want request or dataset)", errUsage, *mode)
 	}
 }

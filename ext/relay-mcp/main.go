@@ -1,6 +1,10 @@
 // Command relay-mcp bridges any standard stdio MCP (Model Context Protocol) server
 // to Relay v3's Layer 1 `resident-jsonl` tool protocol, and can export MCP tool
 // schemas as Relay v3 `ToolDeclaration` JSON for `relay build`.
+//
+// Usage:
+//
+//	relay-mcp [--prefix <ns>] [--cwd <dir>] [--list-tools] [--] <mcp-cmd> [args...]
 package main
 
 import (
@@ -39,6 +43,8 @@ type mcpClient struct {
 	pending  map[int64]chan rpcMessage
 	nextID   atomic.Int64
 	readDone chan struct{}
+	closeMu  sync.Mutex
+	closed   bool
 }
 
 func startMCP(command string, args []string, cwd string) (*mcpClient, error) {
@@ -47,6 +53,7 @@ func startMCP(command string, args []string, cwd string) (*mcpClient, error) {
 		cmd.Dir = cwd
 	}
 	cmd.Stderr = os.Stderr
+	setProcGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -86,7 +93,6 @@ func startMCP(command string, args []string, cwd string) (*mcpClient, error) {
 				}
 			}
 		}
-		// Unblock any waiters on EOF.
 		c.pendMu.Lock()
 		for id, ch := range c.pending {
 			ch <- rpcMessage{Error: &rpcError{Code: -32000, Message: "mcp server closed stdout"}}
@@ -157,10 +163,15 @@ func (c *mcpClient) handshake(ctx context.Context) error {
 }
 
 func (c *mcpClient) close() {
-	_ = c.stdin.Close()
-	if c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
+	c.closeMu.Lock()
+	if c.closed {
+		c.closeMu.Unlock()
+		return
 	}
+	c.closed = true
+	c.closeMu.Unlock()
+	_ = c.stdin.Close()
+	killProcGroup(c.cmd)
 	<-c.readDone
 	_ = c.cmd.Wait()
 }
@@ -179,17 +190,17 @@ type relayResp struct {
 }
 
 func main() {
-	cmdPath := flag.String("cmd", "", "MCP server executable command")
 	cwd := flag.String("cwd", "", "optional working directory for MCP server")
 	prefix := flag.String("prefix", "", "optional tool name prefix")
 	listTools := flag.Bool("list-tools", false, "export MCP tools/list as Relay v3 ToolDeclaration JSON and exit")
 	flag.Parse()
 
-	if *cmdPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: relay-mcp --cmd <mcp-server> [--list-tools] [--prefix <ns>] [-- <server-args>...]")
+	args := flag.Args()
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: relay-mcp [--prefix <ns>] [--cwd <dir>] [--list-tools] [--] <mcp-cmd> [args...]")
 		os.Exit(2)
 	}
-	mcp, err := startMCP(*cmdPath, flag.Args(), *cwd)
+	mcp, err := startMCP(args[0], args[1:], *cwd)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "relay-mcp: start failed: %v\n", err)
 		os.Exit(1)
@@ -235,6 +246,12 @@ func main() {
 		_ = enc.Encode(decls)
 		return
 	}
+
+	// Fail fast if downstream MCP server crashes so Layer 1 residentProcess detects EOF and lazily restarts.
+	go func() {
+		<-mcp.readDone
+		os.Exit(1)
+	}()
 
 	var outMu sync.Mutex
 	emit := func(r relayResp) {
@@ -282,13 +299,13 @@ func main() {
 				activeMu.Unlock()
 			}()
 			toolName := strings.TrimPrefix(r.Name, *prefix)
-			args := r.Input
-			if args == nil {
-				args = map[string]any{}
+			callArgs := r.Input
+			if callArgs == nil {
+				callArgs = map[string]any{}
 			}
 			_, resp, err := mcp.call(cctx, "tools/call", map[string]any{
 				"name":      toolName,
-				"arguments": args,
+				"arguments": callArgs,
 			})
 			if err != nil {
 				emit(relayResp{CallID: r.CallID, Content: "aborted", IsError: true})
@@ -299,20 +316,23 @@ func main() {
 				return
 			}
 			var callRes struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
+				Content []json.RawMessage `json:"content"`
+				IsError bool              `json:"isError"`
 			}
 			if err := json.Unmarshal(resp.Result, &callRes); err != nil {
 				emit(relayResp{CallID: r.CallID, Content: string(resp.Result), IsError: false})
 				return
 			}
 			var parts []string
-			for _, item := range callRes.Content {
-				if item.Text != "" {
+			for _, rawItem := range callRes.Content {
+				var item struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}
+				if json.Unmarshal(rawItem, &item) == nil && item.Type == "text" && item.Text != "" {
 					parts = append(parts, item.Text)
+				} else if trimmed := strings.TrimSpace(string(rawItem)); trimmed != "" {
+					parts = append(parts, trimmed)
 				}
 			}
 			emit(relayResp{CallID: r.CallID, Content: strings.Join(parts, "\n"), IsError: callRes.IsError})

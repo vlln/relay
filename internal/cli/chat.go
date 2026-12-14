@@ -26,6 +26,7 @@ type ChatConfig struct {
 	ProfileDir      string
 	SessionDir      string
 	ToolsConfigPath string
+	WorkDir         string
 	Prompt          string
 	In              io.Reader
 	Out             io.Writer
@@ -47,7 +48,7 @@ func RunChat(cfg ChatConfig) error {
 	}
 
 	reg := runtime.NewRegistry()
-	reg.RegisterBuiltins(60 * time.Second)
+	reg.RegisterBuiltinsInDir(60*time.Second, cfg.WorkDir)
 	reg.RegisterSkills(filepath.Join(cfg.ProfileDir, "skills"))
 	if cfg.ToolsConfigPath != "" {
 		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {

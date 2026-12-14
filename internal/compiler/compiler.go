@@ -4,6 +4,8 @@
 package compiler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -37,6 +39,7 @@ type BuildResult struct {
 type skillMeta struct {
 	Name        string
 	Description string
+	SHA256      string
 	RawContent  []byte
 }
 
@@ -182,7 +185,9 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 		}
 	}
 
-	// Compile progressive-disclosure <available_skills> catalog into system.md.
+	// Compile progressive-disclosure <available_skills> catalog into system.md
+	// (including each skill's content SHA-256 so body edits mutate profile_fingerprint)
+	// and ensure `read_skill` is declared in manifest.json tools.
 	if len(skills) > 0 {
 		names := make([]string, 0, len(skills))
 		for n := range skills {
@@ -198,10 +203,31 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 			if desc == "" {
 				desc = "(no description)"
 			}
-			fmt.Fprintf(&sb, "- %s: %s\n", sm.Name, desc)
+			fmt.Fprintf(&sb, "- %s [sha256:%s]: %s\n", sm.Name, sm.SHA256, desc)
 		}
 		sb.WriteString("</available_skills>")
 		systemParts["99-skills.md"] = sb.String()
+
+		hasReadSkill := false
+		for _, td := range merged.Tools {
+			if td.Name == "read_skill" {
+				hasReadSkill = true
+				break
+			}
+		}
+		if !hasReadSkill {
+			merged.Tools = append(merged.Tools, profile.ToolDeclaration{
+				Name:        "read_skill",
+				Description: "Load full instructions for an available skill by name.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string", "description": "Skill name from <available_skills>"},
+					},
+					"required": []string{"name"},
+				},
+			})
+		}
 	}
 
 	keys := make([]string, 0, len(systemParts))
@@ -280,12 +306,19 @@ func loadSkillsDir(dir string, out map[string]skillMeta) error {
 		if strings.ContainsAny(name, `/\`) || name == "" || name == "." || name == ".." {
 			return fmt.Errorf("invalid skill name %q in %s", name, skillPath)
 		}
-		out[name] = skillMeta{Name: name, Description: desc, RawContent: raw}
+		sum := sha256.Sum256(raw)
+		out[name] = skillMeta{
+			Name:        name,
+			Description: desc,
+			SHA256:      hex.EncodeToString(sum[:]),
+			RawContent:  raw,
+		}
 	}
 	return nil
 }
 
-// parseSkillFrontmatter extracts `name` and `description` from optional leading YAML frontmatter.
+// parseSkillFrontmatter extracts `name` and `description` from leading YAML frontmatter.
+// Requires an explicit closing `---` delimiter; unclosed delimiters are ignored.
 func parseSkillFrontmatter(content, fallbackName string) (name, desc string) {
 	name = fallbackName
 	trimmed := strings.TrimPrefix(content, "\ufeff")
@@ -293,11 +326,18 @@ func parseSkillFrontmatter(content, fallbackName string) (name, desc string) {
 		return name, ""
 	}
 	lines := strings.Split(trimmed, "\n")
+	endIdx := -1
 	for i := 1; i < len(lines); i++ {
-		ln := strings.TrimSpace(lines[i])
-		if ln == "---" {
+		if strings.TrimSpace(lines[i]) == "---" {
+			endIdx = i
 			break
 		}
+	}
+	if endIdx == -1 {
+		return name, ""
+	}
+	for i := 1; i < endIdx; i++ {
+		ln := strings.TrimSpace(lines[i])
 		if k, v, ok := strings.Cut(ln, ":"); ok {
 			k = strings.TrimSpace(k)
 			v = strings.Trim(strings.TrimSpace(v), `"'`)

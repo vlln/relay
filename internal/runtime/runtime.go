@@ -92,10 +92,21 @@ func (r *Registry) LoadExternalFile(path string) error {
 	return nil
 }
 
-// RegisterBuiltins registers the minimal ready-to-run local CLI toolset (bash, read_file, write_file).
+// RegisterBuiltins registers the minimal local toolset (bash, read_file, write_file) in the current working directory.
 func (r *Registry) RegisterBuiltins(defaultTimeout time.Duration) {
+	r.RegisterBuiltinsInDir(defaultTimeout, "")
+}
+
+// RegisterBuiltinsInDir registers the minimal local toolset rooted at workDir (if non-empty).
+func (r *Registry) RegisterBuiltinsInDir(defaultTimeout time.Duration, workDir string) {
 	if defaultTimeout <= 0 {
 		defaultTimeout = 60 * time.Second
+	}
+	resolvePath := func(p string) string {
+		if workDir != "" && p != "" && !filepath.IsAbs(p) {
+			return filepath.Join(workDir, p)
+		}
+		return p
 	}
 	r.Register("bash", func(ctx context.Context, callID string, input map[string]any, onProgress func(string)) (string, bool, error) {
 		cmdStr, _ := input["cmd"].(string)
@@ -105,6 +116,9 @@ func (r *Registry) RegisterBuiltins(defaultTimeout time.Duration) {
 		cctx, cancel := context.WithTimeout(ctx, defaultTimeout)
 		defer cancel()
 		cmd := exec.CommandContext(cctx, "sh", "-c", cmdStr)
+		if workDir != "" {
+			cmd.Dir = workDir
+		}
 		setProcGroup(cmd)
 		cmd.Cancel = func() error { killProcGroup(cmd); return nil }
 		cmd.WaitDelay = 200 * time.Millisecond
@@ -129,7 +143,7 @@ func (r *Registry) RegisterBuiltins(defaultTimeout time.Duration) {
 
 	r.Register("read_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
 		path, _ := input["path"].(string)
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(resolvePath(path))
 		if err != nil {
 			return err.Error(), true, nil
 		}
@@ -139,7 +153,7 @@ func (r *Registry) RegisterBuiltins(defaultTimeout time.Duration) {
 	r.Register("write_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
 		path, _ := input["path"].(string)
 		content, _ := input["content"].(string)
-		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		if err := os.WriteFile(resolvePath(path), []byte(content), 0644); err != nil {
 			return err.Error(), true, nil
 		}
 		return "ok", false, nil

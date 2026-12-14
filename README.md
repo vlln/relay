@@ -68,7 +68,7 @@ go build -o relay ./cmd/relay
 
 # 4. Outer Kit bridges (MCP tools & ACP editor integration)
 make build-ext
-./bin/relay-mcp --list-tools --cmd <mcp-server> [-- <args>...]
+./bin/relay-mcp --list-tools -- <mcp-server> [args...]
 ./bin/relay-acp --relay ./relay --profile <effective-profile-dir>
 
 # 5. Offline trace operations

@@ -39,6 +39,7 @@ type jsonRPCErr struct {
 }
 
 type acpServer struct {
+	ctx         context.Context
 	relayBin    string
 	profileDir  string
 	sessionsDir string
@@ -54,14 +55,15 @@ type acpServer struct {
 }
 
 type acpSession struct {
-	id           string
-	dir          string
-	rpc          *relayRPC
-	reg          *runtime.Registry
-	turnMu       sync.Mutex
-	turnCancel   context.CancelFunc
-	allowAlways  map[string]bool
-	allowMu      sync.Mutex
+	id          string
+	dir         string
+	rpc         *relayRPC
+	reg         *runtime.Registry
+	promptMu    sync.Mutex
+	turnMu      sync.Mutex
+	turnCancel  context.CancelFunc
+	allowAlways map[string]bool
+	allowMu     sync.Mutex
 }
 
 func (s *acpServer) writeMsg(v any) error {
@@ -195,6 +197,12 @@ func (s *acpServer) handleInitialize(id json.RawMessage, params json.RawMessage)
 }
 
 func (s *acpServer) handleSessionNew(id json.RawMessage, params json.RawMessage) {
+	var p struct {
+		CWD string `json:"cwd"`
+	}
+	if len(params) > 0 {
+		_ = json.Unmarshal(params, &p)
+	}
 	sessID := "sess_" + randHex(8)
 	sessDir := filepath.Join(s.sessionsDir, sessID)
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
@@ -202,7 +210,7 @@ func (s *acpServer) handleSessionNew(id json.RawMessage, params json.RawMessage)
 		return
 	}
 	reg := runtime.NewRegistry()
-	reg.RegisterBuiltins(60 * time.Second)
+	reg.RegisterBuiltinsInDir(60*time.Second, strings.TrimSpace(p.CWD))
 	reg.RegisterSkills(filepath.Join(s.profileDir, "skills"))
 	if s.toolsCfg != "" {
 		if err := reg.LoadExternalFile(s.toolsCfg); err != nil {
@@ -266,6 +274,12 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 		s.sendError(id, -32602, fmt.Sprintf("unknown sessionId %q", p.SessionID))
 		return
 	}
+	if !sess.promptMu.TryLock() {
+		s.sendError(id, -32000, fmt.Sprintf("session %q already has an active prompt turn", p.SessionID))
+		return
+	}
+	defer sess.promptMu.Unlock()
+
 	var parts []string
 	for _, blk := range p.Prompt {
 		if blk.Text != "" {
@@ -280,7 +294,7 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 		return
 	}
 
-	tctx, tcancel := context.WithCancel(context.Background())
+	tctx, tcancel := context.WithCancel(s.ctx)
 	sess.turnMu.Lock()
 	sess.turnCancel = tcancel
 	sess.turnMu.Unlock()
@@ -394,6 +408,24 @@ func (s *acpServer) handleSessionCancel(params json.RawMessage) {
 		tc()
 	}
 	_ = sess.rpc.send(map[string]any{"type": "abort"})
+}
+
+func (s *acpServer) cancelAllActive() {
+	s.sessMu.Lock()
+	all := make([]*acpSession, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		all = append(all, sess)
+	}
+	s.sessMu.Unlock()
+	for _, sess := range all {
+		sess.turnMu.Lock()
+		tc := sess.turnCancel
+		sess.turnMu.Unlock()
+		if tc != nil {
+			tc()
+		}
+		_ = sess.rpc.send(map[string]any{"type": "abort"})
+	}
 }
 
 func (s *acpServer) closeAll() {
@@ -540,7 +572,9 @@ func main() {
 		os.Exit(2)
 	}
 
+	srvCtx, srvCancel := context.WithCancel(context.Background())
 	srv := &acpServer{
+		ctx:         srvCtx,
 		relayBin:    *relayBin,
 		profileDir:  *profileDir,
 		sessionsDir: *sessionsDir,
@@ -598,5 +632,8 @@ func main() {
 			}
 		}
 	}
+	// Cancel all active turns/permission waiters on stdin EOF so wg.Wait() never deadlocks.
+	srvCancel()
+	srv.cancelAllActive()
 	wg.Wait()
 }
