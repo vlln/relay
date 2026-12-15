@@ -1,4 +1,5 @@
-package runtime
+package main
+
 
 import (
 	"bytes"
@@ -13,6 +14,17 @@ import (
 	"sync"
 	"time"
 )
+
+var xmlAttrReplacer = strings.NewReplacer(
+	"&", "&amp;",
+	`"`, "&quot;",
+	"<", "&lt;",
+	">", "&gt;",
+)
+
+func formatControlEvent(event, toolName, body string) string {
+	return FormatControlEventAttrs(event, toolName, nil, body)
+}
 
 const (
 	defaultMaxToolOutputBytes = 16 * 1024
@@ -151,7 +163,7 @@ func (m *bashJobManager) closeAll() {
 	m.mu.Unlock()
 
 	for _, j := range jobs {
-		killProcGroup(j.cmd)
+		killGroup(j.cmd)
 		select {
 		case <-j.done:
 		case <-time.After(300 * time.Millisecond):
@@ -188,7 +200,7 @@ func (m *bashJobManager) start(cmdStr, workDir string, onProgress func(string)) 
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	setProcGroup(cmd)
+	configureProcGroup(cmd)
 
 	job := &bashJob{
 		id:         id,
@@ -293,20 +305,20 @@ func (m *bashJobManager) run(ctx context.Context, defaultTimeout time.Duration, 
 		return out, false, nil
 
 	case <-ctx.Done():
-		killProcGroup(job.cmd)
+		killGroup(job.cmd)
 		<-job.done
-		return FormatControlEvent("aborted", "bash", "Execution was interrupted before completion."), true, ctx.Err()
+		return formatControlEvent("aborted", "bash", "Execution was interrupted before completion."), true, ctx.Err()
 
 	case <-timer.C:
 		if !useSoftWait {
-			killProcGroup(job.cmd)
+			killGroup(job.cmd)
 			<-job.done
 			delta, _, _, _ := job.readDelta()
 			msg := fmt.Sprintf("Command timed out after %v.", defaultTimeout)
 			if partial := strings.TrimSpace(truncateHeadTail(delta, defaultMaxToolOutputBytes, job.logPath)); partial != "" {
 				msg += "\n" + partial
 			}
-			return FormatControlEvent("timeout", "bash", msg), true, nil
+			return formatControlEvent("timeout", "bash", msg), true, nil
 		}
 		job.setProgress(nil)
 		delta, _, _, _ := job.readDelta()
@@ -326,7 +338,7 @@ func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Dura
 		return FormatControlEventAttrs("unknown_job", "bash", map[string]string{"job_id": jobID}, fmt.Sprintf("No active or recorded bash job %q.", jobID)), true, nil
 	}
 	if kill, _ := input["kill"].(bool); kill {
-		killProcGroup(job.cmd)
+		killGroup(job.cmd)
 		select {
 		case <-job.done:
 		case <-time.After(500 * time.Millisecond):
@@ -349,7 +361,7 @@ func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Dura
 			timer.Stop()
 		case <-ctx.Done():
 			timer.Stop()
-			return FormatControlEvent("aborted", "bash", "Wait interrupted."), true, ctx.Err()
+			return formatControlEvent("aborted", "bash", "Wait interrupted."), true, ctx.Err()
 		case <-timer.C:
 		}
 	}

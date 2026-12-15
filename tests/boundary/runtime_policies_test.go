@@ -31,8 +31,9 @@ func extractAttr(s, key string) string {
 }
 
 func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
+	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
 	reg := runtime.NewRegistry()
-	reg.RegisterBuiltins(5 * time.Second)
+	reg.RegisterDefaultShell(5 * time.Second, "")
 	defer reg.Close()
 
 	// 1. Soft timeout -> auto-backgrounded without killing child
@@ -82,8 +83,9 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 }
 
 func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
+	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
 	reg := runtime.NewRegistry()
-	reg.RegisterBuiltins(5 * time.Second)
+	reg.RegisterDefaultShell(5 * time.Second, "")
 	defer reg.Close()
 
 	// Emit ~40 KiB of deterministic text with distinct head & tail markers
@@ -112,6 +114,16 @@ func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
 	if len(full) < 40000 {
 		t.Fatalf("expected full log >= 40000 bytes, got %d", len(full))
 	}
+}
+
+func buildTestShellBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "relay-tool-shell")
+	cmd := exec.Command("go", "build", "-o", bin, "../../ext/relay-tool-shell")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build relay-tool-shell: %v\n%s", err, string(out))
+	}
+	return bin
 }
 
 func buildTestRelayBinary(t *testing.T) string {

@@ -371,7 +371,8 @@ func TestLayer1ApprovalDenialBlocksExecution(t *testing.T) {
 func TestLayer1ControlEnvelopeAndInjectionEscaping(t *testing.T) {
 	reg := runtime.NewRegistry()
 	defer reg.Close()
-	reg.RegisterBuiltins(150 * time.Millisecond)
+	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
+	reg.RegisterDefaultShell(150 * time.Millisecond, "")
 
 	// 1. permission_denied with closing-tag injection attempt in denyReason.
 	denyInject := func(ctx context.Context, call trace.Block) (bool, string) {

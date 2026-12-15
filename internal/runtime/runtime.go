@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -49,13 +50,11 @@ type Registry struct {
 	mu       sync.RWMutex
 	handlers map[string]Handler
 	procs    []*residentProcess
-	jobs     *bashJobManager
 }
 
 func NewRegistry() *Registry {
 	return &Registry{
 		handlers: make(map[string]Handler),
-		jobs:     newBashJobManager(),
 	}
 }
 
@@ -94,45 +93,42 @@ func (r *Registry) LoadExternalFile(path string) error {
 	return nil
 }
 
-// RegisterBuiltins registers the minimal local toolset (bash, read_file, write_file) in the current working directory.
-func (r *Registry) RegisterBuiltins(defaultTimeout time.Duration) {
-	r.RegisterBuiltinsInDir(defaultTimeout, "")
-}
-
-// RegisterBuiltinsInDir registers the minimal local toolset rooted at workDir (if non-empty).
-func (r *Registry) RegisterBuiltinsInDir(defaultTimeout time.Duration, workDir string) {
+// RegisterDefaultShell locates ext/relay-tool-shell (via RELAY_TOOL_SHELL, sibling binary,
+// ./bin/relay-tool-shell, or PATH) and registers it as the external `bash` tool.
+func (r *Registry) RegisterDefaultShell(defaultTimeout time.Duration, workDir string) {
 	if defaultTimeout <= 0 {
 		defaultTimeout = 60 * time.Second
 	}
-	resolvePath := func(p string) string {
-		if workDir != "" && p != "" && !filepath.IsAbs(p) {
-			return filepath.Join(workDir, p)
+	bin := os.Getenv("RELAY_TOOL_SHELL")
+	if bin == "" {
+		if exe, err := os.Executable(); err == nil {
+			cand := filepath.Join(filepath.Dir(exe), "relay-tool-shell")
+			if _, err := os.Stat(cand); err == nil {
+				bin = cand
+			}
 		}
-		return p
 	}
-	r.Register("bash", func(ctx context.Context, callID string, input map[string]any, onProgress func(string)) (string, bool, error) {
-		if r.jobs == nil {
-			r.jobs = newBashJobManager()
+	if bin == "" {
+		if _, err := os.Stat("bin/relay-tool-shell"); err == nil {
+			bin = "bin/relay-tool-shell"
+		} else if p, err := exec.LookPath("relay-tool-shell"); err == nil {
+			bin = p
 		}
-		return r.jobs.run(ctx, defaultTimeout, workDir, input, onProgress)
-	})
-
-	r.Register("read_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
-		path, _ := input["path"].(string)
-		b, err := os.ReadFile(resolvePath(path))
-		if err != nil {
-			return err.Error(), true, nil
-		}
-		return string(b), false, nil
-	})
-
-	r.Register("write_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
-		path, _ := input["path"].(string)
-		content, _ := input["content"].(string)
-		if err := os.WriteFile(resolvePath(path), []byte(content), 0644); err != nil {
-			return err.Error(), true, nil
-		}
-		return "ok", false, nil
+	}
+	if bin == "" {
+		return
+	}
+	var args []string
+	if workDir != "" {
+		args = append(args, "--work-dir", workDir)
+	}
+	args = append(args, "--timeout-ms", fmt.Sprintf("%d", defaultTimeout.Milliseconds()))
+	r.RegisterExternal("", ExternalToolConfig{
+		Name:      "shell",
+		Command:   bin,
+		Args:      args,
+		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
+		Tools:     []string{"bash"},
 	})
 }
 
@@ -236,11 +232,7 @@ func (r *Registry) Close() {
 	r.mu.Lock()
 	procs := r.procs
 	r.procs = nil
-	jobs := r.jobs
 	r.mu.Unlock()
-	if jobs != nil {
-		jobs.closeAll()
-	}
 	for _, p := range procs {
 		p.mu.Lock()
 		p.cleanupLocked()

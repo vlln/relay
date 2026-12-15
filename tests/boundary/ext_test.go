@@ -262,6 +262,7 @@ for line in sys.stdin:
 }
 
 func TestRelayACPEndToEndPermissionAllowRejectBusyAndEOF(t *testing.T) {
+	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
 	tmp := t.TempDir()
 	relayBin := filepath.Join(tmp, "relay")
 	acpBin := filepath.Join(tmp, "relay-acp")

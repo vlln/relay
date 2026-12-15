@@ -1,17 +1,16 @@
-// relay-tool-shell is a minimal reference external tool speaking the resident-jsonl v3 contract
-// (including LSP-style soft cancel and live progress streaming).
-// It intentionally imports zero internal relay packages and monitors stdin EOF for
-// cross-platform cleanup even if the parent relay process is killed with SIGKILL.
+// relay-tool-shell is the Layer 2 external bash tool speaking resident-jsonl v3.
+// It provides soft-timeout auto-backgrounding, job_id poll/wait/kill, head+tail
+// truncation with temp log persistence, <runtime> control envelopes, and
+// stdin-EOF orphan process-group cleanup. Imports zero internal relay packages.
 package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"sync"
 	"time"
 )
@@ -35,31 +34,19 @@ type response struct {
 	IsError bool   `json:"is_error"`
 }
 
-type streamWriter struct {
-	mu     sync.Mutex
-	buf    bytes.Buffer
-	callID string
-	enc    *json.Encoder
-}
-
-func (w *streamWriter) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.buf.Write(p)
-	_ = w.enc.Encode(progress{Type: "progress", CallID: w.callID, Chunk: string(p)})
-	return len(p), nil
-}
-
-func (w *streamWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.String()
-}
-
 func main() {
+	workDir := flag.String("work-dir", "", "working directory for bash commands")
+	timeoutMs := flag.Int("timeout-ms", 60000, "default command timeout in milliseconds")
+	flag.Parse()
+
+	defaultTimeout := time.Duration(*timeoutMs) * time.Millisecond
+	if defaultTimeout <= 0 {
+		defaultTimeout = 60 * time.Second
+	}
+
+	jobs := newBashJobManager()
+	defer jobs.closeAll()
+
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	defer rootCancel()
 
@@ -70,7 +57,7 @@ func main() {
 	reqCh := make(chan request, 1)
 	go func() {
 		defer close(reqCh)
-		defer rootCancel() // stdin EOF (including parent SIGKILL) cancels any active command
+		defer rootCancel()
 		sc := bufio.NewScanner(os.Stdin)
 		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 		for sc.Scan() {
@@ -91,6 +78,7 @@ func main() {
 	}()
 
 	enc := json.NewEncoder(os.Stdout)
+	var encMu sync.Mutex
 	for req := range reqCh {
 		callCtx, callCancel := context.WithCancel(rootCtx)
 		activeMu.Lock()
@@ -98,7 +86,27 @@ func main() {
 		activeCancel = callCancel
 		activeMu.Unlock()
 
-		content, isErr := dispatch(callCtx, req.CallID, req.Name, req.Input, enc)
+		var content string
+		var isErr bool
+		if req.Name != "bash" {
+			content = fmt.Sprintf("unknown tool %q", req.Name)
+			isErr = true
+		} else {
+			onProgress := func(chunk string) {
+				if chunk == "" {
+					return
+				}
+				encMu.Lock()
+				_ = enc.Encode(progress{Type: "progress", CallID: req.CallID, Chunk: chunk})
+				encMu.Unlock()
+			}
+			var err error
+			content, isErr, err = jobs.run(callCtx, defaultTimeout, *workDir, req.Input, onProgress)
+			if err != nil && content == "" {
+				content = err.Error()
+				isErr = true
+			}
+		}
 
 		activeMu.Lock()
 		activeCallID = ""
@@ -109,49 +117,8 @@ func main() {
 		if rootCtx.Err() != nil {
 			return
 		}
+		encMu.Lock()
 		_ = enc.Encode(response{CallID: req.CallID, Content: content, IsError: isErr})
-	}
-}
-
-func dispatch(ctx context.Context, callID, name string, input map[string]any, enc *json.Encoder) (string, bool) {
-	switch name {
-	case "bash":
-		cmdStr, _ := input["cmd"].(string)
-		if cmdStr == "" {
-			return "missing cmd", true
-		}
-		cmd := exec.CommandContext(ctx, "sh", "-c", cmdStr)
-		configureProcGroup(cmd)
-		cmd.Cancel = func() error { return killGroup(cmd) }
-		cmd.WaitDelay = 200 * time.Millisecond
-		sw := &streamWriter{callID: callID, enc: enc}
-		cmd.Stdout = sw
-		cmd.Stderr = sw
-		if err := cmd.Run(); err != nil {
-			if ctx.Err() != nil {
-				return "cancelled", true
-			}
-			return fmt.Sprintf("%s\nexit error: %v", sw.String(), err), true
-		}
-		return sw.String(), false
-
-	case "read_file":
-		path, _ := input["path"].(string)
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err.Error(), true
-		}
-		return string(b), false
-
-	case "write_file":
-		path, _ := input["path"].(string)
-		content, _ := input["content"].(string)
-		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
-			return err.Error(), true
-		}
-		return "ok", false
-
-	default:
-		return fmt.Sprintf("unknown tool %q", name), true
+		encMu.Unlock()
 	}
 }
