@@ -51,6 +51,7 @@ pareto:
 	@sloc=$$(cat internal/kernel/*.go internal/trace/*.go internal/provider/*.go internal/profile/*.go pkg/relay/*.go | grep -cve '^\s*$$' -e '^\s*//' || true); \
 	gzip_bytes=$$(cat internal/kernel/*.go internal/trace/*.go internal/provider/*.go internal/profile/*.go pkg/relay/*.go | gzip -9 | wc -c); \
 	echo "L_sloc=$$sloc L_gzip_bytes=$$gzip_bytes"
+	@go run ./tools/pareto-l
 	@echo "=== T & S (Multi-Scale N=1e2, 1e4) ==="
 	go test -run=^$$ -bench='BenchmarkPareto(ColdOpen|Append|ProjectCompacted)$$' -benchmem -benchtime=300ms ./tests/boundary/...
 	@echo "=== T & S (Multi-Scale N=1e6) ==="
