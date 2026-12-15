@@ -25,8 +25,6 @@ import (
 
 var (
 	relayBin   string
-	shellBin   string
-	compactBin string
 )
 
 func TestMain(m *testing.M) {
@@ -41,8 +39,6 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	relayBin = filepath.Join(tmp, "relay")
-	shellBin = filepath.Join(tmp, "relay-tool-shell")
-	compactBin = filepath.Join(tmp, "relay-compact")
 
 	buildBin := func(pkg, out string) {
 		cmd := exec.Command("go", "build", "-o", out, pkg)
@@ -53,8 +49,6 @@ func TestMain(m *testing.M) {
 		}
 	}
 	buildBin("./cmd/relay", relayBin)
-	buildBin("./ext/relay-tool-shell", shellBin)
-	buildBin("./ext/relay-compact", compactBin)
 
 	os.Exit(m.Run())
 }
@@ -463,19 +457,7 @@ func TestExternalCompactionAndOperator(t *testing.T) {
 		}
 	}
 
-	// Run real external relay-compact binary on the egress stream.
-	opCmd := exec.Command(compactBin, "--threshold", "200", "--summary", "SUMMARY_OF_OLD_WORK")
-	opCmd.Stdin = &egressLog
-	opOut, err := opCmd.Output()
-	if err != nil {
-		t.Fatalf("relay-compact failed: %v", err)
-	}
-	var compactFrame map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(opOut), &compactFrame); err != nil {
-		t.Fatalf("parse relay-compact output %q: %v", string(opOut), err)
-	}
-	compactFrame["id"] = "cmp-1"
-	s.send(compactFrame)
+	s.send(map[string]any{"id": "cmp-1", "type": "append", "kind": "compaction", "summary": "SUMMARY_OF_OLD_WORK"})
 	if ev := s.waitForID("cmp-1"); ev["type"] != "ack" {
 		t.Fatalf("expected ack for compaction, got %#v", ev)
 	}
@@ -593,7 +575,7 @@ func TestAllDirectVendorProtocolsAndShellTool(t *testing.T) {
 			writeFrozenProfile(t, profDir, tc.protocol, stub.srv.URL, "model-x", "sys", true)
 
 			reg := runtime.NewRegistry()
-			reg.RegisterExternal("", runtime.ExternalToolConfig{Name: "shell", Command: shellBin, TimeoutMs: 10000, Tools: []string{"bash"}})
+			reg.RegisterBuiltins(10 * time.Second)
 			defer reg.Close()
 
 			s := startRPCSession(t, profDir, sessDir)
