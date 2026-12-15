@@ -18,10 +18,10 @@ import (
 
 // TestExternalModulePkgRelayContract verifies that an independent Go module
 // importing only relay/pkg/relay can:
-// 1. Inspect trace (entry.id, entry.usage) and turn_end (pending_tool_uses) as
-//    standard JSON-normalized maps/slices without any internal/* type leakage.
-// 2. Recover pending_tool_uses across Close/Open.
-// 3. Isolate ephemeral observations and reset via Checkout(nil).
+//  1. Inspect trace (entry.id, entry.usage) and turn_end (pending_tool_uses) as
+//     standard JSON-normalized maps/slices without any internal/* type leakage.
+//  2. Recover pending_tool_uses across Close/Open.
+//  3. Isolate ephemeral observations and reset via Checkout(nil).
 func TestExternalModulePkgRelayContract(t *testing.T) {
 	var step atomic.Int32
 	var turn2SawEphemeral, postResetSawMainSecret atomic.Bool

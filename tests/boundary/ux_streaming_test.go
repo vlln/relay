@@ -204,7 +204,8 @@ done
 					if ev.ToolName == "prog_tool" && ev.ToolUseID == "call_ux" {
 						sawToolName = true
 					}
-					if ev.Text != "" { txt := ev.Text
+					if ev.Text != "" {
+						txt := ev.Text
 						toolArgBuf.WriteString(txt)
 					}
 				}

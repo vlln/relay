@@ -28,10 +28,10 @@ import (
 //   - crash & reopen (close Log, reopen from events.jsonl, verify ready.pending_tool_uses)
 //
 // After EVERY transition, verifies 4 formal invariants:
-//   1. WireAtomicity: Project(ActivePath) has 1-to-1 tool_use -> tool_result adjacency (zero orphan/missing).
-//   2. AppendOnlyImmutability: Every committed entry ID retains its exact (Type, ParentID) forever.
-//   3. QuiescenceAndPendingTools: On awaiting_tool, ActiveLeaf is action(tool_use) and PendingToolUses() is exact.
-//   4. EphemeralVisibility: Ephemeral observations appear in Project() iff no action follows them after compaction.
+//  1. WireAtomicity: Project(ActivePath) has 1-to-1 tool_use -> tool_result adjacency (zero orphan/missing).
+//  2. AppendOnlyImmutability: Every committed entry ID retains its exact (Type, ParentID) forever.
+//  3. QuiescenceAndPendingTools: On awaiting_tool, ActiveLeaf is action(tool_use) and PendingToolUses() is exact.
+//  4. EphemeralVisibility: Ephemeral observations appear in Project() iff no action follows them after compaction.
 func TestLayer0StatefulModelChecker(t *testing.T) {
 	rng := rand.New(rand.NewSource(20261214))
 

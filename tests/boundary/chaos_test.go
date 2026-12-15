@@ -200,7 +200,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	manifest := map[string]any{
 		"version": 3, "name": "eof-test",
 		"provider": map[string]any{"protocol": "anthropic", "base_url": srv.URL, "model": "m"},
-		"tools": []map[string]any{{"name": "bash"}},
+		"tools":    []map[string]any{{"name": "bash"}},
 	}
 	mb, _ := json.Marshal(manifest)
 	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), mb, 0644)

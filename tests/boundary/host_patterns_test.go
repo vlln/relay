@@ -17,9 +17,9 @@ import (
 
 // TestHostPatternsConcurrentSessionsAndHeartbeatRollback exercises two key
 // personal-agent host patterns distilled from real-world core-swap testing:
-// 1. 10 concurrent sessions + 2 serialized turns on the same session key under -race.
-// 2. Heartbeat isolation: HEARTBEAT_OK rolls back via Checkout(preTurnLeaf) so
-//    the automated check leaves zero noise on the main causal branch.
+//  1. 10 concurrent sessions + 2 serialized turns on the same session key under -race.
+//  2. Heartbeat isolation: HEARTBEAT_OK rolls back via Checkout(preTurnLeaf) so
+//     the automated check leaves zero noise on the main causal branch.
 func TestHostPatternsConcurrentSessionsAndHeartbeatRollback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)

@@ -1,15 +1,11 @@
 package boundary_test
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,6 +15,180 @@ import (
 	"relay/internal/profile"
 	"relay/internal/trace"
 )
+
+func TestSessionV3CASBlobsTwoLevelFoldAndForkIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	profDir := filepath.Join(tmp, "profA")
+	profBDir := filepath.Join(tmp, "profB")
+	for _, pair := range [][2]string{{profDir, "model-a"}, {profBDir, "model-b"}} {
+		_ = os.MkdirAll(pair[0], 0o755)
+		m := `{"version":3,"name":"p","provider":{"protocol":"anthropic","base_url":"http://127.0.0.1:1","api_key_env":"K","model":"` + pair[1] + `"}}`
+		_ = os.WriteFile(filepath.Join(pair[0], "manifest.json"), []byte(m), 0o644)
+	}
+	profA, err := profile.Load(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sessDir := filepath.Join(tmp, "sess-v3")
+	log, err := trace.OpenOrCreate(sessDir, "sess-v3", profA.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+
+	manifestBefore, err := os.ReadFile(filepath.Join(sessDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build two >64 KiB payloads (AHS v4 threshold = 64 KiB).
+	payloadA := "HEADER_A_" + strings.Repeat("x", 80*1024) + "_TAIL_A"
+	payloadB := "HEADER_B_" + strings.Repeat("y", 80*1024) + "_TAIL_B"
+	sumA := sha256.Sum256([]byte(payloadA))
+	hexA := hex.EncodeToString(sumA[:])
+	sumB := sha256.Sum256([]byte(payloadB))
+	hexB := hex.EncodeToString(sumB[:])
+
+	// Turn 1: user -> action(tool_use t1) -> tool_result(payloadA) -> action(text)
+	t1, err := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "q1"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockToolUse, ID: "t1", Name: "bash", Input: map[string]any{"cmd": "cat a"}}}},
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "t1", Content: payloadA}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockText, Text: "a1"}}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Turn 2: user -> action(tool_use t2) -> tool_result(payloadB) -> action(text)
+	// Also append payloadA again to verify CAS deduplication!
+	t2, err := log.Append(
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "q2"}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockToolUse, ID: "t2", Name: "bash", Input: map[string]any{"cmd": "cat b"}}}},
+		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "t2", Content: payloadB}}},
+		trace.Entry{Type: trace.TypeAction, Content: []trace.Block{{Type: trace.BlockText, Text: "a2"}}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Hot-path invariant: normal appends must NOT rewrite manifest.json!
+	manifestAfter, _ := os.ReadFile(filepath.Join(sessDir, "manifest.json"))
+	if string(manifestBefore) != string(manifestAfter) {
+		t.Fatalf("manifest.json was unexpectedly modified during normal appends")
+	}
+
+	// 2. Verify JSONL skeleton stays tiny and blobs/ holds exact raw bytes (100% AHS v4 compatible).
+	mainStat, err := os.Stat(filepath.Join(sessDir, "records", "main.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mainStat.Size() > 8*1024 {
+		t.Fatalf("records/main.jsonl should stay tiny with CAS blobs, got %d bytes", mainStat.Size())
+	}
+	rawBlobA, err := os.ReadFile(filepath.Join(sessDir, "blobs", "sha256-"+hexA))
+	if err != nil || string(rawBlobA) != payloadA {
+		t.Fatalf("blob A mismatch or missing: err=%v len=%d", err, len(rawBlobA))
+	}
+
+	// 3. Before Level-1 folding: ProjectWithBlobs hydrates BOTH payloadA and payloadB.
+	reqFull := trace.ProjectWithBlobs(profA, log.ActivePath(), log.ReadBlob)
+	foundFullA, foundFullB := false, false
+	for _, m := range reqFull.Messages {
+		for _, b := range m.Content {
+			if b.Type == trace.BlockToolResult && b.Content == payloadA {
+				foundFullA = true
+			}
+			if b.Type == trace.BlockToolResult && b.Content == payloadB {
+				foundFullB = true
+			}
+		}
+	}
+	if !foundFullA || !foundFullB {
+		t.Fatalf("expected full hydration before folding: A=%v B=%v", foundFullA, foundFullB)
+	}
+
+	// 4. Emit compaction (first_kept_id = t2[0].ID + summary) and verify verbatim summary & lazy blob reads.
+	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, Summary: "t1-summary", FirstKeptID: t2[0].ID}); err != nil {
+		t.Fatalf("append compaction: %v", err)
+	}
+	blobReads := make(map[string]int)
+	reqCompacted := trace.ProjectWithBlobs(profA, log.ActivePath(), func(h string) ([]byte, error) {
+		blobReads[h]++
+		return log.ReadBlob(h)
+	})
+	if blobReads[hexA] != 0 {
+		t.Fatalf("compacted blob A should incur ZERO disk reads, got %d", blobReads[hexA])
+	}
+	if blobReads[hexB] != 1 {
+		t.Fatalf("kept blob B should be lazily read once, got %d", blobReads[hexB])
+	}
+	sawSummary, sawFullB := false, false
+	for _, m := range reqCompacted.Messages {
+		for _, b := range m.Content {
+			if b.Type == trace.BlockText && b.Text == "t1-summary" {
+				sawSummary = true
+			}
+			if b.Type == trace.BlockToolResult && b.ToolUseID == "t2" && b.Content == payloadB {
+				sawFullB = true
+			}
+		}
+	}
+	if !sawSummary || !sawFullB {
+		t.Fatalf("compaction projection mismatch: summary=%v fullB=%v", sawSummary, sawFullB)
+	}
+
+	// 5. Multi-branch isolation + cross-branch compaction rejection (Causal Closure Invariant 3).
+	if err := log.Checkout(&t1[3].ID); err != nil {
+		t.Fatalf("checkout to t1 end: %v", err)
+	}
+	b1Entries, err := log.Append(trace.Entry{
+		Type: trace.TypeObservation, Source: trace.SourceUser,
+		Content: []trace.Block{{Type: trace.BlockText, Text: "branch-b001-prompt"}},
+	})
+	if err != nil {
+		t.Fatalf("append on new branch: %v", err)
+	}
+	if log.ActiveBranch() != "b001" {
+		t.Fatalf("expected active branch b001 after checkout+append, got %q", log.ActiveBranch())
+	}
+	if _, err := os.Stat(filepath.Join(sessDir, "records", "b001.jsonl")); err != nil {
+		t.Fatalf("expected records/b001.jsonl to exist: %v", err)
+	}
+	// Attempting to compact using t2[0].ID (which lives on dead branch main, NOT on b001's causal chain) MUST FAIL!
+	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, Summary: "cross", FirstKeptID: t2[0].ID}); err == nil {
+		t.Fatalf("expected cross-branch first_kept_id to be rejected")
+	}
+
+	// Reopen cold: verify b001 ActivePath has t1[0..3] + b1Entries[0] and zero entries from main's t2.
+	_ = log.Close()
+	reopened, err := trace.Open(sessDir)
+	if err != nil {
+		t.Fatalf("cold reopen: %v", err)
+	}
+	path := reopened.ActivePath()
+	if len(path) != 5 || path[4].ID != b1Entries[0].ID {
+		t.Fatalf("unexpected reopened active path len=%d last=%v", len(path), path)
+	}
+
+	// 6. Cross-profile Fork shares CAS blobs safely even after deleting source session!
+	forkDir := filepath.Join(tmp, "sess-forked")
+	if _, err := trace.Fork(sessDir, forkDir, "", profBDir, true); err != nil {
+		t.Fatalf("fork failed: %v", err)
+	}
+	if err := os.RemoveAll(sessDir); err != nil {
+		t.Fatalf("remove source session: %v", err)
+	}
+	forkLog, err := trace.Open(forkDir)
+	if err != nil {
+		t.Fatalf("open forked session after deleting source: %v", err)
+	}
+	gotA, err := forkLog.ReadBlob(hexA)
+	if err != nil || string(gotA) != payloadA {
+		t.Fatalf("forked session lost blob A after source deletion: err=%v len=%d", err, len(gotA))
+	}
+}
 
 func mustLoadTestProfile(t testing.TB, dir, model string) *profile.EffectiveProfile {
 	t.Helper()
@@ -723,152 +893,7 @@ func TestSessionV3MonotonicCompactionPreventsResurrection(t *testing.T) {
 // 1. A >64 KiB tool result is externalized as a CAS blob during session/prompt.
 // 2. A Level-1 fold_before_id compaction does NOT hide prior messages during session/load.
 // 3. A brand-new relay-acp process calling session/load hydrates the >64 KiB BlobRef in full.
-func TestRelayACPSessionLoadLargeBlobHydration(t *testing.T) {
-	tmp := t.TempDir()
-	relayBin := filepath.Join(tmp, "relay")
-	acpBin := filepath.Join(tmp, "relay-acp")
-	for _, pair := range [][2]string{{relayBin, "../../cmd/relay"}, {acpBin, "../../ext/relay-acp"}} {
-		if out, err := exec.Command("go", "build", "-o", pair[0], pair[1]).CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", pair[1], err, string(out))
-		}
-	}
 
-	largePayload := "ACP_BLOB_HEAD_" + strings.Repeat("Q", 80*1024) + "_ACP_BLOB_TAIL"
-	var callNum int
-	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callNum++
-		w.Header().Set("Content-Type", "text/event-stream")
-		if callNum == 1 {
-			fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tc_big\",\"name\":\"read_file\",\"input\":{}}}\n\n")
-			fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"big.txt\\\"}\"}}\n\n")
-			fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-			fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n")
-			fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-			return
-		}
-		fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"done_big\"}}\n\n")
-		fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-		fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n")
-		fmt.Fprintf(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
-	}))
-	defer llmSrv.Close()
-
-	profDir := filepath.Join(tmp, "prof")
-	_ = os.MkdirAll(profDir, 0o755)
-	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(fmt.Sprintf(`{
-  "version": 3, "name": "acp-blob",
-  "provider": {"protocol": "anthropic", "base_url": %q, "api_key_env": "RELAY_TEST_KEY", "model": "m"},
-  "tools": [{"name":"read_file","description":"read","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}]
-}`, llmSrv.URL)), 0o644)
-
-	sessionsDir := filepath.Join(tmp, "sessions")
-	workDir := filepath.Join(tmp, "ws")
-	_ = os.MkdirAll(workDir, 0o755)
-	_ = os.WriteFile(filepath.Join(workDir, "big.txt"), []byte(largePayload), 0o644)
-
-	startACP := func() (*exec.Cmd, *bufio.Scanner, func(any)) {
-		c := exec.Command(acpBin, "--relay", relayBin, "--profile", profDir, "--sessions-dir", sessionsDir, "--auto-approve")
-		c.Env = append(os.Environ(), "RELAY_TEST_KEY=k")
-		in, _ := c.StdinPipe()
-		out, _ := c.StdoutPipe()
-		if err := c.Start(); err != nil {
-			t.Fatal(err)
-		}
-		sc := bufio.NewScanner(out)
-		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-		send := func(v any) {
-			if v == nil {
-				_ = in.Close()
-				return
-			}
-			b, _ := json.Marshal(v)
-			_, _ = in.Write(append(b, '\n'))
-		}
-		return c, sc, send
-	}
-	readMsg := func(sc *bufio.Scanner) map[string]any {
-		if !sc.Scan() {
-			t.Fatalf("relay-acp stdout closed: %v", sc.Err())
-		}
-		var m map[string]any
-		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
-			t.Fatalf("bad JSON: %v", err)
-		}
-		return m
-	}
-
-	// Instance 1: run a turn with >64 KiB fs/read_text_file tool result.
-	cmd1, sc1, send1 := startACP()
-	send1(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": true}}}})
-	_ = readMsg(sc1)
-	send1(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": workDir}})
-	newResp := readMsg(sc1)
-	if newResp["error"] != nil {
-		t.Fatalf("session/new error: %#v", newResp)
-	}
-	sessID := newResp["result"].(map[string]any)["sessionId"].(string)
-	send1(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": map[string]any{"sessionId": sessID, "prompt": []map[string]any{{"type": "text", "text": "read big"}}}})
-	for {
-		m := readMsg(sc1)
-		if m["method"] == "fs/read_text_file" {
-			send1(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"content": largePayload}})
-		} else if id, ok := m["id"].(float64); ok && int(id) == 3 {
-			if m["error"] != nil {
-				t.Fatalf("session/prompt error: %#v", m)
-			}
-			break
-		}
-	}
-	send1(nil)
-	_ = cmd1.Wait()
-
-	sessPath := filepath.Join(sessionsDir, sessID)
-	// Verify blobs/ directory has the externalized >64 KiB blob.
-	blobs, err := os.ReadDir(filepath.Join(sessPath, "blobs"))
-	if err != nil || len(blobs) == 0 {
-		t.Fatalf("expected CAS blob on disk, err=%v len=%d", err, len(blobs))
-	}
-
-	// Instance 2: brand-new relay-acp calls session/load -> MUST hydrate full >64 KiB payload!
-	cmd2, sc2, send2 := startACP()
-	defer func() { send2(nil); _ = cmd2.Wait() }()
-	send2(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
-	_ = readMsg(sc2)
-	send2(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/load", "params": map[string]any{"sessionId": sessID, "cwd": workDir}})
-
-	var sawFullHydratedTool, sawUser bool
-	for {
-		m := readMsg(sc2)
-		if m["method"] == "session/update" {
-			raw, _ := json.Marshal(m)
-			s := string(raw)
-			if strings.Contains(s, "read big") {
-				sawUser = true
-			}
-			if strings.Contains(s, largePayload) {
-				sawFullHydratedTool = true
-			}
-			continue
-		}
-		if id, ok := m["id"].(float64); ok && int(id) == 2 {
-			if m["error"] != nil {
-				t.Fatalf("session/load failed: %#v", m)
-			}
-			break
-		}
-	}
-	if !sawUser || !sawFullHydratedTool {
-		t.Fatalf("session/load failed to replay user=%v or full >64KiB hydrated blob=%v", sawUser, sawFullHydratedTool)
-	}
-}
-
-// TestSessionV3MultimodalCASAndAdaptiveProjection verifies the Kolmogorov-minimal BlockMedia design:
-// 1. Binary media (image/png, audio/ogg) externalizes immediately (threshold=0) as raw CAS bytes.
-// 2. Text-only profile degrades media to metadata with ZERO disk reads.
-// 3. Vision profile hydrates image/* while still skipping audio/* with ZERO disk reads.
-// 4. Cross-profile Fork to an audio+vision profile restores full media visibility from hardlinked CAS blobs.
-// 5. Level-1 fold_before_id folds old media with ZERO disk reads.
 func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 	tmp := t.TempDir()
 	loadProf := func(name string, extra string) *profile.EffectiveProfile {

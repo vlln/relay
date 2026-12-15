@@ -3,8 +3,8 @@ package boundary_test
 import (
 	"bufio"
 	"fmt"
-	"os"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
