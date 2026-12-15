@@ -116,6 +116,16 @@ func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
 	}
 }
 
+func buildTestCompactBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "relay-compact")
+	cmd := exec.Command("go", "build", "-o", bin, "../../ext/relay-compact")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build relay-compact: %v\n%s", err, string(out))
+	}
+	return bin
+}
+
 func buildTestShellBinary(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "relay-tool-shell")
@@ -221,6 +231,7 @@ func TestCLI_RetryableBackoffAndNonRetryableStop(t *testing.T) {
 }
 
 func TestCLI_HardThresholdSingleCompaction(t *testing.T) {
+	t.Setenv("RELAY_COMPACT", buildTestCompactBinary(t))
 	bin := buildTestRelayBinary(t)
 
 	var step atomic.Int32
@@ -255,7 +266,7 @@ func TestCLI_HardThresholdSingleCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunChat failed: %v\nstderr=%s", err, errOut.String())
 	}
-	if !strings.Contains(errOut.String(), "[compact] compacted=1 kept=2") {
+	if !strings.Contains(errOut.String(), "[compact] first_kept_id=") {
 		t.Fatalf("expected compaction notice in stderr, got: %s", errOut.String())
 	}
 	l, err := trace.Open(sessDir)

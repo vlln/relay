@@ -60,6 +60,7 @@ func RunChat(cfg ChatConfig) error {
 		toolTimeout = 60 * time.Second
 	}
 	reg.RegisterDefaultShell(toolTimeout, cfg.WorkDir)
+	reg.RegisterDefaultPTY(toolTimeout)
 	reg.RegisterSkills(filepath.Join(cfg.ProfileDir, "skills"))
 	if cfg.ToolsConfigPath != "" {
 		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {
@@ -68,7 +69,15 @@ func RunChat(cfg ChatConfig) error {
 	}
 	defer reg.Close()
 
-	proc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut)
+	keepLast := cfg.KeepLastSteps
+	if keepLast <= 0 {
+		keepLast = 4
+	}
+	compOp := startCompactOperator(cfg.CompactAtInputTokens, keepLast)
+	if compOp != nil {
+		defer compOp.stop()
+	}
+	proc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut, compOp)
 	if err != nil {
 		return err
 	}
@@ -162,10 +171,6 @@ func RunChat(cfg ChatConfig) error {
 		if retryBase <= 0 {
 			retryBase = 500 * time.Millisecond
 		}
-		keepLast := cfg.KeepLastSteps
-		if keepLast <= 0 {
-			keepLast = 4
-		}
 
 		var turnErr error
 		retries := 0
@@ -206,11 +211,10 @@ func RunChat(cfg ChatConfig) error {
 			}
 			retries = 0
 			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
-				if end.Status == "completed" && cfg.CompactAtInputTokens > 0 {
-					if firstKept, compacted, lastIn := p.maybeCompactionCut(cfg.CompactAtInputTokens, keepLast); compacted > 0 {
-						summary := fmt.Sprintf("<runtime kind=\"compaction\">\nCompacted %d earlier assistant step(s) at %d input tokens; kept recent %d step(s).\n</runtime>", compacted, lastIn, keepLast)
-						if err := p.send(map[string]any{"type": "append", "kind": "compaction", "summary": summary, "first_kept_id": firstKept}); err == nil {
-							fmt.Fprintf(cfg.ErrOut, "[compact] compacted=%d kept=%d first_kept_id=%s\n", compacted, keepLast, firstKept)
+				if end.Status == "completed" && compOp != nil {
+					for _, frame := range compOp.drainFrames(25 * time.Millisecond) {
+						if err := p.send(frame); err == nil {
+							fmt.Fprintf(cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
 						}
 					}
 				}
@@ -316,7 +320,7 @@ func RunChat(cfg ChatConfig) error {
 				res.SessionID, res.ProfileFingerprint, res.ForkBoundary)
 			cfg.ProfileDir = newProfile
 			cfg.SessionDir = newSession
-			nextProc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut)
+			nextProc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut, compOp)
 			if err != nil {
 				return err
 			}
@@ -354,13 +358,12 @@ type rpcClient struct {
 	usageMu          sync.Mutex
 	inTokens         int
 	outTokens        int
-	lastInputTokens  int
-	actionIDs        []string
+
 	lastErrCode      string
 	lastErrRetryable bool
 }
 
-func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*rpcClient, error) {
+func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, compOp *compactOperator) (*rpcClient, error) {
 	cmd := exec.Command(binPath, "rpc", "--profile", profileDir, "--session", sessionDir)
 	isolateChildProcess(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -404,8 +407,10 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*r
 				default:
 				}
 			case "trace":
+				if compOp != nil {
+					compOp.feedLine(raw)
+				}
 				if entry, ok := ev["entry"].(map[string]any); ok && entry["type"] == "action" {
-					id, _ := entry["id"].(string)
 					var inTok, outTok float64
 					if u, ok := entry["usage"].(map[string]any); ok {
 						if v, ok := u["input"].(float64); ok {
@@ -420,12 +425,6 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*r
 						}
 					}
 					c.usageMu.Lock()
-					if id != "" {
-						c.actionIDs = append(c.actionIDs, id)
-					}
-					if inTok > 0 {
-						c.lastInputTokens = int(inTok)
-					}
 					c.inTokens += int(inTok)
 					c.outTokens += int(outTok)
 					c.usageMu.Unlock()
@@ -495,18 +494,105 @@ func (c *rpcClient) lastError() (string, bool) {
 	return c.lastErrCode, c.lastErrRetryable
 }
 
-func (c *rpcClient) maybeCompactionCut(threshold, keepLast int) (string, int, int) {
-	c.usageMu.Lock()
-	defer c.usageMu.Unlock()
-	if c.lastInputTokens < threshold || len(c.actionIDs) <= keepLast {
-		return "", 0, c.lastInputTokens
+type compactOperator struct {
+	cmd    *exec.Cmd
+	mu     sync.Mutex
+	stdin  io.WriteCloser
+	frames chan map[string]any
+	done   chan struct{}
+}
+
+func startCompactOperator(threshold, keepSteps int) *compactOperator {
+	if threshold <= 0 {
+		return nil
 	}
-	cutIdx := len(c.actionIDs) - keepLast
-	firstKept := c.actionIDs[cutIdx]
-	lastIn := c.lastInputTokens
-	c.actionIDs = append([]string(nil), c.actionIDs[cutIdx:]...)
-	c.lastInputTokens = 0
-	return firstKept, cutIdx, lastIn
+	bin := os.Getenv("RELAY_COMPACT")
+	if bin == "" {
+		if exe, err := os.Executable(); err == nil {
+			cand := filepath.Join(filepath.Dir(exe), "relay-compact")
+			if _, err := os.Stat(cand); err == nil {
+				bin = cand
+			}
+		}
+	}
+	if bin == "" {
+		if _, err := os.Stat(filepath.Join("bin", "relay-compact")); err == nil {
+			bin = filepath.Join("bin", "relay-compact")
+		} else if p, err := exec.LookPath("relay-compact"); err == nil {
+			bin = p
+		}
+	}
+	if bin == "" {
+		return nil
+	}
+	cmd := exec.Command(bin, "--threshold", fmt.Sprintf("%d", threshold), "--keep-steps", fmt.Sprintf("%d", keepSteps))
+	isolateChildProcess(cmd)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil
+	}
+	if err := cmd.Start(); err != nil {
+		return nil
+	}
+	op := &compactOperator{
+		cmd:    cmd,
+		stdin:  stdin,
+		frames: make(chan map[string]any, 16),
+		done:   make(chan struct{}),
+	}
+	go func() {
+		defer close(op.done)
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+		for sc.Scan() {
+			var frame map[string]any
+			if json.Unmarshal(sc.Bytes(), &frame) == nil {
+				op.frames <- frame
+			}
+		}
+	}()
+	return op
+}
+
+func (o *compactOperator) feedLine(raw []byte) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stdin == nil {
+		return
+	}
+	line := make([]byte, len(raw)+1)
+	copy(line, raw)
+	line[len(raw)] = '\n'
+	_, _ = o.stdin.Write(line)
+}
+
+func (o *compactOperator) drainFrames(wait time.Duration) []map[string]any {
+	var out []map[string]any
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		select {
+		case f := <-o.frames:
+			out = append(out, f)
+		case <-timer.C:
+			return out
+		}
+	}
+}
+
+func (o *compactOperator) stop() {
+	o.mu.Lock()
+	if o.stdin != nil {
+		_ = o.stdin.Close()
+		o.stdin = nil
+	}
+	o.mu.Unlock()
+	<-o.done
+	_ = o.cmd.Wait()
 }
 
 func (c *rpcClient) send(frame map[string]any) error {

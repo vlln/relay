@@ -174,7 +174,10 @@ func cmdChat(args []string) error {
 	sessionDir := fs.String("session", "", "session directory")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
 	workDir := fs.String("cwd", "", "optional working directory for built-in local tools")
-	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for built-in local tools")
+	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for local tools")
+	maxRetries := fs.Int("max-retries", 3, "max retries for retryable provider errors (<0 disables)")
+	compactAt := fs.Int("compact-at", 0, "input token threshold for relay-compact (0 disables)")
+	keepSteps := fs.Int("keep-steps", 4, "recent assistant steps kept after compaction")
 	var prompt string
 	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit")
 	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
@@ -193,9 +196,12 @@ func cmdChat(args []string) error {
 		ProfileDir:      *profileDir,
 		SessionDir:      *sessionDir,
 		ToolsConfigPath: *toolsCfg,
-		WorkDir:         *workDir,
-		ToolTimeout:     *toolTimeout,
-		Prompt:          prompt,
+		WorkDir:              *workDir,
+		ToolTimeout:          *toolTimeout,
+		MaxRetries:           *maxRetries,
+		CompactAtInputTokens: *compactAt,
+		KeepLastSteps:        *keepSteps,
+		Prompt:               prompt,
 		In:              os.Stdin,
 		Out:             os.Stdout,
 		ErrOut:          os.Stderr,

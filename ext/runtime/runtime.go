@@ -99,22 +99,7 @@ func (r *Registry) RegisterDefaultShell(defaultTimeout time.Duration, workDir st
 	if defaultTimeout <= 0 {
 		defaultTimeout = 60 * time.Second
 	}
-	bin := os.Getenv("RELAY_TOOL_SHELL")
-	if bin == "" {
-		if exe, err := os.Executable(); err == nil {
-			cand := filepath.Join(filepath.Dir(exe), "relay-tool-shell")
-			if _, err := os.Stat(cand); err == nil {
-				bin = cand
-			}
-		}
-	}
-	if bin == "" {
-		if _, err := os.Stat("bin/relay-tool-shell"); err == nil {
-			bin = "bin/relay-tool-shell"
-		} else if p, err := exec.LookPath("relay-tool-shell"); err == nil {
-			bin = p
-		}
-	}
+	bin := findExtBinary("RELAY_TOOL_SHELL", "relay-tool-shell")
 	if bin == "" {
 		return
 	}
@@ -130,6 +115,44 @@ func (r *Registry) RegisterDefaultShell(defaultTimeout time.Duration, workDir st
 		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
 		Tools:     []string{"bash"},
 	})
+}
+
+
+// RegisterDefaultPTY locates ext/relay-tool-pty (via RELAY_TOOL_PTY, sibling binary,
+// ./bin/relay-tool-pty, or PATH) and registers it as the external `pty_*` tools.
+func (r *Registry) RegisterDefaultPTY(defaultTimeout time.Duration) {
+	if defaultTimeout <= 0 {
+		defaultTimeout = 60 * time.Second
+	}
+	bin := findExtBinary("RELAY_TOOL_PTY", "relay-tool-pty")
+	if bin == "" {
+		return
+	}
+	r.RegisterExternal("", ExternalToolConfig{
+		Name:      "pty",
+		Command:   bin,
+		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
+		Tools:     []string{"pty_open", "pty_send", "pty_read", "pty_close"},
+	})
+}
+
+func findExtBinary(envKey, name string) string {
+	if bin := os.Getenv(envKey); bin != "" {
+		return bin
+	}
+	if exe, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(exe), name)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	if _, err := os.Stat(filepath.Join("bin", name)); err == nil {
+		return filepath.Join("bin", name)
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	return ""
 }
 
 // RegisterSkills registers the Layer 1 `read_skill` tool for progressive-disclosure SKILL.md loading.

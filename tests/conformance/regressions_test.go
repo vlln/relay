@@ -399,17 +399,27 @@ func TestPiMinedProductionRegressions(t *testing.T) {
 		s.send(map[string]any{"id": "r2", "type": "run"})
 
 		// Must never emit busy error; both burst-one and burst-two must reach the model.
-		var sawEnd bool
-		for !sawEnd {
+		// Depending on scheduling, r2 either coalesces into r1 (already_running=true -> 1 turn_end)
+		// or starts after r1 finishes (already_running=false -> 2 turn_ends).
+		expectedEnds := 0
+		ends := 0
+		for expectedEnds == 0 || ends < expectedEnds {
 			ev := <-s.events
 			if ev["type"] == "error" {
 				t.Fatalf("unexpected error during same-tick burst: %#v", ev)
+			}
+			if ev["type"] == "ack" && ev["id"] == "r2" {
+				if already, _ := ev["already_running"].(bool); already {
+					expectedEnds = 1
+				} else {
+					expectedEnds = 2
+				}
 			}
 			if ev["type"] == "turn_end" {
 				if ev["status"] != "completed" {
 					t.Fatalf("expected completed, got %#v", ev)
 				}
-				sawEnd = true
+				ends++
 			}
 		}
 		mu.Lock()

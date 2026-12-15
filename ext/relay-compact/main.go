@@ -1,6 +1,7 @@
-// relay-compact is a minimal reference external Compaction Operator.
+// relay-compact is the Layer 2 Compaction Operator.
 // It reads egress JSONL from stdin and emits an `append(kind="compaction")` RPC frame
-// on stdout whenever a completed non-tool action's total_tokens exceeds --threshold.
+// on stdout whenever a completed non-tool action's input tokens reach --threshold,
+// keeping the most recent --keep-steps assistant steps intact.
 // It intentionally imports zero internal relay packages.
 package main
 
@@ -13,8 +14,9 @@ import (
 )
 
 func main() {
-	threshold := flag.Int("threshold", 100000, "token threshold to trigger compaction")
-	cooldown := flag.Int("cooldown", 2, "minimum completed non-tool turns between compactions")
+	threshold := flag.Int("threshold", 100000, "input token threshold to trigger compaction")
+	keepSteps := flag.Int("keep-steps", 0, "recent assistant steps to keep after compaction (0 = compact prior turns keeping latest turn)")
+	cooldown := flag.Int("cooldown", 1, "minimum completed non-tool turns between compactions")
 	summary := flag.String("summary", "Compacted prior conversation history.", "summary text to emit")
 	flag.Parse()
 
@@ -27,11 +29,12 @@ func main() {
 	enc := json.NewEncoder(os.Stdout)
 
 	var (
+		actionIDs         []string
 		lastUserObsID     string
+		userTurnsSinceCut int
 		lastCompactedID   string
 		hasCompacted      bool
 		turnsSinceCompact int
-		userTurnsSinceCut int
 	)
 
 	for sc.Scan() {
@@ -48,12 +51,10 @@ func main() {
 		}
 		switch entry["type"] {
 		case "observation":
-			if entry["source"] == "user" {
-				if eph, _ := entry["ephemeral"].(bool); !eph {
-					if id, _ := entry["id"].(string); id != "" {
-						lastUserObsID = id
-						userTurnsSinceCut++
-					}
+			if src, _ := entry["source"].(string); src == "user" {
+				if id, _ := entry["id"].(string); id != "" {
+					lastUserObsID = id
+					userTurnsSinceCut++
 				}
 			}
 		case "compaction":
@@ -62,8 +63,18 @@ func main() {
 			userTurnsSinceCut = 0
 			if fkid, _ := entry["first_kept_id"].(string); fkid != "" {
 				lastCompactedID = fkid
+				for i, aid := range actionIDs {
+					if aid == fkid {
+						actionIDs = append([]string(nil), actionIDs[i:]...)
+						break
+					}
+				}
 			}
 		case "action":
+			id, _ := entry["id"].(string)
+			if id != "" {
+				actionIDs = append(actionIDs, id)
+			}
 			// Never emit compaction between an action(tool_use) and its pending observation(source="tool").
 			if content, ok := entry["content"].([]any); ok {
 				hasToolUse := false
@@ -80,45 +91,58 @@ func main() {
 			if hasCompacted {
 				turnsSinceCompact++
 			}
-			id, _ := entry["id"].(string)
 			usage, _ := entry["usage"].(map[string]any)
 			if usage == nil || id == "" {
 				continue
 			}
-			total, _ := usage["total_tokens"].(float64)
-			if int(total) < *threshold {
+			inTok, _ := usage["input"].(float64)
+			if inTok == 0 {
+				inTok, _ = usage["input_tokens"].(float64)
+			}
+			if inTok == 0 {
+				inTok, _ = usage["total_tokens"].(float64)
+			}
+			if int(inTok) < *threshold {
 				continue
 			}
 			if hasCompacted && turnsSinceCompact < *cooldown {
 				continue
 			}
-			// When at least 2 user turns exist since the last cut, keep the latest user observation
-			// so the current (user, assistant) pair stays intact while compacting all prior turns.
-			// On a single massive turn (userTurnsSinceCut < 2), cut at the action ID so the huge
-			// user prompt itself is compacted into the summary.
-			firstKeptID := id
-			keptUser := false
-			if userTurnsSinceCut >= 2 && lastUserObsID != "" {
-				firstKeptID = lastUserObsID
-				keptUser = true
+			var firstKeptID string
+			compactedSteps := 0
+			keptSteps := 0
+			if *keepSteps > 0 {
+				if len(actionIDs) <= *keepSteps {
+					continue
+				}
+				cutIdx := len(actionIDs) - *keepSteps
+				firstKeptID = actionIDs[cutIdx]
+				compactedSteps = cutIdx
+				keptSteps = *keepSteps
+			} else {
+				if userTurnsSinceCut >= 2 && lastUserObsID != "" {
+					firstKeptID = lastUserObsID
+					keptSteps = 1
+				} else {
+					firstKeptID = id
+				}
+				compactedSteps = len(actionIDs)
+				actionIDs = nil
+				userTurnsSinceCut = 0
 			}
 			if firstKeptID == lastCompactedID {
 				continue
 			}
+			msg := fmt.Sprintf("<runtime kind=\"compaction\">\n%s (compacted %d step(s) at %d input tokens; kept recent %d step(s))\n</runtime>", *summary, compactedSteps, int(inTok), keptSteps)
 			_ = enc.Encode(map[string]any{
 				"type":          "append",
 				"kind":          "compaction",
-				"summary":       fmt.Sprintf("%s (triggered at %d tokens)", *summary, int(total)),
+				"summary":       msg,
 				"first_kept_id": firstKeptID,
 			})
 			hasCompacted = true
 			turnsSinceCompact = 0
 			lastCompactedID = firstKeptID
-			if keptUser {
-				userTurnsSinceCut = 1
-			} else {
-				userTurnsSinceCut = 0
-			}
 		}
 	}
 }

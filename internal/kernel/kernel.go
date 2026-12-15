@@ -219,8 +219,7 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 	defer close(done)
 	defer cancel()
 
-	finish := func(status string, pendingTools []trace.Block, errMsg *string) {
-		k.mu.Lock()
+	finishLocked := func(status string, pendingTools []trace.Block, errMsg *string) {
 		var committed []trace.Entry
 		var drainErr error
 		// Never drain deferred mailbox entries on awaiting_tool: tool_use -> tool_result
@@ -250,6 +249,10 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 			PendingToolUses: pendingTools,
 			Error:           errMsg,
 		})
+	}
+	finish := func(status string, pendingTools []trace.Block, errMsg *string) {
+		k.mu.Lock()
+		finishLocked(status, pendingTools, errMsg)
 	}
 	finishErr := func(err error) {
 		msg := err.Error()
@@ -337,14 +340,14 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		}
 
 		// Barrier 2: if new observations arrived AND run was requested during streaming, continue.
+		// Hold k.mu into finishLocked so no Append+Run can slip in after the check and be dropped.
 		k.mu.Lock()
 		if len(k.mailbox) > 0 && k.runRequested {
 			k.runRequested = false
 			k.mu.Unlock()
 			continue
 		}
-		k.mu.Unlock()
-		finish("completed", nil, nil)
+		finishLocked("completed", nil, nil)
 		return
 	}
 }
