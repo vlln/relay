@@ -168,26 +168,26 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 }
 
 // Probe 8: Cross-platform stdin EOF cleanup contract — when parent relay process is
-// killed with SIGKILL mid-tool, ext/relay-tool-pty observes stdin EOF, kills its
+// killed with SIGKILL mid-tool, ext/relay-tool-shell observes stdin EOF, kills its
 // active bash child process group (including background grandchild), and exits cleanly.
 func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	tmp := t.TempDir()
 	relayBin := filepath.Join(tmp, "relay")
-	toolBin := filepath.Join(tmp, "relay-tool-pty")
+	toolBin := filepath.Join(tmp, "relay-tool-shell")
 	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
 		t.Fatalf("build relay: %v\n%s", err, out)
 	}
-	if out, err := exec.Command("go", "build", "-o", toolBin, "../../ext/relay-tool-pty").CombinedOutput(); err != nil {
-		t.Fatalf("build relay-tool-pty: %v\n%s", err, out)
+	if out, err := exec.Command("go", "build", "-o", toolBin, "../../ext/relay-tool-shell").CombinedOutput(); err != nil {
+		t.Fatalf("build relay-tool-shell: %v\n%s", err, out)
 	}
 
 	pidFile := filepath.Join(tmp, "grandchild.pid")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		cmdStr := fmt.Sprintf("sleep 30 & echo $! > %s; wait", pidFile)
-		inJSON, _ := json.Marshal(map[string]any{"command": "sh", "args": []string{"-c", cmdStr}})
+		inJSON, _ := json.Marshal(map[string]any{"cmd": cmdStr})
 		partialJSON, _ := json.Marshal(string(inJSON))
-		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_eof\",\"name\":\"pty_open\",\"input\":{}}}\n\n")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_eof\",\"name\":\"bash\",\"input\":{}}}\n\n")
 		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":%s}}\n\n", partialJSON)
 		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n")
 		fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
@@ -200,13 +200,13 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	manifest := map[string]any{
 		"version": 3, "name": "eof-test",
 		"provider": map[string]any{"protocol": "anthropic", "base_url": srv.URL, "model": "m"},
-		"tools":    []map[string]any{{"name": "pty_open"}},
+		"tools":    []map[string]any{{"name": "bash"}},
 	}
 	mb, _ := json.Marshal(manifest)
 	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), mb, 0644)
 
 	toolsCfgPath := filepath.Join(tmp, "tools.json")
-	tb, _ := json.Marshal([]map[string]any{{"name": "pty", "command": toolBin, "timeout_ms": 15000, "tools": []string{"pty_open"}}})
+	tb, _ := json.Marshal([]map[string]any{{"name": "shell", "command": toolBin, "timeout_ms": 15000, "tools": []string{"bash"}}})
 	_ = os.WriteFile(toolsCfgPath, tb, 0644)
 
 	cmd := exec.Command(relayBin, "chat", "-profile", profDir, "-session", sessDir, "-tools", toolsCfgPath)
@@ -248,7 +248,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	}
 	_ = cmd.Wait()
 
-	// Grandchild must die automatically via ext/relay-tool-pty's stdin EOF watchdog (zero manual kill).
+	// Grandchild must die automatically via ext/relay-tool-shell's stdin EOF watchdog (zero manual kill).
 	deadDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadDeadline) {
 		if err := syscall.Kill(gcPID, 0); err != nil {
