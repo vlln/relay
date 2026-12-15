@@ -105,39 +105,34 @@ func TestSessionV3CASBlobsTwoLevelFoldAndForkIsolation(t *testing.T) {
 		t.Fatalf("expected full hydration before folding: A=%v B=%v", foundFullA, foundFullB)
 	}
 
-	// 4. Emit Level-1 compaction (fold_before_id = t2[0].ID, no summary/first_kept_id).
-	// Verify: (a) readBlob is NEVER invoked for hexA (zero disk I/O),
-	//         (b) t1 tool_use/tool_result skeleton is preserved with folded preview,
-	//         (c) payloadB is still hydrated in full!
-	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: t2[0].ID}); err != nil {
-		t.Fatalf("append level-1 fold compaction: %v", err)
+	// 4. Emit compaction (first_kept_id = t2[0].ID + summary) and verify verbatim summary & lazy blob reads.
+	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, Summary: "t1-summary", FirstKeptID: t2[0].ID}); err != nil {
+		t.Fatalf("append compaction: %v", err)
 	}
 	blobReads := make(map[string]int)
-	reqFolded := trace.ProjectWithBlobs(profA, log.ActivePath(), func(h string) ([]byte, error) {
+	reqCompacted := trace.ProjectWithBlobs(profA, log.ActivePath(), func(h string) ([]byte, error) {
 		blobReads[h]++
 		return log.ReadBlob(h)
 	})
 	if blobReads[hexA] != 0 {
-		t.Fatalf("folded blob A should incur ZERO disk reads, got %d", blobReads[hexA])
+		t.Fatalf("compacted blob A should incur ZERO disk reads, got %d", blobReads[hexA])
 	}
 	if blobReads[hexB] != 1 {
-		t.Fatalf("unfolded blob B should be lazily read once, got %d", blobReads[hexB])
+		t.Fatalf("kept blob B should be lazily read once, got %d", blobReads[hexB])
 	}
-	sawFoldedA, sawFullB := false, false
-	for _, m := range reqFolded.Messages {
+	sawSummary, sawFullB := false, false
+	for _, m := range reqCompacted.Messages {
 		for _, b := range m.Content {
-			if b.Type == trace.BlockToolResult && b.ToolUseID == "t1" {
-				if strings.Contains(b.Content, hexA) && strings.Contains(b.Content, "HEADER_A_") && len(b.Content) < 1024 {
-					sawFoldedA = true
-				}
+			if b.Type == trace.BlockText && b.Text == "t1-summary" {
+				sawSummary = true
 			}
 			if b.Type == trace.BlockToolResult && b.ToolUseID == "t2" && b.Content == payloadB {
 				sawFullB = true
 			}
 		}
 	}
-	if !sawFoldedA || !sawFullB {
-		t.Fatalf("two-level fold projection mismatch: foldedA=%v fullB=%v", sawFoldedA, sawFullB)
+	if !sawSummary || !sawFullB {
+		t.Fatalf("compaction projection mismatch: summary=%v fullB=%v", sawSummary, sawFullB)
 	}
 
 	// 5. Multi-branch isolation + cross-branch compaction rejection (Causal Closure Invariant 3).
@@ -157,9 +152,9 @@ func TestSessionV3CASBlobsTwoLevelFoldAndForkIsolation(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(sessDir, "records", "b001.jsonl")); err != nil {
 		t.Fatalf("expected records/b001.jsonl to exist: %v", err)
 	}
-	// Attempting to fold using t2[0].ID (which lives on dead branch main, NOT on b001's causal chain) MUST FAIL!
-	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: t2[0].ID}); err == nil {
-		t.Fatalf("expected cross-branch fold_before_id to be rejected")
+	// Attempting to compact using t2[0].ID (which lives on dead branch main, NOT on b001's causal chain) MUST FAIL!
+	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, Summary: "cross", FirstKeptID: t2[0].ID}); err == nil {
+		t.Fatalf("expected cross-branch first_kept_id to be rejected")
 	}
 
 	// Reopen cold: verify b001 ActivePath has t1[0..3] + b1Entries[0] and zero entries from main's t2.

@@ -37,11 +37,11 @@ var xmlAttrReplacer = strings.NewReplacer(
 func FormatControlEvent(event, toolName, body string) string {
 	safeEvent := xmlAttrReplacer.Replace(event)
 	safeTool := xmlAttrReplacer.Replace(toolName)
-	safeBody := strings.ReplaceAll(strings.TrimSpace(body), "</relay-runtime>", "&lt;/relay-runtime&gt;")
+	safeBody := strings.ReplaceAll(strings.TrimSpace(body), "</runtime>", "&lt;/runtime&gt;")
 	if safeBody == "" {
-		return fmt.Sprintf(`<relay-runtime event="%s" tool="%s" />`, safeEvent, safeTool)
+		return fmt.Sprintf(`<runtime event="%s" tool="%s" />`, safeEvent, safeTool)
 	}
-	return fmt.Sprintf(`<relay-runtime event="%s" tool="%s">%s</relay-runtime>`, safeEvent, safeTool, safeBody)
+	return fmt.Sprintf(`<runtime event="%s" tool="%s">%s</runtime>`, safeEvent, safeTool, safeBody)
 }
 
 // Registry holds in-process handlers and external resident-jsonl tool processes.

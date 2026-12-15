@@ -40,7 +40,6 @@ type ingressFrame struct {
 	Content     json.RawMessage `json:"content,omitempty"`
 	Summary     string          `json:"summary,omitempty"`
 	FirstKeptID  string          `json:"first_kept_id,omitempty"`
-	FoldBeforeID string          `json:"fold_before_id,omitempty"`
 	TargetID    *string         `json:"target_id,omitempty"`
 }
 
@@ -126,15 +125,13 @@ func parseAppendEntry(f ingressFrame) (trace.Entry, error) {
 		}
 		return trace.Entry{Type: trace.TypeObservation, Source: src, Ephemeral: trace.BoolPtr(f.Ephemeral), Content: blocks}, nil
 	case trace.TypeCompaction:
-		foldID := strings.TrimSpace(f.FoldBeforeID)
-		if strings.TrimSpace(f.Summary) == "" && foldID == "" {
-			return trace.Entry{}, fmt.Errorf("compaction requires non-empty summary or fold_before_id")
+		if strings.TrimSpace(f.Summary) == "" {
+			return trace.Entry{}, fmt.Errorf("compaction requires non-empty summary")
 		}
 		return trace.Entry{
-			Type:         trace.TypeCompaction,
-			Summary:      f.Summary,
-			FirstKeptID:  strings.TrimSpace(f.FirstKeptID),
-			FoldBeforeID: foldID,
+			Type:        trace.TypeCompaction,
+			Summary:     f.Summary,
+			FirstKeptID: strings.TrimSpace(f.FirstKeptID),
 		}, nil
 	default:
 		return trace.Entry{}, fmt.Errorf("unsupported append kind %q", kind)

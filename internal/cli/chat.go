@@ -208,7 +208,7 @@ func RunChat(cfg ChatConfig) error {
 			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
 				if end.Status == "completed" && cfg.CompactAtInputTokens > 0 {
 					if firstKept, compacted, lastIn := p.maybeCompactionCut(cfg.CompactAtInputTokens, keepLast); compacted > 0 {
-						summary := fmt.Sprintf("Compacted %d earlier assistant step(s) at %d input tokens; kept recent %d step(s).", compacted, lastIn, keepLast)
+						summary := fmt.Sprintf("<runtime kind=\"compaction\">\nCompacted %d earlier assistant step(s) at %d input tokens; kept recent %d step(s).\n</runtime>", compacted, lastIn, keepLast)
 						if err := p.send(map[string]any{"type": "append", "kind": "compaction", "summary": summary, "first_kept_id": firstKept}); err == nil {
 							fmt.Fprintf(cfg.ErrOut, "[compact] compacted=%d kept=%d first_kept_id=%s\n", compacted, keepLast, firstKept)
 						}

@@ -23,7 +23,7 @@ const (
 // and closing-tag escaping so models distinguish runtime control envelopes from raw stdout/stderr.
 func FormatControlEventAttrs(event, toolName string, attrs map[string]string, body string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, `<relay-runtime event="%s" tool="%s"`, xmlAttrReplacer.Replace(event), xmlAttrReplacer.Replace(toolName))
+	fmt.Fprintf(&b, `<runtime event="%s" tool="%s"`, xmlAttrReplacer.Replace(event), xmlAttrReplacer.Replace(toolName))
 	if len(attrs) > 0 {
 		keys := make([]string, 0, len(attrs))
 		for k := range attrs {
@@ -34,14 +34,14 @@ func FormatControlEventAttrs(event, toolName string, attrs map[string]string, bo
 			fmt.Fprintf(&b, ` %s="%s"`, xmlAttrReplacer.Replace(k), xmlAttrReplacer.Replace(attrs[k]))
 		}
 	}
-	safeBody := strings.ReplaceAll(strings.TrimSpace(body), "</relay-runtime>", "&lt;/relay-runtime&gt;")
+	safeBody := strings.ReplaceAll(strings.TrimSpace(body), "</runtime>", "&lt;/runtime&gt;")
 	if safeBody == "" {
 		b.WriteString(" />")
 		return b.String()
 	}
 	b.WriteByte('>')
 	b.WriteString(safeBody)
-	b.WriteString("</relay-runtime>")
+	b.WriteString("</runtime>")
 	return b.String()
 }
 

@@ -246,7 +246,7 @@ func TestExternalModuleBudgetCompactionAndNonStreamOpenAI(t *testing.T) {
 	if kept == "" {
 		t.Fatalf("expected active_leaf_id after turn 1")
 	}
-	if _, err := eng.AppendCompaction("COMPACTED_SUMMARY_MARKER", kept, ""); err != nil {
+	if _, err := eng.AppendCompaction("COMPACTED_SUMMARY_MARKER", kept); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := eng.AppendObservation("user", false, []relay.Block{{Type: "text", Text: "turn 2"}}); err != nil {

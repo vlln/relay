@@ -14,7 +14,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -128,7 +127,6 @@ type Entry struct {
 	Error        *string `json:"error,omitempty"`
 	Summary      string  `json:"summary,omitempty"`
 	FirstKeptID  string  `json:"first_kept_id,omitempty"`
-	FoldBeforeID string  `json:"fold_before_id,omitempty"`
 }
 
 func BoolPtr(v bool) *bool        { return &v }
@@ -518,9 +516,6 @@ func (l *Log) tryLoadBranchCompactedTailLocked(branch string) (bool, error) {
 			seenNonEmpty = true
 			if !foundCompaction {
 				if e.Type == TypeCompaction {
-					if e.FoldBeforeID != "" {
-						return false, nil
-					}
 					if e.FirstKeptID != "" {
 						foundCompaction = true
 						needID = e.FirstKeptID
@@ -745,7 +740,7 @@ func (l *Log) Checkout(targetID *string) error {
 // 1. Large payloads (> blobThreshold) are written to blobs/sha256-<hex> BEFORE appending records.
 // 2. If HEAD points to an interior node (or root), a new branch is registered atomically in
 //    manifest.json BEFORE writing records/<newBranch>.jsonl.
-// 3. Compaction cuts (first_kept_id, fold_before_id) must exist on the active causal path.
+// 3. Compaction cut (first_kept_id) must exist on the active causal path.
 func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 	if len(entries) == 0 {
 		return nil, nil
@@ -783,12 +778,6 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 				l.ensureAllBranchesLoadedLocked()
 				if _, existsElsewhere := l.byID[e.FirstKeptID]; existsElsewhere {
 					return nil, fmt.Errorf("compaction first_kept_id %q belongs to a non-active branch", e.FirstKeptID)
-				}
-			}
-			if e.FoldBeforeID != "" && !activeIDs[e.FoldBeforeID] {
-				l.ensureAllBranchesLoadedLocked()
-				if _, existsElsewhere := l.byID[e.FoldBeforeID]; existsElsewhere {
-					return nil, fmt.Errorf("compaction fold_before_id %q belongs to a non-active branch", e.FoldBeforeID)
 				}
 			}
 		}
@@ -1016,11 +1005,11 @@ func (l *Log) ReadBlobStringCached(sha256Hex string) (string, error) {
 
 // Project projects the active causal path using the bounded immutable CAS blob string cache.
 func (l *Log) Project(prof *profile.EffectiveProfile) ModelRequest {
-	window, summary, localFoldIdx := l.activeProjectWindow()
-	return projectWindowWithBlobStrings(prof, window, summary, localFoldIdx, l.ReadBlobStringCached)
+	window, summary := l.activeProjectWindow()
+	return projectWindowWithBlobStrings(prof, window, summary, l.ReadBlobStringCached)
 }
 
-func (l *Log) activeProjectWindow() ([]Entry, string, int) {
+func (l *Log) activeProjectWindow() ([]Entry, string) {
 	l.mu.RLock()
 	needPrefix := len(l.branchPrefixOffset) > 0 && (l.header.HEAD.RecordID != nil || len(l.branchCompactions[l.header.HEAD.Branch]) == 0)
 	if needPrefix {
@@ -1033,7 +1022,7 @@ func (l *Log) activeProjectWindow() ([]Entry, string, int) {
 	defer l.mu.RUnlock()
 	segs, total := l.walkBranchSegmentsLocked(l.activeLeafID)
 	if len(segs) == 0 {
-		return nil, "", -1
+		return nil, ""
 	}
 	segByBranch := make(map[string]branchSeg, len(segs))
 	for _, sg := range segs {
@@ -1055,7 +1044,6 @@ func (l *Log) activeProjectWindow() ([]Entry, string, int) {
 	}
 
 	startIdx, lastCutIdx := 0, -1
-	maxFoldIdx := -1
 	var lastCutEntry Entry
 	for _, sg := range segs {
 		for _, idx := range l.branchCompactions[sg.branch] {
@@ -1064,11 +1052,6 @@ func (l *Log) activeProjectWindow() ([]Entry, string, int) {
 			}
 			e := sg.entries[idx]
 			gIdx := sg.base + idx
-			if e.FoldBeforeID != "" {
-				if fIdx, ok := resolveGlobal(e.FoldBeforeID); ok && fIdx > maxFoldIdx {
-					maxFoldIdx = fIdx
-				}
-			}
 			if e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "" {
 				lastCutIdx = gIdx
 				lastCutEntry = e
@@ -1090,7 +1073,7 @@ func (l *Log) activeProjectWindow() ([]Entry, string, int) {
 	}
 	windowLen := total - startIdx
 	if windowLen <= 0 {
-		return nil, summary, -1
+		return nil, summary
 	}
 	window := make([]Entry, 0, windowLen)
 	for _, sg := range segs {
@@ -1104,11 +1087,7 @@ func (l *Log) activeProjectWindow() ([]Entry, string, int) {
 		}
 		window = append(window, sg.entries[from:]...)
 	}
-	localFoldIdx := -1
-	if maxFoldIdx >= 0 {
-		localFoldIdx = maxFoldIdx - startIdx
-	}
-	return window, summary, localFoldIdx
+	return window, summary
 }
 
 func (l *Log) ActivePath() []Entry {
@@ -1231,12 +1210,8 @@ func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 	return ProjectWithBlobs(prof, activePath, nil)
 }
 
-// ProjectWithBlobs projects (EffectiveProfile, ActivePath) -> ModelRequest with two-level
-// lossless compression:
-// - Level 1 (fold_before_id): BlobRefs strictly before fold_before_id are projected as compact
-//   previews without reading blobs/ from disk (preserving full tool_use/tool_result causality).
-// - Level 2 (first_kept_id + summary): entries strictly before first_kept_id are replaced by
-//   <compaction_summary>.
+// ProjectWithBlobs projects (EffectiveProfile, ActivePath) -> ModelRequest, applying
+// compaction cuts (first_kept_id + summary) verbatim without synthesizing prompt markup.
 func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) ([]byte, error)) ModelRequest {
 	var readStr func(string) (string, error)
 	if readBlob != nil {
@@ -1253,19 +1228,13 @@ func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBl
 
 func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
 	startIdx, lastCutIdx := 0, -1
-	maxFoldIdx := -1
 	var idIndex map[string]int
 	for i, e := range activePath {
 		if e.Type == TypeCompaction {
-			if idIndex == nil && (e.FoldBeforeID != "" || e.FirstKeptID != "") {
+			if idIndex == nil && e.FirstKeptID != "" {
 				idIndex = make(map[string]int, len(activePath))
 				for j, ae := range activePath {
 					idIndex[ae.ID] = j
-				}
-			}
-			if e.FoldBeforeID != "" {
-				if fIdx, ok := idIndex[e.FoldBeforeID]; ok && fIdx > maxFoldIdx {
-					maxFoldIdx = fIdx
 				}
 			}
 			if e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "" {
@@ -1287,19 +1256,15 @@ func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, 
 	if lastCutIdx >= 0 {
 		summary = activePath[lastCutIdx].Summary
 	}
-	localFoldIdx := -1
-	if maxFoldIdx >= 0 {
-		localFoldIdx = maxFoldIdx - startIdx
-	}
-	return projectWindowWithBlobStrings(prof, activePath[startIdx:], summary, localFoldIdx, readBlob)
+	return projectWindowWithBlobStrings(prof, activePath[startIdx:], summary, readBlob)
 }
 
-func projectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry, summary string, localFoldIdx int, readBlob func(sha256 string) (string, error)) ModelRequest {
+func projectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry, summary string, readBlob func(sha256 string) (string, error)) ModelRequest {
 	messages := make([]ModelMessage, 0, len(window)+1)
 	if strings.TrimSpace(summary) != "" {
 		messages = appendMessage(messages, "user", []Block{{
 			Type: BlockText,
-			Text: "<compaction_summary>\n" + summary + "\n</compaction_summary>",
+			Text: summary,
 		}})
 	}
 
@@ -1313,13 +1278,12 @@ func projectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry
 	var lastActionToolUseIDs map[string]bool
 	var pendingMissing []Block
 	for i, e := range window {
-		folded := localFoldIdx >= 0 && i < localFoldIdx
 		switch e.Type {
 		case TypeObservation:
 			if e.IsEphemeral() && i < lastActionIdx {
 				continue
 			}
-			blocks := projectObservationBlocks(e.Source, e.TS, hydrateBlocks(e.Content, folded, prof, readBlob))
+			blocks := hydrateBlocks(e.Content, prof, readBlob)
 			if e.Source == SourceTool {
 				var valid []Block
 				for _, b := range blocks {
@@ -1341,7 +1305,7 @@ func projectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry
 			lastActionToolUseIDs = nil
 			pendingMissing = nil
 			if len(e.Content) > 0 {
-				hydrated := hydrateBlocks(e.Content, folded, prof, readBlob)
+				hydrated := hydrateBlocks(e.Content, prof, readBlob)
 				messages = appendMessage(messages, "assistant", hydrated)
 				for _, b := range hydrated {
 					if b.Type == BlockToolUse {
@@ -1372,37 +1336,7 @@ func projectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry
 	}
 }
 
-func formatFoldedBlobRef(ref *BlobRef) string {
-	var sb strings.Builder
-	sb.Grow(len(ref.SHA256) + len(ref.Preview) + 40)
-	sb.WriteString("[blob_ref sha256=")
-	sb.WriteString(ref.SHA256)
-	sb.WriteString(" bytes=")
-	sb.WriteString(strconv.Itoa(ref.ByteLength))
-	sb.WriteString(" folded]\n")
-	sb.WriteString(ref.Preview)
-	return sb.String()
-}
-
-func formatMediaDegraded(b Block, reason string) string {
-	var sb strings.Builder
-	sb.WriteString("[media sha256=")
-	sb.WriteString(b.BlobRef.SHA256)
-	sb.WriteString(" mediaType=")
-	sb.WriteString(b.BlobRef.MediaType)
-	sb.WriteString(" bytes=")
-	sb.WriteString(strconv.Itoa(b.BlobRef.ByteLength))
-	if b.Label != "" {
-		sb.WriteString(" label=")
-		sb.WriteString(b.Label)
-	}
-	sb.WriteString(" (")
-	sb.WriteString(reason)
-	sb.WriteString(")]")
-	return sb.String()
-}
-
-func hydrateBlocks(in []Block, folded bool, prof *profile.EffectiveProfile, readBlob func(sha256 string) (string, error)) []Block {
+func hydrateBlocks(in []Block, prof *profile.EffectiveProfile, readBlob func(sha256 string) (string, error)) []Block {
 	hasBlob := false
 	for i := range in {
 		if in[i].BlobRef != nil {
@@ -1413,46 +1347,37 @@ func hydrateBlocks(in []Block, folded bool, prof *profile.EffectiveProfile, read
 	if !hasBlob {
 		return in
 	}
-	out := make([]Block, len(in))
-	for i, b := range in {
+	out := make([]Block, 0, len(in))
+	for _, b := range in {
 		if b.BlobRef != nil {
 			if b.Type == BlockMedia {
-				reason := ""
-				if folded {
-					reason = "folded"
-				} else if prof == nil || !prof.Manifest.Provider.SupportsMedia(b.BlobRef.MediaType) {
-					reason = "unsupported by current profile"
-				} else if maxB := prof.Manifest.Provider.MaxMediaBytes; maxB > 0 && b.BlobRef.ByteLength > maxB {
-					reason = "exceeds max_media_bytes"
+				if prof == nil || !prof.Manifest.Provider.SupportsMedia(b.BlobRef.MediaType) {
+					continue
 				}
-				var rawStr string
-				if reason == "" && readBlob != nil {
-					if s, err := readBlob(b.BlobRef.SHA256); err == nil {
-						rawStr = s
-					} else {
-						reason = "blob unreadable"
-					}
-				} else if reason == "" {
-					reason = "blob reader unavailable"
+				if maxB := prof.Manifest.Provider.MaxMediaBytes; maxB > 0 && b.BlobRef.ByteLength > maxB {
+					continue
 				}
-				if reason != "" {
-					b = Block{Type: BlockText, Text: formatMediaDegraded(b, reason)}
-				} else {
-					b.MediaType = b.BlobRef.MediaType
-					b.Data = base64.StdEncoding.EncodeToString([]byte(rawStr))
-					b.BlobRef = nil
+				if readBlob == nil {
+					continue
 				}
-				out[i] = b
+				rawStr, err := readBlob(b.BlobRef.SHA256)
+				if err != nil {
+					continue
+				}
+				b.MediaType = b.BlobRef.MediaType
+				b.Data = base64.StdEncoding.EncodeToString([]byte(rawStr))
+				b.BlobRef = nil
+				out = append(out, b)
 				continue
 			}
 			var resolved string
-			if !folded && readBlob != nil {
+			if readBlob != nil {
 				if s, err := readBlob(b.BlobRef.SHA256); err == nil {
 					resolved = s
 				}
 			}
 			if resolved == "" {
-				resolved = formatFoldedBlobRef(b.BlobRef)
+				resolved = b.BlobRef.Preview
 			}
 			if b.Type == BlockToolResult {
 				b.Content = resolved
@@ -1461,7 +1386,7 @@ func hydrateBlocks(in []Block, folded bool, prof *profile.EffectiveProfile, read
 			}
 			b.BlobRef = nil
 		}
-		out[i] = b
+		out = append(out, b)
 	}
 	return out
 }
@@ -1490,23 +1415,6 @@ func missingToolResults(actionBlocks []Block, rest []Entry) ([]Block, bool) {
 		}
 	}
 	return synth, hasNextTool
-}
-
-func projectObservationBlocks(source, ts string, content []Block) []Block {
-	if source == SourceUser || source == SourceTool {
-		return content
-	}
-	var textParts []string
-	var other []Block
-	for _, b := range content {
-		if b.Type == BlockText {
-			textParts = append(textParts, b.Text)
-		} else {
-			other = append(other, b)
-		}
-	}
-	framed := fmt.Sprintf("<event source=%q ts=%q>\n%s\n</event>", source, ts, strings.Join(textParts, "\n"))
-	return append([]Block{{Type: BlockText, Text: framed}}, other...)
 }
 
 func appendMessage(msgs []ModelMessage, role string, blocks []Block) []ModelMessage {
@@ -1565,9 +1473,6 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingS
 		idMap[e.ID] = ne.ID
 		if mapped, ok := idMap[ne.FirstKeptID]; ok && ne.FirstKeptID != "" {
 			ne.FirstKeptID = mapped
-		}
-		if mapped, ok := idMap[ne.FoldBeforeID]; ok && ne.FoldBeforeID != "" {
-			ne.FoldBeforeID = mapped
 		}
 		if len(ne.Content) > 0 {
 			cleaned := make([]Block, len(ne.Content))

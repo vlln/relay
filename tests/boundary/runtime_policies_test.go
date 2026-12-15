@@ -43,7 +43,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 	if aborted || len(res) != 1 || res[0].IsError {
 		t.Fatalf("unexpected backgrounded result: aborted=%v res=%+v", aborted, res)
 	}
-	if !strings.HasPrefix(res[0].Content, `<relay-runtime event="backgrounded" tool="bash"`) {
+	if !strings.HasPrefix(res[0].Content, `<runtime event="backgrounded" tool="bash"`) {
 		t.Fatalf("expected backgrounded envelope, got: %s", res[0].Content)
 	}
 	jobID := extractAttr(res[0].Content, "job_id")
@@ -59,7 +59,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 	if aborted2 || len(res2) != 1 || res2[0].IsError {
 		t.Fatalf("unexpected exited result: aborted=%v res=%+v", aborted2, res2)
 	}
-	if !strings.HasPrefix(res2[0].Content, `<relay-runtime event="exited" tool="bash"`) || !strings.Contains(res2[0].Content, "done") {
+	if !strings.HasPrefix(res2[0].Content, `<runtime event="exited" tool="bash"`) || !strings.Contains(res2[0].Content, "done") {
 		t.Fatalf("expected exited envelope with 'done', got: %s", res2[0].Content)
 	}
 
@@ -76,7 +76,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 		Type: trace.BlockToolUse, ID: "c4", Name: "bash",
 		Input: map[string]any{"job_id": jobID2, "kill": true},
 	}}, nil, nil)
-	if !strings.HasPrefix(res4[0].Content, `<relay-runtime event="killed" tool="bash"`) {
+	if !strings.HasPrefix(res4[0].Content, `<runtime event="killed" tool="bash"`) {
 		t.Fatalf("expected killed envelope, got: %s", res4[0].Content)
 	}
 }
@@ -98,7 +98,7 @@ func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
 	if !strings.Contains(out, "HEAD_MARK_") || !strings.Contains(out, "_TAIL_MARK") {
 		t.Fatalf("expected head and tail markers preserved, len=%d", len(out))
 	}
-	if !strings.Contains(out, `<relay-runtime event="truncated" tool="bash"`) {
+	if !strings.Contains(out, `<runtime event="truncated" tool="bash"`) {
 		t.Fatalf("expected truncated envelope in output")
 	}
 	logPath := extractAttr(out, "log_path")

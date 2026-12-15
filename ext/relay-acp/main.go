@@ -546,7 +546,7 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 		if strings.TrimSpace(comp.Summary) != "" {
 			s.sendUpdate(p.SessionID, map[string]any{
 				"sessionUpdate": "user_message_chunk",
-				"content":       map[string]any{"type": "text", "text": "<compaction_summary>\n" + comp.Summary + "\n</compaction_summary>"},
+				"content":       map[string]any{"type": "text", "text": comp.Summary},
 			})
 		}
 		startIdx = lastCompactIdx + 1
@@ -572,7 +572,7 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 			if raw, err := log.ReadBlob(b.BlobRef.SHA256); err == nil {
 				return string(raw)
 			}
-			return fmt.Sprintf("[blob_ref sha256=%s bytes=%d]\n%s", b.BlobRef.SHA256, b.BlobRef.ByteLength, b.BlobRef.Preview)
+			return b.BlobRef.Preview
 		}
 		if b.Type == trace.BlockToolResult {
 			return b.Content

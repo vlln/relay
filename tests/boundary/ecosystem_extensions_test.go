@@ -241,7 +241,7 @@ for line in sys.stdin:
 	cctx, ccancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer ccancel()
 	r2, ab2 := reg.Execute(cctx, []trace.Block{{Type: trace.BlockToolUse, ID: "m2", Name: "mcp_slow", Input: map[string]any{}}}, nil, nil)
-	if !ab2 || len(r2) != 1 || !strings.HasPrefix(r2[0].Content, `<relay-runtime event="aborted" tool="mcp_slow">`) {
+	if !ab2 || len(r2) != 1 || !strings.HasPrefix(r2[0].Content, `<runtime event="aborted" tool="mcp_slow">`) {
 		t.Fatalf("expected aborted control envelope on mcp_slow, got ab=%v res=%#v", ab2, r2)
 	}
 

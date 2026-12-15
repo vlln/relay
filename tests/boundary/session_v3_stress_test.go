@@ -64,12 +64,8 @@ func TestSessionV3ExternalEventBlobFraming(t *testing.T) {
 			len(req.Messages), len(req.Messages[0].Content))
 	}
 	txt := req.Messages[0].Content[0].Text
-	if !strings.HasPrefix(txt, `<event source="webhook"`) || !strings.HasSuffix(txt, "</event>") {
-		t.Fatalf("expected external event text to be wrapped inside <event>...</event>, got prefix=%q suffix=%q",
-			txt[:min(60, len(txt))], txt[max(0, len(txt)-40):])
-	}
-	if !strings.Contains(txt, largeWebhook) {
-		t.Fatalf("expected full hydrated webhook payload inside <event> tag (len=%d)", len(txt))
+	if txt != largeWebhook {
+		t.Fatalf("expected full hydrated webhook payload verbatim (len=%d)", len(txt))
 	}
 }
 
@@ -276,11 +272,11 @@ func TestSessionV3TwoLevelCompactionCombinations(t *testing.T) {
 	t2 := appendTurn("q2", "t2", p2, "a2")
 	t3 := appendTurn("q3", "t3", p3, "a3")
 	_ = t1
+	_ = t2
 
-	// Level-2 compaction drops turn 1 (keeps from t2[0]), AND Level-1 folds turn 2 (fold before t3[0]).
+	// Compaction drops turn 1 & 2 (keeps from t3[0]).
 	if _, err := log.Append(
-		trace.Entry{Type: trace.TypeCompaction, Summary: "turn1 summarized", FirstKeptID: t2[0].ID},
-		trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: t3[0].ID},
+		trace.Entry{Type: trace.TypeCompaction, Summary: "turn1-2 summarized", FirstKeptID: t3[0].ID},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -294,27 +290,26 @@ func TestSessionV3TwoLevelCompactionCombinations(t *testing.T) {
 	if reads[h1] != 0 || reads[h2] != 0 || reads[h3] != 1 {
 		t.Fatalf("expected reads h1=0 h2=0 h3=1, got h1=%d h2=%d h3=%d", reads[h1], reads[h2], reads[h3])
 	}
-	// Verify summary present, t1 absent, t2 folded, t3 full.
-	var sawSummary, sawT1, sawT2Folded, sawT3Full bool
+	var sawSummary, sawT1, sawT2, sawT3Full bool
 	for _, m := range req.Messages {
 		for _, b := range m.Content {
-			if strings.Contains(b.Text, "turn1 summarized") {
+			if b.Text == "turn1-2 summarized" {
 				sawSummary = true
 			}
 			if b.ToolUseID == "t1" {
 				sawT1 = true
 			}
-			if b.ToolUseID == "t2" && strings.Contains(b.Content, h2) && len(b.Content) < 1024 {
-				sawT2Folded = true
+			if b.ToolUseID == "t2" {
+				sawT2 = true
 			}
 			if b.ToolUseID == "t3" && b.Content == p3 {
 				sawT3Full = true
 			}
 		}
 	}
-	if !sawSummary || sawT1 || !sawT2Folded || !sawT3Full {
-		t.Fatalf("interleaved L1+L2 projection mismatch: summary=%v t1=%v t2Folded=%v t3Full=%v",
-			sawSummary, sawT1, sawT2Folded, sawT3Full)
+	if !sawSummary || sawT1 || sawT2 || !sawT3Full {
+		t.Fatalf("compaction mismatch: summary=%v t1=%v t2=%v t3Full=%v",
+			sawSummary, sawT1, sawT2, sawT3Full)
 	}
 }
 
@@ -534,8 +529,8 @@ func BenchmarkSessionV3ProjectFoldedVsUnfolded(b *testing.B) {
 		}
 	})
 
-	// Apply Level-1 fold before the last turn (folds 99/100 blobs).
-	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: lastTurnUserID}); err != nil {
+	// Apply compaction keeping only the last turn.
+	if _, err := log.Append(trace.Entry{Type: trace.TypeCompaction, Summary: "bench-cut", FirstKeptID: lastTurnUserID}); err != nil {
 		b.Fatal(err)
 	}
 	foldedPath := log.ActivePath()
@@ -696,11 +691,10 @@ func TestSessionV3MonotonicCompactionPreventsResurrection(t *testing.T) {
 		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceTool, Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: "t3", Content: p3}}},
 	)
 
-	// First cut drops t1 (keeps from t2[0]) and folds before t3[0] (folds t2).
-	// Second compaction tries to regress to t1[0] for both first_kept_id and fold_before_id.
+	// First cut drops t1 (keeps from t2[0]). Second compaction tries to regress to t1[0].
 	if _, err := log.Append(
-		trace.Entry{Type: trace.TypeCompaction, Summary: "cut-1", FirstKeptID: t2[0].ID, FoldBeforeID: t3[0].ID},
-		trace.Entry{Type: trace.TypeCompaction, Summary: "cut-2", FirstKeptID: t1[0].ID, FoldBeforeID: t1[0].ID},
+		trace.Entry{Type: trace.TypeCompaction, Summary: "cut-1", FirstKeptID: t2[0].ID},
+		trace.Entry{Type: trace.TypeCompaction, Summary: "cut-2", FirstKeptID: t1[0].ID},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -710,16 +704,16 @@ func TestSessionV3MonotonicCompactionPreventsResurrection(t *testing.T) {
 		reads[h]++
 		return log.ReadBlob(h)
 	})
-	if reads[h1] != 0 || reads[h2] != 0 {
-		t.Fatalf("monotonicity violated: expected 0 disk reads for h1 & h2, got h1=%d h2=%d", reads[h1], reads[h2])
+	if reads[h1] != 0 {
+		t.Fatalf("monotonicity violated: expected 0 disk reads for h1, got h1=%d", reads[h1])
 	}
+	_ = h2
+	_ = p2
+	_ = t3
 	for _, m := range req.Messages {
 		for _, b := range m.Content {
 			if b.ToolUseID == "t1" || b.Text == "u1" {
 				t.Fatalf("truncated turn 1 was resurrected by regressive first_kept_id")
-			}
-			if b.ToolUseID == "t2" && b.Content == p2 {
-				t.Fatalf("folded turn 2 was unfolded by regressive fold_before_id")
 			}
 		}
 	}
@@ -829,31 +823,7 @@ func TestRelayACPSessionLoadLargeBlobHydration(t *testing.T) {
 	send1(nil)
 	_ = cmd1.Wait()
 
-	// Append a Level-1 fold_before_id compaction to verify session/load does NOT treat it as Level-2 cut.
 	sessPath := filepath.Join(sessionsDir, sessID)
-	l, err := trace.Open(sessPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ap := l.ActivePath()
-	_ = l.Close()
-	if len(ap) < 2 {
-		t.Fatalf("expected >=2 entries, got %d", len(ap))
-	}
-	// Reopen writable to append Level-1 fold.
-	prof, err := profile.Load(profDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lw, err := trace.OpenOrCreate(sessPath, sessID, prof.Fingerprint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := lw.Append(trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: ap[len(ap)-1].ID}); err != nil {
-		t.Fatal(err)
-	}
-	_ = lw.Close()
-
 	// Verify blobs/ directory has the externalized >64 KiB blob.
 	blobs, err := os.ReadDir(filepath.Join(sessPath, "blobs"))
 	if err != nil || len(blobs) == 0 {
@@ -994,8 +964,8 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 	if reads[pngHex] != 0 || reads[oggHex] != 0 {
 		t.Fatalf("text-only profile should incur 0 media blob reads, got png=%d ogg=%d", reads[pngHex], reads[oggHex])
 	}
-	if len(reqText.Messages[0].Content) != 3 || !strings.Contains(reqText.Messages[0].Content[1].Text, "unsupported by current profile") {
-		t.Fatalf("expected degraded metadata for text-only profile, got %+v", reqText.Messages[0].Content)
+	if len(reqText.Messages[0].Content) != 1 || reqText.Messages[0].Content[0].Text != "inspect these" {
+		t.Fatalf("expected unsupported media blocks to be omitted for text-only profile, got %+v", reqText.Messages[0].Content)
 	}
 
 	// 2. Vision profile: hydrates image/png, skips audio/ogg with ZERO disk reads!
@@ -1007,11 +977,8 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 	if reads[pngHex] != 1 || reads[oggHex] != 0 {
 		t.Fatalf("vision profile expected png=1 ogg=0 reads, got png=%d ogg=%d", reads[pngHex], reads[oggHex])
 	}
-	if reqVision.Messages[0].Content[1].Type != trace.BlockMedia || reqVision.Messages[0].Content[1].Data != encodeB64(pngBytes) {
+	if len(reqVision.Messages[0].Content) != 2 || reqVision.Messages[0].Content[1].Type != trace.BlockMedia || reqVision.Messages[0].Content[1].Data != encodeB64(pngBytes) {
 		t.Fatalf("vision profile failed to hydrate PNG BlockMedia: %+v", reqVision.Messages[0].Content[1])
-	}
-	if reqVision.Messages[0].Content[2].Type != trace.BlockText || !strings.Contains(reqVision.Messages[0].Content[2].Text, "voice.ogg") {
-		t.Fatalf("vision profile should degrade audio/ogg to metadata text: %+v", reqVision.Messages[0].Content[2])
 	}
 	_ = log2.Close()
 
@@ -1030,25 +997,5 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 	if reqOmni.Messages[0].Content[1].Data != encodeB64(pngBytes) || reqOmni.Messages[0].Content[2].Data != encodeB64(oggBytes) {
 		t.Fatalf("forked omni profile did not restore both media blocks: %+v", reqOmni.Messages[0].Content)
 	}
-
-	// 4. Level-1 fold_before_id folds turn1 media with ZERO disk reads even on Omni profile.
-	turn2, err := forkLog.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "next"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := forkLog.Append(trace.Entry{Type: trace.TypeCompaction, FoldBeforeID: turn2[0].ID}); err != nil {
-		t.Fatal(err)
-	}
 	_ = turn1
-	reads = map[string]int{}
-	reqFolded := trace.ProjectWithBlobStrings(profOmni, forkLog.ActivePath(), func(h string) (string, error) {
-		reads[h]++
-		return forkLog.ReadBlobStringCached(h)
-	})
-	if reads[pngHex] != 0 || reads[oggHex] != 0 {
-		t.Fatalf("folded media should incur 0 disk reads, got png=%d ogg=%d", reads[pngHex], reads[oggHex])
-	}
-	if !strings.Contains(reqFolded.Messages[0].Content[1].Text, "(folded)") {
-		t.Fatalf("expected folded media placeholder, got %+v", reqFolded.Messages[0].Content[1])
-	}
 }

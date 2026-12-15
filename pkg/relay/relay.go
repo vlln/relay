@@ -100,17 +100,15 @@ func (e *Engine) AppendObservation(source string, ephemeral bool, blocks []Block
 	})
 }
 
-// AppendCompaction enqueues a Level-1 (fold_before_id) or Level-2 (summary + first_kept_id) compaction entry.
-func (e *Engine) AppendCompaction(summary, firstKeptID, foldBeforeID string) (bool, error) {
-	foldID := strings.TrimSpace(foldBeforeID)
-	if strings.TrimSpace(summary) == "" && foldID == "" {
-		return false, fmt.Errorf("compaction requires non-empty summary or fold_before_id")
+// AppendCompaction enqueues a compaction entry (summary + first_kept_id).
+func (e *Engine) AppendCompaction(summary, firstKeptID string) (bool, error) {
+	if strings.TrimSpace(summary) == "" {
+		return false, fmt.Errorf("compaction requires non-empty summary")
 	}
 	return e.k.Append(trace.Entry{
-		Type:         trace.TypeCompaction,
-		Summary:      summary,
-		FirstKeptID:  strings.TrimSpace(firstKeptID),
-		FoldBeforeID: foldID,
+		Type:        trace.TypeCompaction,
+		Summary:     summary,
+		FirstKeptID: strings.TrimSpace(firstKeptID),
 	})
 }
 

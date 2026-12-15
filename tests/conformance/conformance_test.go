@@ -427,7 +427,7 @@ func TestFourVerbsAndEphemeralProjection(t *testing.T) {
 	if len(reqs) != 3 {
 		t.Fatalf("expected 3 provider requests, got %d", len(reqs))
 	}
-	if !strings.Contains(reqs[0], "CPU=99%") || !strings.Contains(reqs[0], `source=\"env:monitor\"`) {
+	if !strings.Contains(reqs[0], "CPU=99%") {
 		t.Fatalf("step 1 should contain framed ephemeral event, got: %s", reqs[0])
 	}
 	if strings.Contains(reqs[1], "CPU=99%") {
