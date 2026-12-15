@@ -900,7 +900,7 @@ func (l *Log) appendBranchEntriesLocked(branch string, entries []Entry) error {
 	if _, err := l.activeFile.Write(buf.Bytes()); err != nil {
 		return err
 	}
-	return l.activeFile.Sync()
+	return syncData(l.activeFile)
 }
 
 func (l *Log) nextBranchNameLocked() string {
