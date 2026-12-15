@@ -3,7 +3,7 @@
 guard:
 	@! grep -q '^require' go.mod || (echo "ERROR: go.mod must have zero third-party dependencies" && exit 1)
 	@test -z "$$(find internal -name '*_test.go')" || (echo "ERROR: internal/*_test.go is forbidden; use tests/conformance or tests/boundary" && exit 1)
-	@! grep -rn '"os/exec"' internal/kernel internal/trace internal/provider internal/profile || (echo "ERROR: os/exec is forbidden in Layer 0 Core" && exit 1)
+	@! grep -rn '"os/exec"' internal/ || (echo "ERROR: os/exec is forbidden in Layer 0 Core" && exit 1)
 
 vet:
 	go vet ./...

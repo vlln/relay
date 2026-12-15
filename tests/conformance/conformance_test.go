@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"relay/internal/runtime"
+	"relay/ext/runtime"
 	"relay/internal/trace"
 	"time"
 )

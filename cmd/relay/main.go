@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"relay/internal/cli"
-	"relay/internal/compiler"
+	cli "relay/ext/chat"
+	"relay/ext/compiler"
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"

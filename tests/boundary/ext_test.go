@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"relay/internal/compiler"
+	"relay/ext/compiler"
 	"relay/internal/profile"
-	"relay/internal/runtime"
+	"relay/ext/runtime"
 	"relay/internal/trace"
 )
 

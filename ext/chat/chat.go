@@ -1,6 +1,6 @@
 // Package cli implements a ready-to-run interactive CLI Agent composing Layer 0 (`relay rpc`)
 // with Layer 1 (`internal/runtime`) over the public RPC JSONL contract (never importing internal/kernel).
-package cli
+package chat
 
 import (
 	"bufio"
@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"relay/internal/runtime"
+	"relay/ext/runtime"
 	"relay/internal/trace"
 )
 

@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"relay/internal/cli"
-	"relay/internal/runtime"
+	cli "relay/ext/chat"
+	"relay/ext/runtime"
 	"relay/internal/trace"
 )
 

@@ -20,7 +20,7 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"
-	"relay/internal/runtime"
+	"relay/ext/runtime"
 	"relay/internal/trace"
 )
 

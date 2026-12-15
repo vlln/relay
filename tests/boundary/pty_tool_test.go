@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"relay/internal/runtime"
+	"relay/ext/runtime"
 	"relay/internal/trace"
 )
 

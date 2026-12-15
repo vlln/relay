@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"relay/internal/profile"
-	"relay/internal/runtime"
+	"relay/ext/runtime"
 	"relay/internal/trace"
 )
 
