@@ -5,12 +5,10 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -51,10 +49,14 @@ type Registry struct {
 	mu       sync.RWMutex
 	handlers map[string]Handler
 	procs    []*residentProcess
+	jobs     *bashJobManager
 }
 
 func NewRegistry() *Registry {
-	return &Registry{handlers: make(map[string]Handler)}
+	return &Registry{
+		handlers: make(map[string]Handler),
+		jobs:     newBashJobManager(),
+	}
 }
 
 func (r *Registry) Register(name string, h Handler) {
@@ -109,36 +111,10 @@ func (r *Registry) RegisterBuiltinsInDir(defaultTimeout time.Duration, workDir s
 		return p
 	}
 	r.Register("bash", func(ctx context.Context, callID string, input map[string]any, onProgress func(string)) (string, bool, error) {
-		cmdStr, _ := input["cmd"].(string)
-		if cmdStr == "" {
-			return "missing cmd", true, nil
+		if r.jobs == nil {
+			r.jobs = newBashJobManager()
 		}
-		cctx, cancel := context.WithTimeout(ctx, defaultTimeout)
-		defer cancel()
-		cmd := exec.CommandContext(cctx, "sh", "-c", cmdStr)
-		if workDir != "" {
-			cmd.Dir = workDir
-		}
-		setProcGroup(cmd)
-		cmd.Cancel = func() error { killProcGroup(cmd); return nil }
-		cmd.WaitDelay = 200 * time.Millisecond
-		sw := &progressWriter{onProgress: onProgress}
-		cmd.Stdout = sw
-		cmd.Stderr = sw
-		if err := cmd.Run(); err != nil {
-			if ctx.Err() != nil {
-				return FormatControlEvent("aborted", "bash", "Execution was interrupted before completion."), true, ctx.Err()
-			}
-			if cctx.Err() != nil {
-				msg := fmt.Sprintf("Command timed out after %v.", defaultTimeout)
-				if partial := strings.TrimSpace(sw.String()); partial != "" {
-					msg += "\n" + partial
-				}
-				return FormatControlEvent("timeout", "bash", msg), true, nil
-			}
-			return fmt.Sprintf("%s\nexit error: %v", sw.String(), err), true, nil
-		}
-		return sw.String(), false, nil
+		return r.jobs.run(ctx, defaultTimeout, workDir, input, onProgress)
 	})
 
 	r.Register("read_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
@@ -260,7 +236,11 @@ func (r *Registry) Close() {
 	r.mu.Lock()
 	procs := r.procs
 	r.procs = nil
+	jobs := r.jobs
 	r.mu.Unlock()
+	if jobs != nil {
+		jobs.closeAll()
+	}
 	for _, p := range procs {
 		p.mu.Lock()
 		p.cleanupLocked()
@@ -268,27 +248,3 @@ func (r *Registry) Close() {
 	}
 }
 
-type progressWriter struct {
-	mu         sync.Mutex
-	buf        bytes.Buffer
-	onProgress func(string)
-}
-
-func (w *progressWriter) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	w.mu.Lock()
-	w.buf.Write(p)
-	w.mu.Unlock()
-	if w.onProgress != nil {
-		w.onProgress(string(p))
-	}
-	return len(p), nil
-}
-
-func (w *progressWriter) String() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.buf.String()
-}

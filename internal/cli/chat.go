@@ -27,11 +27,15 @@ type ChatConfig struct {
 	SessionDir      string
 	ToolsConfigPath string
 	WorkDir         string
-	ToolTimeout     time.Duration
-	Prompt          string
-	In              io.Reader
-	Out             io.Writer
-	ErrOut          io.Writer
+	ToolTimeout          time.Duration
+	MaxRetries           int           // default 3; <0 disables retry
+	RetryBaseDelay       time.Duration // default 500ms
+	CompactAtInputTokens int           // 0 disables auto-compaction
+	KeepLastSteps        int           // default 4 steps kept after compaction
+	Prompt               string
+	In                   io.Reader
+	Out                  io.Writer
+	ErrOut               io.Writer
 }
 
 // RunChat runs an interactive REPL (or single-shot `-p` prompt) driving `relay rpc` (Layer 0)
@@ -47,6 +51,8 @@ func RunChat(cfg ChatConfig) error {
 	if cfg.ErrOut == nil {
 		cfg.ErrOut = os.Stderr
 	}
+	cfg.Out = &syncWriter{w: cfg.Out}
+	cfg.ErrOut = &syncWriter{w: cfg.ErrOut}
 
 	reg := runtime.NewRegistry()
 	toolTimeout := cfg.ToolTimeout
@@ -146,8 +152,25 @@ func RunChat(cfg ChatConfig) error {
 		turnCancel = tcancel
 		turnMu.Unlock()
 
+		maxRetries := cfg.MaxRetries
+		if maxRetries == 0 {
+			maxRetries = 3
+		} else if maxRetries < 0 {
+			maxRetries = 0
+		}
+		retryBase := cfg.RetryBaseDelay
+		if retryBase <= 0 {
+			retryBase = 500 * time.Millisecond
+		}
+		keepLast := cfg.KeepLastSteps
+		if keepLast <= 0 {
+			keepLast = 4
+		}
+
 		var turnErr error
+		retries := 0
 		for {
+			p.clearLastError()
 			if err := p.send(map[string]any{"type": "run"}); err != nil {
 				turnErr = err
 				break
@@ -157,7 +180,40 @@ func RunChat(cfg ChatConfig) error {
 				turnErr = fmt.Errorf("relay rpc exited unexpectedly")
 				break
 			}
+			if end.Status == "error" {
+				code, retryable := p.lastError()
+				if retryable && retries < maxRetries {
+					delay := retryBase << retries
+					if delay > 30*time.Second {
+						delay = 30 * time.Second
+					}
+					delay += time.Duration(time.Now().UnixNano() % int64(delay/4+1))
+					retries++
+					fmt.Fprintf(cfg.ErrOut, "[retry] code=%s attempt=%d/%d wait=%s\n", code, retries, maxRetries, delay.Round(time.Millisecond))
+					timer := time.NewTimer(delay)
+					select {
+					case <-timer.C:
+						continue
+					case <-tctx.Done():
+						timer.Stop()
+						break
+					}
+				}
+				if end.Error != nil && *end.Error != "" {
+					turnErr = fmt.Errorf("%s", *end.Error)
+				}
+				break
+			}
+			retries = 0
 			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
+				if end.Status == "completed" && cfg.CompactAtInputTokens > 0 {
+					if firstKept, compacted, lastIn := p.maybeCompactionCut(cfg.CompactAtInputTokens, keepLast); compacted > 0 {
+						summary := fmt.Sprintf("Compacted %d earlier assistant step(s) at %d input tokens; kept recent %d step(s).", compacted, lastIn, keepLast)
+						if err := p.send(map[string]any{"type": "append", "kind": "compaction", "summary": summary, "first_kept_id": firstKept}); err == nil {
+							fmt.Fprintf(cfg.ErrOut, "[compact] compacted=%d kept=%d first_kept_id=%s\n", compacted, keepLast, firstKept)
+						}
+					}
+				}
 				break
 			}
 			var progMu sync.Mutex
@@ -285,18 +341,23 @@ func RunChat(cfg ChatConfig) error {
 type turnEndEvent struct {
 	Status          string        `json:"status"`
 	PendingToolUses []trace.Block `json:"pending_tool_uses"`
+	Error           *string       `json:"error,omitempty"`
 }
 
 type rpcClient struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	mu        sync.Mutex
-	turnDone  chan turnEndEvent
-	readDone  chan struct{}
-	closed    bool
-	usageMu   sync.Mutex
-	inTokens  int
-	outTokens int
+	cmd              *exec.Cmd
+	stdin            io.WriteCloser
+	mu               sync.Mutex
+	turnDone         chan turnEndEvent
+	readDone         chan struct{}
+	closed           bool
+	usageMu          sync.Mutex
+	inTokens         int
+	outTokens        int
+	lastInputTokens  int
+	actionIDs        []string
+	lastErrCode      string
+	lastErrRetryable bool
 }
 
 func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*rpcClient, error) {
@@ -344,14 +405,30 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*r
 				}
 			case "trace":
 				if entry, ok := ev["entry"].(map[string]any); ok && entry["type"] == "action" {
+					id, _ := entry["id"].(string)
+					var inTok, outTok float64
 					if u, ok := entry["usage"].(map[string]any); ok {
-						inTok, _ := u["input_tokens"].(float64)
-						outTok, _ := u["output_tokens"].(float64)
-						c.usageMu.Lock()
-						c.inTokens += int(inTok)
-						c.outTokens += int(outTok)
-						c.usageMu.Unlock()
+						if v, ok := u["input"].(float64); ok {
+							inTok = v
+						} else {
+							inTok, _ = u["input_tokens"].(float64)
+						}
+						if v, ok := u["output"].(float64); ok {
+							outTok = v
+						} else {
+							outTok, _ = u["output_tokens"].(float64)
+						}
 					}
+					c.usageMu.Lock()
+					if id != "" {
+						c.actionIDs = append(c.actionIDs, id)
+					}
+					if inTok > 0 {
+						c.lastInputTokens = int(inTok)
+					}
+					c.inTokens += int(inTok)
+					c.outTokens += int(outTok)
+					c.usageMu.Unlock()
 				}
 			case "delta":
 				if ev["block_type"] == "text" {
@@ -375,7 +452,13 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer) (*r
 				default:
 				}
 			case "error":
-				fmt.Fprintf(errOut, "[error:%v] %v\n", ev["code"], ev["message"])
+				code, _ := ev["code"].(string)
+				retryable, _ := ev["retryable"].(bool)
+				c.usageMu.Lock()
+				c.lastErrCode = code
+				c.lastErrRetryable = retryable
+				c.usageMu.Unlock()
+				fmt.Fprintf(errOut, "[error:%s] %v\n", code, ev["message"])
 			}
 		}
 	}()
@@ -397,6 +480,33 @@ func (c *rpcClient) takeUsage() (int, int) {
 	in, out := c.inTokens, c.outTokens
 	c.inTokens, c.outTokens = 0, 0
 	return in, out
+}
+
+func (c *rpcClient) clearLastError() {
+	c.usageMu.Lock()
+	c.lastErrCode = ""
+	c.lastErrRetryable = false
+	c.usageMu.Unlock()
+}
+
+func (c *rpcClient) lastError() (string, bool) {
+	c.usageMu.Lock()
+	defer c.usageMu.Unlock()
+	return c.lastErrCode, c.lastErrRetryable
+}
+
+func (c *rpcClient) maybeCompactionCut(threshold, keepLast int) (string, int, int) {
+	c.usageMu.Lock()
+	defer c.usageMu.Unlock()
+	if c.lastInputTokens < threshold || len(c.actionIDs) <= keepLast {
+		return "", 0, c.lastInputTokens
+	}
+	cutIdx := len(c.actionIDs) - keepLast
+	firstKept := c.actionIDs[cutIdx]
+	lastIn := c.lastInputTokens
+	c.actionIDs = append([]string(nil), c.actionIDs[cutIdx:]...)
+	c.lastInputTokens = 0
+	return firstKept, cutIdx, lastIn
 }
 
 func (c *rpcClient) send(frame map[string]any) error {
@@ -434,7 +544,21 @@ func (c *rpcClient) stop() {
 	_ = c.cmd.Wait()
 }
 
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
 func isTTYWriter(w io.Writer) bool {
+	if sw, ok := w.(*syncWriter); ok {
+		w = sw.w
+	}
 	f, ok := w.(*os.File)
 	if !ok {
 		return false
