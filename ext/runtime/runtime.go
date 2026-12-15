@@ -118,6 +118,29 @@ func (r *Registry) RegisterDefaultShell(defaultTimeout time.Duration, workDir st
 }
 
 
+// RegisterDefaultFS locates ext/relay-tool-fs (via RELAY_TOOL_FS, sibling binary,
+// ./bin/relay-tool-fs, or PATH) and registers read_file, write_file, edit_file, glob, grep.
+func (r *Registry) RegisterDefaultFS(defaultTimeout time.Duration, workDir string) {
+	if defaultTimeout <= 0 {
+		defaultTimeout = 60 * time.Second
+	}
+	bin := findExtBinary("RELAY_TOOL_FS", "relay-tool-fs")
+	if bin == "" {
+		return
+	}
+	var args []string
+	if workDir != "" {
+		args = append(args, "--work-dir", workDir)
+	}
+	r.RegisterExternal("", ExternalToolConfig{
+		Name:      "fs",
+		Command:   bin,
+		Args:      args,
+		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
+		Tools:     []string{"read_file", "write_file", "edit_file", "glob", "grep"},
+	})
+}
+
 // RegisterDefaultPTY locates ext/relay-tool-pty (via RELAY_TOOL_PTY, sibling binary,
 // ./bin/relay-tool-pty, or PATH) and registers it as the external `pty_*` tools.
 func (r *Registry) RegisterDefaultPTY(defaultTimeout time.Duration) {
@@ -181,9 +204,71 @@ func (r *Registry) RegisterSkills(dirs ...string) {
 	})
 }
 
-// Execute runs all pending tool_use blocks serially with optional approval gating and live progress.
+// Execute runs all pending tool_use blocks (concurrently when len > 1 and approve == nil,
+// serially when approve != nil) with optional approval gating and live progress.
 // If ctx is cancelled mid-batch, remaining tool_use blocks receive synthetic aborted control envelopes.
 func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve ApprovalFunc, onProgress func(callID, name, chunk string)) ([]trace.Block, bool) {
+	if approve == nil && len(toolUses) > 1 {
+		results := make([]trace.Block, len(toolUses))
+		var progMu sync.Mutex
+		var abortMu sync.Mutex
+		aborted := false
+		var wg sync.WaitGroup
+		for i, tc := range toolUses {
+			wg.Add(1)
+			go func(idx int, call trace.Block) {
+				defer wg.Done()
+				if ctx.Err() != nil {
+					abortMu.Lock()
+					aborted = true
+					abortMu.Unlock()
+					results[idx] = trace.Block{
+						Type:      trace.BlockToolResult,
+						ToolUseID: call.ID,
+						Content:   FormatControlEvent("aborted", call.Name, "Execution was interrupted before completion."),
+						IsError:   true,
+					}
+					return
+				}
+				r.mu.RLock()
+				h, ok := r.handlers[call.Name]
+				r.mu.RUnlock()
+				if !ok {
+					results[idx] = trace.Block{
+						Type:      trace.BlockToolResult,
+						ToolUseID: call.ID,
+						Content:   FormatControlEvent("unknown_tool", call.Name, fmt.Sprintf("No handler registered for tool %q.", call.Name)),
+						IsError:   true,
+					}
+					return
+				}
+				var cb func(string)
+				if onProgress != nil {
+					cb = func(chunk string) {
+						progMu.Lock()
+						onProgress(call.ID, call.Name, chunk)
+						progMu.Unlock()
+					}
+				}
+				content, isErr, callErr := h(ctx, call.ID, call.Input, cb)
+				if callErr != nil || ctx.Err() != nil {
+					abortMu.Lock()
+					aborted = true
+					abortMu.Unlock()
+					results[idx] = trace.Block{
+						Type:      trace.BlockToolResult,
+						ToolUseID: call.ID,
+						Content:   FormatControlEvent("aborted", call.Name, "Execution was interrupted before completion."),
+						IsError:   true,
+					}
+					return
+				}
+				results[idx] = trace.Block{Type: trace.BlockToolResult, ToolUseID: call.ID, Content: content, IsError: isErr}
+			}(i, tc)
+		}
+		wg.Wait()
+		return results, aborted
+	}
 	results := make([]trace.Block, 0, len(toolUses))
 	aborted := false
 	appendAborted := func(rem []trace.Block) {

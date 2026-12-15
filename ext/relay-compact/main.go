@@ -1,7 +1,7 @@
 // relay-compact is the Layer 2 Compaction Operator.
 // It reads egress JSONL from stdin and emits an `append(kind="compaction")` RPC frame
 // on stdout whenever a completed non-tool action's input tokens reach --threshold,
-// keeping the most recent --keep-steps assistant steps intact.
+// keeping the most recent --keep-steps turns/steps intact without splitting tool_use/tool_result pairs.
 // It intentionally imports zero internal relay packages.
 package main
 
@@ -15,7 +15,7 @@ import (
 
 func main() {
 	threshold := flag.Int("threshold", 100000, "input token threshold to trigger compaction")
-	keepSteps := flag.Int("keep-steps", 0, "recent assistant steps to keep after compaction (0 = compact prior turns keeping latest turn)")
+	keepSteps := flag.Int("keep-steps", 0, "recent turns/steps to keep after compaction (0 = compact prior turns keeping latest turn)")
 	cooldown := flag.Int("cooldown", 1, "minimum completed non-tool turns between compactions")
 	summary := flag.String("summary", "Compacted prior conversation history.", "summary text to emit")
 	flag.Parse()
@@ -30,6 +30,7 @@ func main() {
 
 	var (
 		actionIDs         []string
+		turnStartIDs      []string
 		lastUserObsID     string
 		userTurnsSinceCut int
 		lastCompactedID   string
@@ -54,6 +55,7 @@ func main() {
 			if src, _ := entry["source"].(string); src == "user" {
 				if id, _ := entry["id"].(string); id != "" {
 					lastUserObsID = id
+					turnStartIDs = append(turnStartIDs, id)
 					userTurnsSinceCut++
 				}
 			}
@@ -69,24 +71,31 @@ func main() {
 						break
 					}
 				}
+				for i, uid := range turnStartIDs {
+					if uid == fkid {
+						turnStartIDs = append([]string(nil), turnStartIDs[i:]...)
+						break
+					}
+				}
 			}
 		case "action":
 			id, _ := entry["id"].(string)
-			if id != "" {
-				actionIDs = append(actionIDs, id)
-			}
-			// Never emit compaction between an action(tool_use) and its pending observation(source="tool").
+			hasToolUse := false
 			if content, ok := entry["content"].([]any); ok {
-				hasToolUse := false
 				for _, raw := range content {
 					if blk, ok := raw.(map[string]any); ok && blk["type"] == "tool_use" {
 						hasToolUse = true
 						break
 					}
 				}
-				if hasToolUse {
-					continue
-				}
+			}
+			// Never record a tool_use action as a standalone cut target when non-tool steps are tracked,
+			// so compaction never splits a tool_use from its user prompt or tool_result.
+			if id != "" && !hasToolUse {
+				actionIDs = append(actionIDs, id)
+			}
+			if hasToolUse {
+				continue
 			}
 			if hasCompacted {
 				turnsSinceCompact++
@@ -112,13 +121,19 @@ func main() {
 			compactedSteps := 0
 			keptSteps := 0
 			if *keepSteps > 0 {
-				if len(actionIDs) <= *keepSteps {
+				if len(turnStartIDs) > *keepSteps {
+					cutIdx := len(turnStartIDs) - *keepSteps
+					firstKeptID = turnStartIDs[cutIdx]
+					compactedSteps = cutIdx
+					keptSteps = *keepSteps
+				} else if len(actionIDs) > *keepSteps {
+					cutIdx := len(actionIDs) - *keepSteps
+					firstKeptID = actionIDs[cutIdx]
+					compactedSteps = cutIdx
+					keptSteps = *keepSteps
+				} else {
 					continue
 				}
-				cutIdx := len(actionIDs) - *keepSteps
-				firstKeptID = actionIDs[cutIdx]
-				compactedSteps = cutIdx
-				keptSteps = *keepSteps
 			} else {
 				if userTurnsSinceCut >= 2 && lastUserObsID != "" {
 					firstKeptID = lastUserObsID
