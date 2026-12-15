@@ -1,19 +1,19 @@
 //go:build !windows
 
-package main
+package procutil
 
 import (
 	"os/exec"
 	"syscall"
 )
 
-func setProcGroup(cmd *exec.Cmd) {
+func SetGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func killProcGroup(cmd *exec.Cmd) {
+func KillGroup(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
-		return
+		return nil
 	}
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 }

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"relay/ext/procutil"
 )
 
 var xmlAttrReplacer = strings.NewReplacer(
@@ -163,7 +165,7 @@ func (m *bashJobManager) closeAll() {
 	m.mu.Unlock()
 
 	for _, j := range jobs {
-		killGroup(j.cmd)
+		procutil.KillGroup(j.cmd)
 		select {
 		case <-j.done:
 		case <-time.After(300 * time.Millisecond):
@@ -200,7 +202,7 @@ func (m *bashJobManager) start(cmdStr, workDir string, onProgress func(string)) 
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
-	configureProcGroup(cmd)
+	procutil.SetGroup(cmd)
 
 	job := &bashJob{
 		id:         id,
@@ -305,13 +307,13 @@ func (m *bashJobManager) run(ctx context.Context, defaultTimeout time.Duration, 
 		return out, false, nil
 
 	case <-ctx.Done():
-		killGroup(job.cmd)
+		procutil.KillGroup(job.cmd)
 		<-job.done
 		return formatControlEvent("aborted", "bash", "Execution was interrupted before completion."), true, ctx.Err()
 
 	case <-timer.C:
 		if !useSoftWait {
-			killGroup(job.cmd)
+			procutil.KillGroup(job.cmd)
 			<-job.done
 			delta, _, _, _ := job.readDelta()
 			msg := fmt.Sprintf("Command timed out after %v.", defaultTimeout)
@@ -338,7 +340,7 @@ func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Dura
 		return FormatControlEventAttrs("unknown_job", "bash", map[string]string{"job_id": jobID}, fmt.Sprintf("No active or recorded bash job %q.", jobID)), true, nil
 	}
 	if kill, _ := input["kill"].(bool); kill {
-		killGroup(job.cmd)
+		procutil.KillGroup(job.cmd)
 		select {
 		case <-job.done:
 		case <-time.After(500 * time.Millisecond):

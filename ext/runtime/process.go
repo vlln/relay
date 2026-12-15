@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+
+	"relay/ext/procutil"
 	"time"
 )
 
@@ -79,7 +81,7 @@ func (p *residentProcess) ensureStartedLocked() error {
 	// Leave cmd.Stderr = nil so Go binds /dev/null directly instead of creating a pipe
 	// that could block cmd.Wait() if a detached grandchild inherits FD 2.
 	cmd.Stderr = nil
-	setProcGroup(cmd)
+	procutil.SetGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -104,7 +106,7 @@ func (p *residentProcess) cleanupLocked() {
 		_ = p.stdin.Close()
 	}
 	if p.cmd != nil {
-		killProcGroup(p.cmd)
+		_ = procutil.KillGroup(p.cmd)
 	}
 	if p.waitDone != nil {
 		<-p.waitDone

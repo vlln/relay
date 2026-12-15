@@ -1,19 +1,20 @@
 //go:build windows
 
-package main
+package procutil
 
 import (
 	"os/exec"
 	"strconv"
 )
 
-func setProcGroup(cmd *exec.Cmd) {}
+func SetGroup(_ *exec.Cmd) {}
 
-func killProcGroup(cmd *exec.Cmd) {
+func KillGroup(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
-		return
+		return nil
 	}
 	if err := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run(); err != nil {
-		_ = cmd.Process.Kill()
+		return cmd.Process.Kill()
 	}
+	return nil
 }

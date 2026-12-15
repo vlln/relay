@@ -292,6 +292,36 @@ func RunChat(cfg ChatConfig) error {
 		if line == "/quit" || line == "/exit" {
 			break
 		}
+		if line == "/help" {
+			fmt.Fprintln(cfg.Out, "[chat] commands: /help, /status, /compact [summary], /checkout <id|root>, /fork <profile-dir> <session-dir>, /quit")
+			continue
+		}
+		if line == "/status" {
+			sid, leaf := getProc().status()
+			fmt.Fprintf(cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d\n",
+				sid, leaf, cfg.ProfileDir, cfg.CompactAtInputTokens, keepLast)
+			continue
+		}
+		if line == "/compact" || strings.HasPrefix(line, "/compact ") {
+			sum := strings.TrimSpace(strings.TrimPrefix(line, "/compact"))
+			if sum == "" {
+				sum = "Manual compaction requested by user."
+			}
+			_, leaf := getProc().status()
+			frame := map[string]any{
+				"type":    "append",
+				"kind":    "compaction",
+				"summary": fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", sum),
+			}
+			if leaf != "" && leaf != "root" {
+				frame["first_kept_id"] = leaf
+			}
+			if err := getProc().send(frame); err != nil {
+				return err
+			}
+			fmt.Fprintf(cfg.ErrOut, "[compact] first_kept_id=%s\n", leaf)
+			continue
+		}
 		if strings.HasPrefix(line, "/checkout ") {
 			target := strings.TrimSpace(strings.TrimPrefix(line, "/checkout "))
 			var targetPtr *string
@@ -361,6 +391,18 @@ type rpcClient struct {
 
 	lastErrCode      string
 	lastErrRetryable bool
+	sessionID        string
+	activeLeafID     string
+}
+
+func (c *rpcClient) status() (string, string) {
+	c.usageMu.Lock()
+	defer c.usageMu.Unlock()
+	leaf := c.activeLeafID
+	if leaf == "" {
+		leaf = "root"
+	}
+	return c.sessionID, leaf
 }
 
 func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, compOp *compactOperator) (*rpcClient, error) {
@@ -399,6 +441,10 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, com
 			}
 			switch ev["type"] {
 			case "ready":
+				c.usageMu.Lock()
+				c.sessionID, _ = ev["session_id"].(string)
+				c.activeLeafID, _ = ev["active_leaf_id"].(string)
+				c.usageMu.Unlock()
 				if pts, ok := ev["pending_tool_uses"].([]any); ok && len(pts) > 0 {
 					fmt.Fprintf(errOut, "[chat] session has %d unresolved tool_use block(s) from prior run\n", len(pts))
 				}
@@ -409,6 +455,13 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, com
 			case "trace":
 				if compOp != nil {
 					compOp.feedLine(raw)
+				}
+				if entry, ok := ev["entry"].(map[string]any); ok {
+					if eid, _ := entry["id"].(string); eid != "" {
+						c.usageMu.Lock()
+						c.activeLeafID = eid
+						c.usageMu.Unlock()
+					}
 				}
 				if entry, ok := ev["entry"].(map[string]any); ok && entry["type"] == "action" {
 					var inTok, outTok float64
@@ -437,6 +490,11 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, com
 					}
 				}
 			case "turn_end":
+				if leaf, _ := ev["active_leaf_id"].(string); leaf != "" {
+					c.usageMu.Lock()
+					c.activeLeafID = leaf
+					c.usageMu.Unlock()
+				}
 				var te turnEndEvent
 				_ = json.Unmarshal(raw, &te)
 				if te.Status != "awaiting_tool" || !outEndsWithNL {

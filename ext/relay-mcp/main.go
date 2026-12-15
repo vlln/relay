@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"relay/ext/procutil"
 	"time"
 )
 
@@ -79,7 +81,7 @@ func startStdioMCP(command string, args []string, cwd string) (*stdioMCP, error)
 		cmd.Dir = cwd
 	}
 	cmd.Stderr = os.Stderr
-	setProcGroup(cmd)
+	procutil.SetGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -200,7 +202,7 @@ func (c *stdioMCP) close() {
 	c.closed = true
 	c.closeMu.Unlock()
 	_ = c.stdin.Close()
-	killProcGroup(c.cmd)
+	_ = procutil.KillGroup(c.cmd)
 	<-c.readDone
 	_ = c.cmd.Wait()
 }
