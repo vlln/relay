@@ -1019,3 +1019,44 @@ func TestRelayToolFSAndParallelExecute(t *testing.T) {
 		t.Fatalf("expected binary read_file error, got %#v", res[3])
 	}
 }
+
+func TestCompilerToolSetsExpansion(t *testing.T) {
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "src")
+	outDir := filepath.Join(tmp, "out")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"coder","provider":{"protocol":"anthropic","base_url":"https://api.anthropic.com","api_key_env":"ANTHROPIC_API_KEY","model":"claude-sonnet-4-20250514"},"tool_sets":["fs","shell"]}`
+	_ = os.WriteFile(filepath.Join(srcDir, "manifest.json"), []byte(manifest), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "system.md"), []byte("You are a coding agent."), 0o644)
+
+	res, err := compiler.BuildWithOptions(srcDir, outDir, compiler.BuildOptions{ToolSets: []string{"pty"}})
+	if err != nil {
+		t.Fatalf("BuildWithOptions: %v", err)
+	}
+	if res.Fingerprint == "" {
+		t.Fatal("expected non-empty fingerprint")
+	}
+	raw, err := os.ReadFile(filepath.Join(outDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &compiled); err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]bool)
+	for _, td := range compiled.Tools {
+		got[td.Name] = true
+	}
+	for _, want := range []string{"read_file", "write_file", "edit_file", "glob", "grep", "bash", "pty_open", "pty_send", "pty_read", "pty_close"} {
+		if !got[want] {
+			t.Fatalf("missing expanded tool %q in compiled manifest: %#v", want, compiled.Tools)
+		}
+	}
+}

@@ -79,7 +79,7 @@ func usage() {
 Commands:
   rpc      Run pure Layer 0 Core JSONL RPC microkernel (--profile, --session)
   chat     Run minimal reference host CLI (--profile, --session, --tools, --cwd, -p/--prompt)
-  build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills)
+  build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills, --tool-sets)
   fork     Fork a session trace to a new profile (--from, --to, --profile, --at)
   project  Project a trace to ModelRequest or dataset JSONL (--profile, --session, --mode)
   version  Print relay version`)
@@ -130,8 +130,10 @@ func cmdBuild(args []string) error {
 	out := fs.String("out", "", "output frozen EffectiveProfile directory")
 	var contextFiles stringSliceFlag
 	var skillsDirs stringSliceFlag
+	var toolSets stringSliceFlag
 	fs.Var(&contextFiles, "context", "repeatable project context file (e.g. --context AGENTS.md)")
 	fs.Var(&skillsDirs, "skills", "repeatable skills directory containing <name>/SKILL.md")
+	fs.Var(&toolSets, "tool-sets", "repeatable or comma-separated built-in tool sets (fs,shell,pty)")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
@@ -141,6 +143,7 @@ func cmdBuild(args []string) error {
 	res, err := compiler.BuildWithOptions(*src, *out, compiler.BuildOptions{
 		ContextFiles: contextFiles,
 		SkillsDirs:   skillsDirs,
+		ToolSets:     toolSets,
 	})
 	if err != nil {
 		return err

@@ -23,12 +23,14 @@ type SourceManifest struct {
 	Provider *profile.ProviderConfig   `json:"provider,omitempty"`
 	Options  *profile.Options          `json:"options,omitempty"`
 	Tools    []profile.ToolDeclaration `json:"tools,omitempty"`
+	ToolSets []string                  `json:"tool_sets,omitempty"`
 }
 
 // BuildOptions configures optional compile-time context files (e.g. AGENTS.md) and skill directories.
 type BuildOptions struct {
 	ContextFiles []string
 	SkillsDirs   []string
+	ToolSets     []string
 }
 
 type BuildResult struct {
@@ -59,6 +61,7 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 
 	var merged profile.Manifest
 	merged.Version = 3
+	var toolSets []string
 	systemParts := make(map[string]string)
 	skills := make(map[string]skillMeta)
 
@@ -123,6 +126,9 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 			if len(sm.Tools) > 0 {
 				merged.Tools = sm.Tools
 			}
+			if len(sm.ToolSets) > 0 {
+				toolSets = append(toolSets, sm.ToolSets...)
+			}
 		}
 
 		sysDir := filepath.Join(dir, "SYSTEM.d")
@@ -172,6 +178,21 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 		base := filepath.Base(cf)
 		key := fmt.Sprintf("95-context-%02d-%s", i, base)
 		systemParts[key] = fmt.Sprintf("<project-context file=%q>\n%s\n</project-context>", base, body)
+	}
+
+	toolSets = append(toolSets, opts.ToolSets...)
+	for _, rawTS := range toolSets {
+		for _, part := range strings.Split(rawTS, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			decls, err := builtinToolSet(part)
+			if err != nil {
+				return BuildResult{}, err
+			}
+			merged.Tools = appendUniqueTools(merged.Tools, decls)
+		}
 	}
 
 	// Explicit --skills directories.
