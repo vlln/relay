@@ -1031,68 +1031,12 @@ func (l *Log) activeProjectWindow() ([]Entry, string, int) {
 		l.mu.RLock()
 	}
 	defer l.mu.RUnlock()
-	if l.activeLeafID == "" {
+	segs, total := l.walkBranchSegmentsLocked(l.activeLeafID)
+	if len(segs) == 0 {
 		return nil, "", -1
 	}
-	loc, ok := l.byID[l.activeLeafID]
-	if !ok {
-		return nil, "", -1
-	}
-	type seg struct {
-		branch  string
-		entries []Entry
-		base    int
-	}
-	var rev []seg
-	curBranch := loc.branch
-	curLimitID := l.activeLeafID
-	seen := make(map[string]bool)
-	for curBranch != "" && !seen[curBranch] {
-		seen[curBranch] = true
-		ents := l.branches[curBranch]
-		end := len(ents)
-		if curLimitID != "" {
-			if lloc, ok := l.byID[curLimitID]; ok && lloc.branch == curBranch && lloc.idx < len(ents) && ents[lloc.idx].ID == curLimitID {
-				end = lloc.idx + 1
-			} else {
-				found := false
-				for i, e := range ents {
-					if e.ID == curLimitID {
-						end = i + 1
-						found = true
-						break
-					}
-				}
-				if !found {
-					end = 0
-				}
-			}
-		}
-		if end > 0 {
-			rev = append(rev, seg{branch: curBranch, entries: ents[:end]})
-		}
-		meta := l.header.Branches[curBranch]
-		if meta.ParentBranch == nil {
-			break
-		}
-		curBranch = *meta.ParentBranch
-		if meta.ParentRecordID != nil {
-			curLimitID = *meta.ParentRecordID
-		} else {
-			curLimitID = ""
-		}
-	}
-	if len(rev) == 0 {
-		return nil, "", -1
-	}
-	segs := make([]seg, len(rev))
-	segByBranch := make(map[string]seg, len(rev))
-	total := 0
-	for i := 0; i < len(rev); i++ {
-		sg := rev[len(rev)-1-i]
-		sg.base = total
-		total += len(sg.entries)
-		segs[i] = sg
+	segByBranch := make(map[string]branchSeg, len(segs))
+	for _, sg := range segs {
 		segByBranch[sg.branch] = sg
 	}
 	resolveGlobal := func(id string) (int, bool) {
@@ -1210,19 +1154,21 @@ func (l *Log) PathToRoot(targetID string) []Entry {
 
 // pathToRootLocked is strictly read-only (safe under RLock). Callers must ensure the
 // target branch's ancestry chain is loaded (guaranteed for activeLeafID by Open/Checkout/Append).
-func (l *Log) pathToRootLocked(targetID string) []Entry {
+type branchSeg struct {
+	branch  string
+	entries []Entry
+	base    int
+}
+
+func (l *Log) walkBranchSegmentsLocked(targetID string) ([]branchSeg, int) {
 	if targetID == "" {
-		return nil
+		return nil, 0
 	}
 	loc, ok := l.byID[targetID]
 	if !ok {
-		return nil
+		return nil, 0
 	}
-	// Walk branch ancestry from loc.branch upward, slicing each branch at its anchor point.
-	type seg struct {
-		entries []Entry
-	}
-	var segs []seg
+	var rev []branchSeg
 	curBranch := loc.branch
 	curLimitID := targetID
 	seen := make(map[string]bool)
@@ -1234,40 +1180,47 @@ func (l *Log) pathToRootLocked(targetID string) []Entry {
 			if lloc, ok := l.byID[curLimitID]; ok && lloc.branch == curBranch && lloc.idx < len(ents) && ents[lloc.idx].ID == curLimitID {
 				end = lloc.idx + 1
 			} else {
-				found := false
+				end = 0
 				for i, e := range ents {
 					if e.ID == curLimitID {
 						end = i + 1
-						found = true
 						break
 					}
-				}
-				if !found {
-					end = 0
 				}
 			}
 		}
 		if end > 0 {
-			segs = append(segs, seg{entries: ents[:end]})
+			rev = append(rev, branchSeg{branch: curBranch, entries: ents[:end]})
 		}
 		meta := l.header.Branches[curBranch]
 		if meta.ParentBranch == nil {
 			break
 		}
 		curBranch = *meta.ParentBranch
+		curLimitID = ""
 		if meta.ParentRecordID != nil {
 			curLimitID = *meta.ParentRecordID
-		} else {
-			curLimitID = ""
 		}
 	}
-	var total int
-	for _, s := range segs {
-		total += len(s.entries)
+	segs := make([]branchSeg, len(rev))
+	total := 0
+	for i := range rev {
+		sg := rev[len(rev)-1-i]
+		sg.base = total
+		total += len(sg.entries)
+		segs[i] = sg
+	}
+	return segs, total
+}
+
+func (l *Log) pathToRootLocked(targetID string) []Entry {
+	segs, total := l.walkBranchSegmentsLocked(targetID)
+	if total == 0 {
+		return nil
 	}
 	out := make([]Entry, 0, total)
-	for i := len(segs) - 1; i >= 0; i-- {
-		out = append(out, segs[i].entries...)
+	for _, sg := range segs {
+		out = append(out, sg.entries...)
 	}
 	return out
 }
