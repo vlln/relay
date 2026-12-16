@@ -146,3 +146,46 @@ func TestEditFileMultilineLFOnCRLFFile(t *testing.T) {
 		t.Fatalf("expected CRLF preserved, got %q", string(got))
 	}
 }
+
+func TestRelayToolFS_BlocksEscapeAndSymlinkTraversal(t *testing.T) {
+	tmp := t.TempDir()
+	fsBin := testutil.BuildBinary(t, "ext/relay-tool-fs")
+
+	outsideFile := filepath.Join(tmp, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("TOP_SECRET_OUTSIDE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(workDir, "escape_link.txt")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	t.Setenv("RELAY_TOOL_FS", fsBin)
+	reg := runtime.NewRegistry()
+	reg.RegisterDefaultFS(5*time.Second, workDir)
+	defer reg.Close()
+
+	res, aborted := reg.Execute(context.Background(), []trace.Block{
+		{Type: trace.BlockToolUse, ID: "e1", Name: "read_file", Input: map[string]any{"path": "../secret.txt"}},
+		{Type: trace.BlockToolUse, ID: "e2", Name: "read_file", Input: map[string]any{"path": outsideFile}},
+		{Type: trace.BlockToolUse, ID: "e3", Name: "read_file", Input: map[string]any{"path": "escape_link.txt"}},
+		{Type: trace.BlockToolUse, ID: "e4", Name: "write_file", Input: map[string]any{"path": "../pwn.txt", "content": "nope"}},
+	}, nil, nil)
+	if aborted || len(res) != 4 {
+		t.Fatalf("unexpected result: aborted=%v res=%#v", aborted, res)
+	}
+	for i, r := range res {
+		if !r.IsError || !strings.Contains(r.Content, "escapes workspace") {
+			t.Fatalf("case %d: expected workspace escape error, got %#v", i, r)
+		}
+		if strings.Contains(r.Content, "TOP_SECRET_OUTSIDE") {
+			t.Fatalf("case %d: leaked outside secret", i)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "pwn.txt")); err == nil {
+		t.Fatal("write_file escaped workspace and created ../pwn.txt")
+	}
+}

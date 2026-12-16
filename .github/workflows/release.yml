@@ -52,6 +52,7 @@ jobs:
             go build -trimpath -ldflags="${LDFLAGS}" -o "dist/${p}${{ matrix.ext }}" "./ext/${p}"
           done
           cp README.md dist/README.md
+          if [ -f LICENSE ]; then cp LICENSE dist/LICENSE; fi
       - name: Package archive and checksum
         run: |
           set -euo pipefail

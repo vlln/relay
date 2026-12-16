@@ -113,9 +113,15 @@ func cmdRPC(args []string) error {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		if _, ok := <-sigCh; ok {
+		if sig, ok := <-sigCh; ok {
+			k.Abort()
+			k.WaitIdle()
 			k.Close()
-			os.Exit(0)
+			code := 130
+			if sig == syscall.SIGTERM {
+				code = 143
+			}
+			os.Exit(code)
 		}
 	}()
 	defer signal.Stop(sigCh)

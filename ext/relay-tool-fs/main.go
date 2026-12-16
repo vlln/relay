@@ -22,6 +22,7 @@ import (
 
 func main() {
 	workDir := flag.String("work-dir", ".", "default working directory for relative paths")
+	allowOutside := flag.Bool("allow-outside", false, "allow accessing paths outside work-dir")
 	listTools := flag.Bool("list-tools", false, "print ToolDeclaration JSON array and exit")
 	flag.Parse()
 
@@ -34,11 +35,17 @@ func main() {
 	if err != nil {
 		absWork = *workDir
 	}
+	if realWork, rerr := filepath.EvalSymlinks(absWork); rerr == nil {
+		absWork = realWork
+	}
+	fsAllowOutside = *allowOutside
 
 	toolhost.Serve(false, func(_ context.Context, name string, input map[string]any, _ func(string)) (string, bool) {
 		return dispatch(absWork, name, input)
 	})
 }
+
+var fsAllowOutside bool
 
 func resolvePath(workDir, raw string) (string, error) {
 	p := strings.TrimSpace(raw)
@@ -48,7 +55,41 @@ func resolvePath(workDir, raw string) (string, error) {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(workDir, p)
 	}
-	return filepath.Clean(p), nil
+	clean := filepath.Clean(p)
+	if fsAllowOutside {
+		return clean, nil
+	}
+	resolved, err := evalPathWithAncestor(clean)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(workDir, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes workspace %q", raw, workDir)
+	}
+	return resolved, nil
+}
+
+// evalPathWithAncestor resolves symlinks on path or, if it does not yet exist,
+// resolves symlinks on its nearest existing ancestor and re-joins the tail.
+func evalPathWithAncestor(clean string) (string, error) {
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return real, nil
+	}
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean, nil
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{real}, tail...)
+			return filepath.Join(parts...), nil
+		}
+	}
 }
 
 func dispatch(workDir, tool string, input map[string]any) (string, bool) {
