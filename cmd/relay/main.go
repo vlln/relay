@@ -181,6 +181,7 @@ func cmdChat(args []string) error {
 	maxRetries := fs.Int("max-retries", 3, "max retries for retryable provider errors (<0 disables)")
 	compactAt := fs.Int("compact-at", 0, "input token threshold for relay-compact (0 disables)")
 	keepSteps := fs.Int("keep-steps", 4, "recent assistant steps kept after compaction")
+	approveMode := fs.String("approve", "auto", "tool approval policy: auto | ask")
 	var prompt string
 	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit")
 	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
@@ -207,6 +208,7 @@ func cmdChat(args []string) error {
 		MaxRetries:           *maxRetries,
 		CompactAtInputTokens: *compactAt,
 		KeepLastSteps:        *keepSteps,
+		ApproveMode:          *approveMode,
 		Prompt:               prompt,
 		In:              os.Stdin,
 		Out:             os.Stdout,

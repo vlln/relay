@@ -35,6 +35,7 @@ type ChatConfig struct {
 	RetryBaseDelay       time.Duration // default 500ms
 	CompactAtInputTokens int           // 0 disables auto-compaction
 	KeepLastSteps        int           // default 4 steps kept after compaction
+	ApproveMode          string        // "auto" (default) or "ask" for mutating/exec tools
 	Prompt               string
 	In                   io.Reader
 	Out                  io.Writer
@@ -163,6 +164,7 @@ func RunChat(cfg ChatConfig) error {
 		}()
 	}
 
+	var approveFn runtime.ApprovalFunc
 	runPrompt := func(line string) error {
 		p := getProc()
 		if err := p.Send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
@@ -264,7 +266,7 @@ func RunChat(cfg ChatConfig) error {
 				endsWithNL = strings.HasSuffix(chunk, "\n")
 			}
 			toolWG.Add(1)
-			results, aborted := reg.Execute(tctx, end.PendingToolUses, nil, onProgress)
+			results, aborted := reg.Execute(tctx, end.PendingToolUses, approveFn, onProgress)
 			toolWG.Done()
 			progMu.Lock()
 			if !endsWithNL {
@@ -305,18 +307,110 @@ func RunChat(cfg ChatConfig) error {
 		}
 	}
 
+	scanner := bufio.NewScanner(cfg.In)
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+
+	var replIn chan string
+	var scanErrCh chan error
+	var approvalReqCh chan chan string
+	if isTTY {
+		replIn = make(chan string)
+		scanErrCh = make(chan error, 1)
+		approvalReqCh = make(chan chan string, 4)
+		go func() {
+			defer close(replIn)
+			defer close(scanErrCh)
+			for scanner.Scan() {
+				line := scanner.Text()
+				select {
+				case replyCh := <-approvalReqCh:
+					replyCh <- line
+				default:
+					select {
+					case replIn <- line:
+					case <-runCtx.Done():
+						return
+					}
+				}
+			}
+			if err := scanner.Err(); err != nil {
+				scanErrCh <- err
+			}
+		}()
+	}
+
+	var allowAlwaysMu sync.Mutex
+	allowAlways := make(map[string]bool)
+	if strings.EqualFold(strings.TrimSpace(cfg.ApproveMode), "ask") {
+		approveFn = func(ctx context.Context, call trace.Block) (bool, string) {
+			switch call.Name {
+			case "read_file", "glob", "grep", "read_skill", "web_fetch", "pty_read":
+				return true, ""
+			}
+			allowAlwaysMu.Lock()
+			already := allowAlways[call.Name]
+			allowAlwaysMu.Unlock()
+			if already {
+				return true, ""
+			}
+			fmt.Fprintf(cfg.ErrOut, "[approve] allow %s? [y/n/always]: ", call.Name)
+			var ans string
+			if isTTY {
+				replyCh := make(chan string, 1)
+				select {
+				case approvalReqCh <- replyCh:
+				case <-ctx.Done():
+					return false, "cancelled"
+				}
+				select {
+				case ans = <-replyCh:
+				case <-ctx.Done():
+					return false, "cancelled"
+				}
+			} else {
+				if !scanner.Scan() {
+					return false, "eof"
+				}
+				ans = scanner.Text()
+			}
+			switch strings.ToLower(strings.TrimSpace(ans)) {
+			case "y", "yes":
+				return true, ""
+			case "a", "always":
+				allowAlwaysMu.Lock()
+				allowAlways[call.Name] = true
+				allowAlwaysMu.Unlock()
+				return true, ""
+			default:
+				return false, "denied by user"
+			}
+		}
+	}
+
 	var activeWG sync.WaitGroup
 	var activeMu sync.Mutex
 	active := false
 	var activeErr error
 
-	scanner := bufio.NewScanner(cfg.In)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
+	nextLine := func() (string, bool) {
+		if isTTY {
+			v, ok := <-replIn
+			return v, ok
+		}
+		if scanner.Scan() {
+			return scanner.Text(), true
+		}
+		return "", false
+	}
+	for {
+		rawLine, ok := nextLine()
+		if !ok {
+			break
+		}
 		if runCtx.Err() != nil {
 			break
 		}
-		line := strings.TrimSpace(scanner.Text())
+		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
@@ -456,6 +550,9 @@ func RunChat(cfg ChatConfig) error {
 	activeMu.Unlock()
 	if turnResultErr != nil {
 		return turnResultErr
+	}
+	if isTTY {
+		return <-scanErrCh
 	}
 	return scanner.Err()
 }

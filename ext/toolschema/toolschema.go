@@ -24,8 +24,10 @@ func Set(name string) ([]Declaration, error) {
 		return PTY(), nil
 	case "subagent":
 		return Subagent(), nil
+	case "web":
+		return Web(), nil
 	default:
-		return nil, fmt.Errorf("unknown tool_set %q (supported: fs, shell, pty, subagent)", name)
+		return nil, fmt.Errorf("unknown tool_set %q (supported: fs, shell, pty, subagent, web)", name)
 	}
 }
 
@@ -199,6 +201,23 @@ func Subagent() []Declaration {
 					"work_dir": map[string]any{"type": "string", "description": "Optional working directory (defaults to parent work_dir)"},
 				},
 				"required": []string{"prompt"},
+			},
+		},
+	}
+}
+
+func Web() []Declaration {
+	return []Declaration{
+		{
+			Name:        "web_fetch",
+			Description: "Fetch an HTTP/HTTPS URL and return readable text (HTML tags stripped) with status code and final URL.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"url":       map[string]any{"type": "string", "description": "HTTP or HTTPS URL to fetch"},
+					"max_chars": map[string]any{"type": "integer", "description": "Maximum characters to return (default 16000, max 65536)"},
+				},
+				"required": []string{"url"},
 			},
 		},
 	}

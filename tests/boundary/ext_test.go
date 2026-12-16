@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1153,5 +1154,98 @@ func TestRelayToolSubagent(t *testing.T) {
 	}}, nil, nil)
 	if len(res2) != 1 || !res2[0].IsError || !strings.Contains(res2[0].Content, "recursion limit") {
 		t.Fatalf("expected recursion limit error, got %#v", res2)
+	}
+}
+
+func TestRelayToolWeb(t *testing.T) {
+	tmp := t.TempDir()
+	webBin := filepath.Join(tmp, "relay-tool-web")
+	if out, err := exec.Command("go", "build", "-o", webBin, "../../ext/relay-tool-web").CombinedOutput(); err != nil {
+		t.Fatalf("build relay-tool-web: %v\n%s", err, string(out))
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/missing" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<html><head><title>Doc</title><script>evil()</script><style>body{}</style></head><body><h1>Hello Relay</h1><p>World &amp; Agents</p></body></html>`)
+	}))
+	defer srv.Close()
+
+	t.Setenv("RELAY_TOOL_WEB", webBin)
+	reg := runtime.NewRegistry()
+	reg.RegisterDefaultWeb(5 * time.Second)
+	defer reg.Close()
+
+	res, aborted := reg.Execute(context.Background(), []trace.Block{
+		{Type: trace.BlockToolUse, ID: "w1", Name: "web_fetch", Input: map[string]any{"url": srv.URL + "/doc"}},
+		{Type: trace.BlockToolUse, ID: "w2", Name: "web_fetch", Input: map[string]any{"url": srv.URL + "/missing"}},
+	}, nil, nil)
+	if aborted || len(res) != 2 {
+		t.Fatalf("unexpected web_fetch result: aborted=%v res=%#v", aborted, res)
+	}
+	if res[0].IsError || !strings.Contains(res[0].Content, "Hello Relay") || !strings.Contains(res[0].Content, "World & Agents") || strings.Contains(res[0].Content, "evil()") {
+		t.Fatalf("unexpected HTML extraction: %#v", res[0])
+	}
+	if !res[1].IsError || !strings.Contains(res[1].Content, "HTTP 404") {
+		t.Fatalf("expected HTTP 404 error, got %#v", res[1])
+	}
+}
+
+func TestChatApprovalAsk(t *testing.T) {
+	bin := buildTestRelayBinary(t)
+	var step atomic.Int32
+	var seenDenied atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "permission_denied") {
+			seenDenied.Store(true)
+		}
+		n := step.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "a1",
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"id":       "tc1",
+							"type":     "function",
+							"function": map[string]any{"name": "bash", "arguments": `{"command":"echo hi"}`},
+						}},
+					},
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "a2",
+			"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "ok-denied"}}},
+		})
+	}))
+	defer srv.Close()
+
+	// Declare bash in profile manifest
+	profDir := writeCLITestProfile(t, srv.URL)
+	var out, errOut bytes.Buffer
+	in := strings.NewReader("run bash\nn\n/quit\n")
+	err := cli.RunChat(cli.ChatConfig{
+		BinaryPath:  bin,
+		ProfileDir:  profDir,
+		SessionDir:  filepath.Join(t.TempDir(), "s"),
+		ApproveMode: "ask",
+		In:          in,
+		Out:         &out,
+		ErrOut:      &errOut,
+	})
+	if err != nil {
+		t.Fatalf("RunChat failed: %v\nstderr=%s", err, errOut.String())
+	}
+	if !seenDenied.Load() || !strings.Contains(errOut.String(), "[approve] allow bash?") || !strings.Contains(out.String(), "ok-denied") {
+		t.Fatalf("expected interactive denial flow, seenDenied=%v out=%q err=%q", seenDenied.Load(), out.String(), errOut.String())
 	}
 }

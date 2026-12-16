@@ -98,6 +98,7 @@ func (r *Registry) RegisterDefaults(defaultTimeout time.Duration, profileDir, wo
 	r.RegisterDefaultShell(defaultTimeout, workDir)
 	r.RegisterDefaultFS(defaultTimeout, workDir)
 	r.RegisterDefaultPTY(defaultTimeout)
+	r.RegisterDefaultWeb(defaultTimeout)
 	r.RegisterDefaultSubagent(defaultTimeout, profileDir, workDir, relayBin)
 	if strings.TrimSpace(profileDir) != "" {
 		r.RegisterSkills(filepath.Join(profileDir, "skills"))
@@ -167,6 +168,24 @@ func (r *Registry) RegisterDefaultPTY(defaultTimeout time.Duration) {
 		Command:   bin,
 		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
 		Tools:     []string{"pty_open", "pty_send", "pty_read", "pty_close"},
+	})
+}
+
+// RegisterDefaultWeb locates ext/relay-tool-web and registers the `web_fetch` tool.
+func (r *Registry) RegisterDefaultWeb(defaultTimeout time.Duration) {
+	if defaultTimeout <= 0 {
+		defaultTimeout = 20 * time.Second
+	}
+	bin := FindExtBinary("RELAY_TOOL_WEB", "relay-tool-web")
+	if bin == "" {
+		return
+	}
+	r.RegisterExternal("", ExternalToolConfig{
+		Name:      "web",
+		Command:   bin,
+		Args:      []string{"--timeout-ms", fmt.Sprintf("%d", defaultTimeout.Milliseconds())},
+		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
+		Tools:     []string{"web_fetch"},
 	})
 }
 

@@ -1,0 +1,147 @@
+// Command relay-tool-web provides `web_fetch` over Relay v3's Layer 1 `resident-jsonl`
+// protocol using pure Go stdlib net/http with HTML-to-text extraction and zero internal imports.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"relay/ext/toolhost"
+	"relay/ext/toolschema"
+)
+
+func main() {
+	timeoutMs := flag.Int("timeout-ms", 20000, "default HTTP fetch timeout in milliseconds")
+	listTools := flag.Bool("list-tools", false, "print ToolDeclaration JSON array and exit")
+	flag.Parse()
+
+	if *listTools {
+		toolhost.PrintTools(toolschema.Web())
+		return
+	}
+
+	timeout := time.Duration(*timeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	client := &http.Client{Timeout: timeout}
+
+	toolhost.Serve(true, func(ctx context.Context, name string, input map[string]any, _ func(string)) (string, bool) {
+		if name != "web_fetch" {
+			return fmt.Sprintf("unknown tool %q", name), true
+		}
+		return fetchURL(ctx, client, input)
+	})
+}
+
+func fetchURL(ctx context.Context, client *http.Client, input map[string]any) (string, bool) {
+	rawURL, _ := input["url"].(string)
+	rawURL = strings.TrimSpace(rawURL)
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Sprintf("invalid http/https url %q", rawURL), true
+	}
+	maxChars := 16000
+	if v, ok := input["max_chars"].(float64); ok && int(v) > 0 {
+		maxChars = int(v)
+		if maxChars > 65536 {
+			maxChars = 65536
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err.Error(), true
+	}
+	req.Header.Set("User-Agent", "relay-tool-web/3.0")
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return err.Error(), true
+	}
+	defer resp.Body.Close()
+
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err.Error(), true
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Sprintf("HTTP %d from %s: %s", resp.StatusCode, resp.Request.URL.String(), strings.TrimSpace(string(rawBody))), true
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	text := string(rawBody)
+	if strings.Contains(ct, "html") {
+		text = htmlToText(text)
+	}
+	text = strings.TrimSpace(text)
+	truncated := false
+	if len(text) > maxChars {
+		text = text[:maxChars]
+		truncated = true
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "[url: %s | status: %d]\n%s", resp.Request.URL.String(), resp.StatusCode, text)
+	if truncated {
+		fmt.Fprintf(&out, "\n[truncated at %d chars]", maxChars)
+	}
+	return out.String(), false
+}
+
+func htmlToText(src string) string {
+	// Strip script/style/noscript blocks, then HTML tags, then normalize whitespace.
+	lower := strings.ToLower(src)
+	var clean strings.Builder
+	i := 0
+	for i < len(src) {
+		skipTag := ""
+		for _, tag := range []string{"<script", "<style", "<noscript"} {
+			if strings.HasPrefix(lower[i:], tag) {
+				skipTag = "</" + tag[1:] + ">"
+				break
+			}
+		}
+		if skipTag != "" {
+			if end := strings.Index(lower[i:], skipTag); end >= 0 {
+				i += end + len(skipTag)
+				continue
+			}
+			break
+		}
+		if src[i] == '<' {
+			if end := strings.IndexByte(src[i:], '>'); end >= 0 {
+				tagBody := strings.ToLower(src[i+1 : i+end])
+				if strings.HasPrefix(tagBody, "p") || strings.HasPrefix(tagBody, "/p") ||
+					strings.HasPrefix(tagBody, "br") || strings.HasPrefix(tagBody, "div") ||
+					strings.HasPrefix(tagBody, "li") || strings.HasPrefix(tagBody, "h") ||
+					strings.HasPrefix(tagBody, "tr") {
+					clean.WriteByte('\n')
+				} else {
+					clean.WriteByte(' ')
+				}
+				i += end + 1
+				continue
+			}
+		}
+		clean.WriteByte(src[i])
+		i++
+	}
+	unescaped := html.UnescapeString(clean.String())
+	lines := strings.Split(unescaped, "\n")
+	var out []string
+	for _, ln := range lines {
+		ln = strings.Join(strings.Fields(ln), " ")
+		if ln != "" {
+			out = append(out, ln)
+		}
+	}
+	return strings.Join(out, "\n")
+}
