@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"relay/ext/toolschema"
 )
 
 type request struct {
@@ -416,72 +418,6 @@ func stringMapParam(m map[string]any, key string) map[string]string {
 	return out
 }
 
-func toolDeclarations() []map[string]any {
-	return []map[string]any{
-		{
-			"name":        "pty_open",
-			"description": "Start an interactive process attached to a pseudo-terminal (PTY) for REPLs, debuggers, SSH, or interactive CLIs. Returns a pty_id and initial cleaned output.",
-			"parameters": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"command":     map[string]any{"type": "string", "description": "Executable name or path (e.g. python3, bash, gdb)"},
-					"args":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional command arguments"},
-					"cwd":         map[string]any{"type": "string", "description": "Optional working directory"},
-					"env":         map[string]any{"type": "object", "description": "Optional extra environment variables (key -> value)"},
-					"rows":        map[string]any{"type": "integer", "description": "Terminal height in rows (default 24)"},
-					"cols":        map[string]any{"type": "integer", "description": "Terminal width in columns (default 100)"},
-					"expect":      map[string]any{"type": "string", "description": "Optional substring to wait for before returning early"},
-					"idle_ms":     map[string]any{"type": "integer", "description": "Settle idle window in ms after output stops (default 250)"},
-					"max_wait_ms": map[string]any{"type": "integer", "description": "Maximum wait duration in ms (default 5000)"},
-				},
-				"required": []string{"command"},
-			},
-		},
-		{
-			"name":        "pty_send",
-			"description": "Send text input and/or named control keys (e.g. enter, ctrl+c, ctrl+d, up, tab) to an open PTY session and return cleaned output.",
-			"parameters": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"pty_id":         map[string]any{"type": "string", "description": "Session ID returned by pty_open"},
-					"input":          map[string]any{"type": "string", "description": "Text to write to the PTY"},
-					"append_newline": map[string]any{"type": "boolean", "description": "If true, append Enter (\\r) after input"},
-					"keys":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Named control keys to send (enter, tab, esc, backspace, up, down, left, right, ctrl+c, ctrl+d, etc.)"},
-					"expect":         map[string]any{"type": "string", "description": "Optional substring to wait for before returning early"},
-					"idle_ms":        map[string]any{"type": "integer", "description": "Settle idle window in ms (default 250)"},
-					"max_wait_ms":    map[string]any{"type": "integer", "description": "Maximum wait duration in ms (default 5000)"},
-				},
-				"required": []string{"pty_id"},
-			},
-		},
-		{
-			"name":        "pty_read",
-			"description": "Read/wait for further cleaned output from an open PTY session without sending input.",
-			"parameters": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"pty_id":      map[string]any{"type": "string", "description": "Session ID returned by pty_open"},
-					"expect":      map[string]any{"type": "string", "description": "Optional substring to wait for before returning early"},
-					"idle_ms":     map[string]any{"type": "integer", "description": "Settle idle window in ms (default 250)"},
-					"max_wait_ms": map[string]any{"type": "integer", "description": "Maximum wait duration in ms (default 5000)"},
-				},
-				"required": []string{"pty_id"},
-			},
-		},
-		{
-			"name":        "pty_close",
-			"description": "Terminate a PTY session's process group and release its pseudo-terminal.",
-			"parameters": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"pty_id": map[string]any{"type": "string", "description": "Session ID returned by pty_open"},
-				},
-				"required": []string{"pty_id"},
-			},
-		},
-	}
-}
-
 func main() {
 	listTools := flag.Bool("list-tools", false, "print Relay ToolDeclaration JSON array for PTY tools and exit")
 	maxSessions := flag.Int("max-sessions", 4, "maximum concurrent open PTY sessions")
@@ -490,7 +426,7 @@ func main() {
 	flag.Parse()
 
 	if *listTools {
-		b, _ := json.MarshalIndent(toolDeclarations(), "", "  ")
+		b, _ := json.MarshalIndent(toolschema.PTY(), "", "  ")
 		_, _ = os.Stdout.Write(append(b, '\n'))
 		return
 	}

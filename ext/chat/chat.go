@@ -60,11 +60,7 @@ func RunChat(cfg ChatConfig) error {
 	if toolTimeout <= 0 {
 		toolTimeout = 60 * time.Second
 	}
-	reg.RegisterDefaultShell(toolTimeout, cfg.WorkDir)
-	reg.RegisterDefaultFS(toolTimeout, cfg.WorkDir)
-	reg.RegisterDefaultPTY(toolTimeout)
-	reg.RegisterDefaultSubagent(toolTimeout, cfg.ProfileDir, cfg.WorkDir, cfg.BinaryPath)
-	reg.RegisterSkills(filepath.Join(cfg.ProfileDir, "skills"))
+	reg.RegisterDefaults(toolTimeout, cfg.ProfileDir, cfg.WorkDir, cfg.BinaryPath)
 	if cfg.ToolsConfigPath != "" {
 		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {
 			return err

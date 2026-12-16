@@ -237,8 +237,7 @@ func (s *acpServer) handleInitialize(id json.RawMessage, params json.RawMessage)
 func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMCPServer) (*acpSession, error) {
 	cwd = strings.TrimSpace(cwd)
 	reg := runtime.NewRegistry()
-	reg.RegisterDefaultShell(s.toolTimeout, cwd)
-	reg.RegisterSkills(filepath.Join(s.profileDir, "skills"))
+	reg.RegisterDefaults(s.toolTimeout, s.profileDir, cwd, s.relayBin)
 
 	resolveAbs := func(p string) string {
 		if p == "" {

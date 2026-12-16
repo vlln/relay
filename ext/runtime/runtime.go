@@ -93,6 +93,17 @@ func (r *Registry) LoadExternalFile(path string) error {
 	return nil
 }
 
+// RegisterDefaults registers all standard Layer 1 extension tools (shell, fs, pty, subagent, skills).
+func (r *Registry) RegisterDefaults(defaultTimeout time.Duration, profileDir, workDir, relayBin string) {
+	r.RegisterDefaultShell(defaultTimeout, workDir)
+	r.RegisterDefaultFS(defaultTimeout, workDir)
+	r.RegisterDefaultPTY(defaultTimeout)
+	r.RegisterDefaultSubagent(defaultTimeout, profileDir, workDir, relayBin)
+	if strings.TrimSpace(profileDir) != "" {
+		r.RegisterSkills(filepath.Join(profileDir, "skills"))
+	}
+}
+
 // RegisterDefaultShell locates ext/relay-tool-shell (via RELAY_TOOL_SHELL, sibling binary,
 // ./bin/relay-tool-shell, or PATH) and registers it as the external `bash` tool.
 func (r *Registry) RegisterDefaultShell(defaultTimeout time.Duration, workDir string) {

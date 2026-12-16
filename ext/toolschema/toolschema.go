@@ -124,40 +124,52 @@ func PTY() []Declaration {
 	return []Declaration{
 		{
 			Name:        "pty_open",
-			Description: "Open an interactive PTY session for REPLs or TUIs.",
+			Description: "Open an interactive PTY session for REPLs, debuggers, or TUIs.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"command": map[string]any{"type": "string", "description": "Executable or shell command"},
-					"args":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-					"cols":    map[string]any{"type": "integer"},
-					"rows":    map[string]any{"type": "integer"},
+					"command":     map[string]any{"type": "string", "description": "Executable or shell command"},
+					"args":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"cwd":         map[string]any{"type": "string", "description": "Working directory"},
+					"env":         map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+					"cols":        map[string]any{"type": "integer"},
+					"rows":        map[string]any{"type": "integer"},
+					"idle_ms":     map[string]any{"type": "integer"},
+					"max_wait_ms": map[string]any{"type": "integer"},
+					"expect":      map[string]any{"type": "string"},
 				},
 				"required": []string{"command"},
 			},
 		},
 		{
 			Name:        "pty_send",
-			Description: "Write input bytes/text to an open PTY session.",
+			Description: "Write input text or special keys to an open PTY session and drain output.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"session_id": map[string]any{"type": "string"},
-					"data":       map[string]any{"type": "string"},
+					"pty_id":         map[string]any{"type": "string"},
+					"input":          map[string]any{"type": "string"},
+					"append_newline": map[string]any{"type": "boolean"},
+					"keys":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					"idle_ms":        map[string]any{"type": "integer"},
+					"max_wait_ms":    map[string]any{"type": "integer"},
+					"expect":         map[string]any{"type": "string"},
 				},
-				"required": []string{"session_id", "data"},
+				"required": []string{"pty_id"},
 			},
 		},
 		{
 			Name:        "pty_read",
-			Description: "Read buffered ANSI-stripped output from a PTY session.",
+			Description: "Read buffered ANSI-stripped output from an open PTY session.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"session_id": map[string]any{"type": "string"},
-					"wait_ms":    map[string]any{"type": "integer"},
+					"pty_id":      map[string]any{"type": "string"},
+					"idle_ms":     map[string]any{"type": "integer"},
+					"max_wait_ms": map[string]any{"type": "integer"},
+					"expect":      map[string]any{"type": "string"},
 				},
-				"required": []string{"session_id"},
+				"required": []string{"pty_id"},
 			},
 		},
 		{
@@ -166,9 +178,9 @@ func PTY() []Declaration {
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"session_id": map[string]any{"type": "string"},
+					"pty_id": map[string]any{"type": "string"},
 				},
-				"required": []string{"session_id"},
+				"required": []string{"pty_id"},
 			},
 		},
 	}

@@ -13,6 +13,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"relay/ext/toolschema"
 )
 
 type request struct {
@@ -37,7 +39,14 @@ type response struct {
 func main() {
 	workDir := flag.String("work-dir", "", "working directory for bash commands")
 	timeoutMs := flag.Int("timeout-ms", 60000, "default command timeout in milliseconds")
+	listTools := flag.Bool("list-tools", false, "print ToolDeclaration JSON array and exit")
 	flag.Parse()
+	if *listTools {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(toolschema.Shell())
+		return
+	}
 
 	defaultTimeout := time.Duration(*timeoutMs) * time.Millisecond
 	if defaultTimeout <= 0 {
