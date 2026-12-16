@@ -376,3 +376,16 @@ func TestDriverSlowDeltaConsumerCoalescesWithoutStall(t *testing.T) {
 		t.Fatalf("expected %d x chars (no dropped text on coalesce), got res=%d cb=%d", chunks, len(res.Text), len(got.String()))
 	}
 }
+
+func TestRetryDelayNeverOverflowsOnLargeAttempt(t *testing.T) {
+	maxD := 30 * time.Second
+	for _, attempt := range []int{0, 1, 10, 31, 63, 100} {
+		got := driver.RetryDelay(500*time.Millisecond, maxD, attempt, 0)
+		if got <= 0 || got > maxD {
+			t.Fatalf("attempt=%d produced invalid delay %v (max=%v)", attempt, got, maxD)
+		}
+	}
+	if got := driver.RetryDelay(500*time.Millisecond, maxD, 0, 999999); got != maxD {
+		t.Fatalf("expected huge RetryAfterMs to clamp to %v, got %v", maxD, got)
+	}
+}

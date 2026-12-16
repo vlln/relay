@@ -184,7 +184,7 @@ func parseRetryAfter(v string) time.Duration {
 	}
 	if secs, err := strconv.Atoi(v); err == nil {
 		if secs > 0 {
-			return time.Duration(secs) * time.Second
+			return min(time.Duration(secs), 86400) * time.Second
 		}
 		return 0
 	}

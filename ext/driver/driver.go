@@ -443,7 +443,14 @@ func IsContextOverflow(code, msg string) bool {
 
 // RetryDelay computes exponential backoff honoring an optional HTTP Retry-After hint (ms).
 func RetryDelay(base, maxDelay time.Duration, attempt, retryAfterMs int) time.Duration {
-	delay := base << attempt
+	delay := base
+	for i := 0; i < attempt && delay < maxDelay; i++ {
+		if delay > maxDelay/2 {
+			delay = maxDelay
+			break
+		}
+		delay *= 2
+	}
 	if delay > maxDelay || delay <= 0 {
 		delay = maxDelay
 	}
@@ -497,7 +504,7 @@ func (q *eventQueue) push(ev relay.Event) {
 	q.mu.Lock()
 	if ev.Type == "delta" && (ev.BlockType == "text" || ev.BlockType == "thinking") && len(q.items) >= q.deltaCap {
 		// Coalesce into the tail item if it is the same delta block type.
-		if n := len(q.items); n > 0 && q.items[n-1].Type == "delta" && q.items[n-1].BlockType == ev.BlockType {
+		if n := len(q.items); n > 0 && q.items[n-1].Type == "delta" && q.items[n-1].BlockType == ev.BlockType && sameBlockIndex(q.items[n-1].BlockIndex, ev.BlockIndex) {
 			q.items[n-1].Text += ev.Text
 			q.mu.Unlock()
 			return
@@ -538,4 +545,14 @@ func (q *eventQueue) reset() {
 	q.mu.Lock()
 	q.items = q.items[:0]
 	q.mu.Unlock()
+}
+
+func sameBlockIndex(a, b *int) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
