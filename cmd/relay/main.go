@@ -208,42 +208,34 @@ func cmdChat(args []string) error {
 			*sessionDir = filepath.Join(sessionsRoot, time.Now().Format("20060102-150405"))
 		}
 	}
-	if *profileDir == "" && cont && *modelSpec == "" {
+	var sessFP string
+	if cont {
 		if log, err := trace.Open(*sessionDir); err == nil {
-			fp := log.Header().ProfileFingerprint
+			sessFP = log.Header().ProfileFingerprint
 			_ = log.Close()
-			if fp != "" {
-				cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(fp))
-				if p, err := profile.Load(cand); err == nil && p.Fingerprint == fp {
-					*profileDir = p.Dir
-				}
-			}
+		}
+	}
+	if *profileDir == "" && sessFP != "" && *modelSpec == "" {
+		cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(sessFP))
+		if p, err := profile.Load(cand); err == nil && p.Fingerprint == sessFP {
+			*profileDir = p.Dir
 		}
 	}
 	if *profileDir == "" {
-		res, err := compiler.BuildAuto(compiler.AutoConfig{
-			WorkDir:   baseDir,
-			ModelSpec: *modelSpec,
-		})
+		res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: baseDir, ModelSpec: *modelSpec})
 		if err != nil {
 			return err
 		}
 		*profileDir = res.OutDir
 	}
-	if cont {
-		if targetProf, err := profile.Load(*profileDir); err == nil {
-			if log, err := trace.Open(*sessionDir); err == nil {
-				sessFP := log.Header().ProfileFingerprint
-				_ = log.Close()
-				if sessFP != "" && sessFP != targetProf.Fingerprint {
-					forkedSess := filepath.Join(filepath.Dir(*sessionDir), time.Now().Format("20060102-150405.000")+"-model")
-					if _, ferr := trace.Fork(*sessionDir, forkedSess, "", *profileDir, true); ferr != nil {
-						return fmt.Errorf("fork continued session for new profile: %w", ferr)
-					}
-					fmt.Fprintf(os.Stderr, "[chat] forked session=%s for updated profile\n", forkedSess)
-					*sessionDir = forkedSess
-				}
+	if sessFP != "" {
+		if targetProf, err := profile.Load(*profileDir); err == nil && targetProf.Fingerprint != sessFP {
+			forkedSess := filepath.Join(filepath.Dir(*sessionDir), time.Now().Format("20060102-150405.000")+"-model")
+			if _, ferr := trace.Fork(*sessionDir, forkedSess, "", *profileDir, true); ferr != nil {
+				return fmt.Errorf("fork continued session for new profile: %w", ferr)
 			}
+			fmt.Fprintf(os.Stderr, "[chat] forked session=%s for updated profile\n", forkedSess)
+			*sessionDir = forkedSess
 		}
 	}
 	exe, err := os.Executable()

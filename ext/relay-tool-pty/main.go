@@ -76,12 +76,9 @@ func (s *ptySession) readLoop() {
 		n, err := s.pty.Read(buf)
 		if n > 0 {
 			s.mu.Lock()
-			s.unread = append(s.unread, buf[:n]...)
-			if len(s.unread) > s.maxBuf {
-				excess := len(s.unread) - s.maxBuf
-				s.dropped += excess
-				s.unread = append([]byte(nil), s.unread[excess:]...)
-			}
+			var dropped int
+			s.unread, dropped = appendBounded(s.unread, buf[:n], s.maxBuf)
+			s.dropped += dropped
 			s.mu.Unlock()
 			s.signal()
 		}
@@ -171,12 +168,9 @@ func (s *ptySession) waitAndDrain(ctx context.Context, idleWait, maxWait time.Du
 		if len(chunk) == 0 {
 			return false
 		}
-		accRaw = append(accRaw, chunk...)
-		if len(accRaw) > s.maxBuf {
-			excess := len(accRaw) - s.maxBuf
-			accDropped += excess
-			accRaw = append([]byte(nil), accRaw[excess:]...)
-		}
+		var excess int
+		accRaw, excess = appendBounded(accRaw, chunk, s.maxBuf)
+		accDropped += excess
 		if onChunk != nil {
 			if cleaned := cleanANSI(string(chunk)); cleaned != "" {
 				onChunk(cleaned)
@@ -419,10 +413,24 @@ func main() {
 	})
 }
 
+func appendBounded(buf, chunk []byte, maxBuf int) ([]byte, int) {
+	buf = append(buf, chunk...)
+	if len(buf) <= maxBuf {
+		return buf, 0
+	}
+	excess := len(buf) - maxBuf
+	return append([]byte(nil), buf[excess:]...), excess
+}
+
 func dispatch(ctx context.Context, mgr *ptyManager, name string, input map[string]any, onChunk func(string)) (string, bool) {
-	idleMs := intParam(input, "idle_ms", 250, 20, 10000)
-	maxWaitMs := intParam(input, "max_wait_ms", 5000, 50, 60000)
+	idleWait := time.Duration(intParam(input, "idle_ms", 250, 20, 10000)) * time.Millisecond
+	maxWait := time.Duration(intParam(input, "max_wait_ms", 5000, 50, 60000)) * time.Millisecond
 	expect, _ := input["expect"].(string)
+	drainJSON := func(sess *ptySession) (string, bool) {
+		b, _ := json.Marshal(sess.waitAndDrain(ctx, idleWait, maxWait, expect, onChunk))
+		return string(b), false
+	}
+	ptyID, _ := input["pty_id"].(string)
 
 	switch name {
 	case "pty_open":
@@ -430,22 +438,13 @@ func dispatch(ctx context.Context, mgr *ptyManager, name string, input map[strin
 		if strings.TrimSpace(command) == "" {
 			return "missing required field: command", true
 		}
-		args := stringSliceParam(input, "args")
-		cwd, _ := input["cwd"].(string)
-		envMap := stringMapParam(input, "env")
-		rows := intParam(input, "rows", 24, 4, 200)
-		cols := intParam(input, "cols", 100, 20, 400)
-
-		sess, err := mgr.open(command, args, cwd, envMap, rows, cols)
+		sess, err := mgr.open(command, stringSliceParam(input, "args"), func() string { s, _ := input["cwd"].(string); return s }(), stringMapParam(input, "env"), intParam(input, "rows", 24, 4, 200), intParam(input, "cols", 100, 20, 400))
 		if err != nil {
 			return err.Error(), true
 		}
-		res := sess.waitAndDrain(ctx, time.Duration(idleMs)*time.Millisecond, time.Duration(maxWaitMs)*time.Millisecond, expect, onChunk)
-		b, _ := json.Marshal(res)
-		return string(b), false
+		return drainJSON(sess)
 
 	case "pty_send":
-		ptyID, _ := input["pty_id"].(string)
 		sess, ok := mgr.get(ptyID)
 		if !ok {
 			return fmt.Sprintf("unknown pty_id %q", ptyID), true
@@ -469,22 +468,16 @@ func dispatch(ctx context.Context, mgr *ptyManager, name string, input map[strin
 				return fmt.Sprintf("write to %s failed: %v", ptyID, err), true
 			}
 		}
-		res := sess.waitAndDrain(ctx, time.Duration(idleMs)*time.Millisecond, time.Duration(maxWaitMs)*time.Millisecond, expect, onChunk)
-		b, _ := json.Marshal(res)
-		return string(b), false
+		return drainJSON(sess)
 
 	case "pty_read":
-		ptyID, _ := input["pty_id"].(string)
 		sess, ok := mgr.get(ptyID)
 		if !ok {
 			return fmt.Sprintf("unknown pty_id %q", ptyID), true
 		}
-		res := sess.waitAndDrain(ctx, time.Duration(idleMs)*time.Millisecond, time.Duration(maxWaitMs)*time.Millisecond, expect, onChunk)
-		b, _ := json.Marshal(res)
-		return string(b), false
+		return drainJSON(sess)
 
 	case "pty_close":
-		ptyID, _ := input["pty_id"].(string)
 		if !mgr.closeOne(ptyID) {
 			return fmt.Sprintf("unknown pty_id %q", ptyID), true
 		}

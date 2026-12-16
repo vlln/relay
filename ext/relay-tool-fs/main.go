@@ -88,11 +88,7 @@ func handleReadFile(workDir string, input map[string]any) (string, bool) {
 	if err != nil {
 		return err.Error(), true
 	}
-	probe := raw
-	if len(probe) > 8192 {
-		probe = probe[:8192]
-	}
-	if bytes.IndexByte(probe, 0) >= 0 {
+	if isBinary(raw) {
 		return fmt.Sprintf("cannot read binary file %s (%d bytes)", target, len(raw)), true
 	}
 
@@ -299,24 +295,22 @@ func matchGlob(pattern, rel string) bool {
 	return rx.MatchString(rel)
 }
 
-func handleGlob(workDir string, input map[string]any) (string, bool) {
-	pat, _ := input["pattern"].(string)
-	pat = strings.TrimSpace(pat)
-	if pat == "" {
-		return "pattern is required", true
+func isBinary(raw []byte) bool {
+	if len(raw) > 8192 {
+		raw = raw[:8192]
 	}
-	base := workDir
+	return bytes.IndexByte(raw, 0) >= 0
+}
+
+func resolveBase(workDir string, input map[string]any) (string, error) {
 	if p, _ := input["path"].(string); strings.TrimSpace(p) != "" {
-		resolved, err := resolvePath(workDir, p)
-		if err != nil {
-			return err.Error(), true
-		}
-		base = resolved
+		return resolvePath(workDir, p)
 	}
-	const maxMatches = 500
-	var matches []string
-	truncated := false
-	err := filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
+	return workDir, nil
+}
+
+func walkFiles(base string, fn func(path, rel string) error) error {
+	return filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -330,6 +324,24 @@ func handleGlob(workDir string, input map[string]any) (string, bool) {
 		if err != nil {
 			rel = path
 		}
+		return fn(path, rel)
+	})
+}
+
+func handleGlob(workDir string, input map[string]any) (string, bool) {
+	pat, _ := input["pattern"].(string)
+	pat = strings.TrimSpace(pat)
+	if pat == "" {
+		return "pattern is required", true
+	}
+	base, err := resolveBase(workDir, input)
+	if err != nil {
+		return err.Error(), true
+	}
+	const maxMatches = 500
+	var matches []string
+	truncated := false
+	err = walkFiles(base, func(_, rel string) error {
 		if matchGlob(pat, rel) {
 			matches = append(matches, filepath.ToSlash(rel))
 			if len(matches) >= maxMatches {
@@ -365,13 +377,9 @@ func handleGrep(workDir string, input map[string]any) (string, bool) {
 	if err != nil {
 		return fmt.Sprintf("invalid regex: %v", err), true
 	}
-	base := workDir
-	if p, _ := input["path"].(string); strings.TrimSpace(p) != "" {
-		resolved, err := resolvePath(workDir, p)
-		if err != nil {
-			return err.Error(), true
-		}
-		base = resolved
+	base, err := resolveBase(workDir, input)
+	if err != nil {
+		return err.Error(), true
 	}
 	fileGlob, _ := input["glob"].(string)
 	maxResults := intArg(input, "max_results", 100)
@@ -383,14 +391,7 @@ func handleGrep(workDir string, input map[string]any) (string, bool) {
 	truncated := false
 	searchFile := func(path, display string) error {
 		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
-		probe := raw
-		if len(probe) > 8192 {
-			probe = probe[:8192]
-		}
-		if bytes.IndexByte(probe, 0) >= 0 {
+		if err != nil || isBinary(raw) {
 			return nil
 		}
 		sc := bufio.NewScanner(bytes.NewReader(raw))
@@ -420,20 +421,7 @@ func handleGrep(workDir string, input map[string]any) (string, bool) {
 	if !info.IsDir() {
 		_ = searchFile(base, displayPath(workDir, base))
 	} else {
-		_ = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			if d.IsDir() {
-				if path != base && shouldSkipDir(d.Name()) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			rel, err := filepath.Rel(base, path)
-			if err != nil {
-				rel = d.Name()
-			}
+		_ = walkFiles(base, func(path, rel string) error {
 			if fileGlob != "" && !matchGlob(fileGlob, rel) {
 				return nil
 			}

@@ -160,12 +160,7 @@ func RunChat(cfg ChatConfig) error {
 		return s.runPrompt(cfg.Prompt)
 	}
 
-	isTTY := false
-	if isStdin {
-		if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
-			isTTY = true
-		}
-	}
+	isTTY := isStdin && isTTYWriter(os.Stdin)
 	return s.runREPL(isTTY)
 }
 
