@@ -325,12 +325,12 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 			}
 			// 2) Exponential backoff retry honoring HTTP Retry-After.
 			if lastErr.Retryable && retries < maxRetries {
-				wait := retryDelay(baseDelay, maxDelay, retries, lastErr.RetryAfterMs)
+				wait := RetryDelay(baseDelay, maxDelay, retries, lastErr.RetryAfterMs)
 				retries++
 				if d.retry.OnRetry != nil {
 					d.retry.OnRetry(retries, maxRetries, lastErr.Code, wait)
 				}
-				if !sleepContext(tctx, wait) {
+				if !SleepContext(tctx, wait) {
 					if isReset() {
 						res.Status = "reset"
 						return res, nil
@@ -441,7 +441,8 @@ func IsContextOverflow(code, msg string) bool {
 	return false
 }
 
-func retryDelay(base, maxDelay time.Duration, attempt, retryAfterMs int) time.Duration {
+// RetryDelay computes exponential backoff honoring an optional HTTP Retry-After hint (ms).
+func RetryDelay(base, maxDelay time.Duration, attempt, retryAfterMs int) time.Duration {
 	delay := base << attempt
 	if delay > maxDelay || delay <= 0 {
 		delay = maxDelay
@@ -457,7 +458,8 @@ func retryDelay(base, maxDelay time.Duration, attempt, retryAfterMs int) time.Du
 	return delay
 }
 
-func sleepContext(ctx context.Context, d time.Duration) bool {
+// SleepContext sleeps for d or returns false early if ctx is cancelled.
+func SleepContext(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
 	}

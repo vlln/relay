@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"relay/ext/compiler"
+	"relay/ext/driver"
 	"relay/ext/procutil"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
@@ -280,19 +281,17 @@ func (s *chatSession) runPrompt(line string) error {
 			break
 		}
 		if end.Status == "error" {
-			code, retryable := p.LastError()
+			code, retryable, retryAfterMs := p.LastError()
 			if retryable && retries < maxRetries {
-				delay := min(retryBase<<retries, 30*time.Second)
-				delay += time.Duration(time.Now().UnixNano() % int64(delay/4+1))
+				delay := driver.RetryDelay(retryBase, 30*time.Second, retries, retryAfterMs)
+				if retryAfterMs <= 0 {
+					delay += time.Duration(time.Now().UnixNano() % int64(delay/4+1))
+				}
 				retries++
 				fmt.Fprintf(s.cfg.ErrOut, "[retry] code=%s attempt=%d/%d wait=%s\n", code, retries, maxRetries, delay.Round(time.Millisecond))
-				timer := time.NewTimer(delay)
-				select {
-				case <-timer.C:
+				if driver.SleepContext(tctx, delay) {
 					s.resetStreamState()
 					continue
-				case <-tctx.Done():
-					timer.Stop()
 				}
 			}
 			if end.Error != nil && *end.Error != "" {

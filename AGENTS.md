@@ -11,7 +11,7 @@ Relay v3 is a Kolmogorov-minimal, pure effect-yielding Agent microkernel (**Laye
   - MUST NOT import `os/exec` or spawn subprocesses.
   - MUST NOT hardcode model-specific tables, magic limits, or policy overrides in L0; declare capabilities and tuning parameters via `EffectiveProfile` (`manifest.json`) or CLI flags.
   - Session storage MUST remain AHS v4-aligned (`manifest.json` + `records/<branch>.jsonl` + `blobs/sha256-<hex>`), with zero `manifest.json` rewrites on normal append hot paths and zero-disk-read Level-1 `first_kept_id` / unsupported-media degradation in `Project`.
-- **Layer 1 (`ext/runtime`, `ext/chat`, `ext/compiler`, `cmd/relay`) & Layer 2 (`ext/relay-*`)**:
+- **Layer 1 (`ext/driver`, `ext/runtime`, `ext/chat`, `ext/compiler`, `cmd/relay`) & Layer 2 (`ext/relay-*`)**:
   - All tool execution, approvals, heavy media/OCR/STT transforms, compaction summarization, spend ceilings, and channel integrations belong in Layer 1 / Layer 2—never inside L0.
 
 ## Canonical Primitives (Single Source of Truth)
@@ -26,6 +26,8 @@ Reuse these existing primitives instead of re-implementing local helpers (enforc
 | Compaction cut, ephemeral filtering, CAS blob hydration & replay | `trace.Log.Project` / `trace.ProjectWithBlobStrings` |
 | Atomic file write (`tmp -> Sync -> Close -> Rename`) in `trace` | `internal/trace.writeAtomicFile` |
 | Short random hex IDs | `trace.NewID()` |
+| Embedded Go turn loop, `Retry-After` backoff, `compact_retry`, reset fence | `ext/driver` (`Driver`, `RetryDelay`, `SleepContext`, `IsContextOverflow`) |
+| Read-only session/blob inspection & cross-model fork | `pkg/relay` (`Header`, `ActivePath`, `ReadBlob`, `Fork`) |
 
 ## Repro-First Bug Fixing
 
@@ -66,7 +68,7 @@ make vet     # go vet ./...
 3. Long-tail & multi-scale benchmarks: `make bench` and `make pareto`
 4. **TLA+ Formal Verification**: Whenever changing worker state transitions, mailbox draining, `HEAD`/branch minting, compaction cuts, or crash recovery, update `docs/spec/kernel.tla` / `kernel.cfg` and run `make tlc` (0 invariant violations required).
 
-### Layer 1 (`ext/runtime/`, `ext/chat/`, `ext/compiler/`, `cmd/relay/`)
+### Layer 1 (`ext/driver/`, `ext/runtime/`, `ext/chat/`, `ext/compiler/`, `cmd/relay/`)
 1. `make guard vet test`
 2. Add or verify end-to-end coverage under `tests/` for tool dispatch, streaming, cancellation, or session replay.
 

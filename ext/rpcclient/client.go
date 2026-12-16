@@ -38,19 +38,20 @@ type Config struct {
 }
 
 type Client struct {
-	cmd              *exec.Cmd
-	stdin            io.WriteCloser
-	mu               sync.Mutex
-	turnDone         chan TurnEnd
-	readDone         chan struct{}
-	closed           bool
-	stateMu          sync.Mutex
-	inTokens         int
-	outTokens        int
-	lastErrCode      string
-	lastErrRetryable bool
-	sessionID        string
-	activeLeafID     string
+	cmd                 *exec.Cmd
+	stdin               io.WriteCloser
+	mu                  sync.Mutex
+	turnDone            chan TurnEnd
+	readDone            chan struct{}
+	closed              bool
+	stateMu             sync.Mutex
+	inTokens            int
+	outTokens           int
+	lastErrCode         string
+	lastErrRetryable    bool
+	lastErrRetryAfterMs int
+	sessionID           string
+	activeLeafID        string
 }
 
 func Start(cfg Config) (*Client, error) {
@@ -172,9 +173,11 @@ func Start(cfg Config) (*Client, error) {
 				code, _ := ev["code"].(string)
 				msg := fmt.Sprint(ev["message"])
 				retryable, _ := ev["retryable"].(bool)
+				retryAfterF, _ := ev["retry_after_ms"].(float64)
 				c.stateMu.Lock()
 				c.lastErrCode = code
 				c.lastErrRetryable = retryable
+				c.lastErrRetryAfterMs = int(retryAfterF)
 				c.stateMu.Unlock()
 				if cfg.OnError != nil {
 					cfg.OnError(code, msg, retryable)
@@ -273,13 +276,14 @@ func (c *Client) ClearLastError() {
 	c.stateMu.Lock()
 	c.lastErrCode = ""
 	c.lastErrRetryable = false
+	c.lastErrRetryAfterMs = 0
 	c.stateMu.Unlock()
 }
 
-func (c *Client) LastError() (string, bool) {
+func (c *Client) LastError() (string, bool, int) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	return c.lastErrCode, c.lastErrRetryable
+	return c.lastErrCode, c.lastErrRetryable, c.lastErrRetryAfterMs
 }
 
 func (c *Client) Stop() {
