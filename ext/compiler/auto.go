@@ -135,7 +135,7 @@ func DetectProvider(modelSpec, homeDir string) (profile.ProviderConfig, error) {
 		}
 	}
 	if cfg.Protocol == "" {
-		return profile.ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY, or create ~/.relay/config.json")
+		return profile.ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY/DEEPSEEK_API_KEY, or create ~/.relay/config.json")
 	}
 	if preset == nil {
 		preset = matchPreset("", cfg.Model, cfg.Protocol)

@@ -113,7 +113,7 @@ func TestChatApprovalAsk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunChat failed: %v\nstderr=%s", err, errOut.String())
 	}
-	if !seenDenied.Load() || !strings.Contains(errOut.String(), "[approve] allow bash?") || !strings.Contains(out.String(), "ok-denied") {
+	if !seenDenied.Load() || !strings.Contains(errOut.String(), `[approve] allow bash (command="echo hi")?`) || !strings.Contains(out.String(), "ok-denied") {
 		t.Fatalf("expected interactive denial flow, seenDenied=%v out=%q err=%q", seenDenied.Load(), out.String(), errOut.String())
 	}
 }

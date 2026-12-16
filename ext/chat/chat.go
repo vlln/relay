@@ -194,6 +194,9 @@ func (s *chatSession) watchSignals() func() {
 					continue
 				}
 			}
+			if sig == os.Interrupt {
+				fmt.Fprintln(s.cfg.Out)
+			}
 			s.cancelRun()
 			s.toolWG.Wait()
 			s.reg.Close()
@@ -291,6 +294,7 @@ func (s *chatSession) runPrompt(line string) error {
 				timer := time.NewTimer(delay)
 				select {
 				case <-timer.C:
+					s.resetStreamState()
 					continue
 				case <-tctx.Done():
 					timer.Stop()
@@ -582,6 +586,29 @@ func (s *chatSession) runREPL(isTTY bool) error {
 	return scanner.Err()
 }
 
+func formatApprovalSummary(input map[string]any) string {
+	if len(input) == 0 {
+		return ""
+	}
+	for _, k := range []string{"cmd", "command", "path", "file_path", "url", "pty_id", "job_id", "prompt"} {
+		if v, ok := input[k].(string); ok && strings.TrimSpace(v) != "" {
+			v = strings.Join(strings.Fields(strings.TrimSpace(v)), " ")
+			if len(v) > 80 {
+				v = v[:80] + "..."
+			}
+			return fmt.Sprintf("%s=%q", k, v)
+		}
+	}
+	if b, err := json.Marshal(input); err == nil {
+		str := string(b)
+		if len(str) > 80 {
+			str = str[:80] + "..."
+		}
+		return str
+	}
+	return ""
+}
+
 func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, approvalReqCh chan chan string) runtime.ApprovalFunc {
 	var mu sync.Mutex
 	allowAlways := make(map[string]bool)
@@ -596,7 +623,11 @@ func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, approvalR
 		if already {
 			return true, ""
 		}
-		fmt.Fprintf(s.cfg.ErrOut, "[approve] allow %s? [y/n/always]: ", call.Name)
+		if summary := formatApprovalSummary(call.Input); summary != "" {
+			fmt.Fprintf(s.cfg.ErrOut, "[approve] allow %s (%s)? [y/n/always]: ", call.Name, summary)
+		} else {
+			fmt.Fprintf(s.cfg.ErrOut, "[approve] allow %s? [y/n/always]: ", call.Name)
+		}
 		var ans string
 		if isTTY {
 			replyCh := make(chan string, 1)
