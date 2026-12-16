@@ -59,6 +59,7 @@ func TestSWECorpusReplayAndCompactionInvariants(t *testing.T) {
 	rows := loadSWECorpus(t)
 	prof := testutil.MakeProfile(t, "http://127.0.0.1:9", nil)
 	compactBin := testutil.BuildCompact(t)
+	totalCompactions := 0
 
 	for i, row := range rows {
 		if len(row.Trajectory) < 4 {
@@ -69,23 +70,36 @@ func TestSWECorpusReplayAndCompactionInvariants(t *testing.T) {
 		if err != nil {
 			t.Fatalf("row %d (%s) OpenOrCreate: %v", i, row.InstanceID, err)
 		}
-		log.SetBlobThreshold(4096)
+		log.SetBlobThreshold(512)
 
 		var compactInput strings.Builder
-		var keptIDs []string
+		var pendingCallID string
 		for step, m := range row.Trajectory {
 			if m.Role == "system" || strings.TrimSpace(m.Text) == "" {
 				continue
 			}
-			ent := trace.Entry{
-				Type:    trace.TypeObservation,
-				Source:  trace.SourceUser,
-				Content: []trace.Block{{Type: trace.BlockText, Text: m.Text}},
-			}
+			var ent trace.Entry
 			if m.Role == "ai" {
-				ent.Type = trace.TypeAction
-				ent.Source = ""
-				ent.Usage = &trace.Usage{Input: 150 + step*20, Output: 40}
+				callID := fmt.Sprintf("call_%d_%d", i, step)
+				pendingCallID = callID
+				ent = trace.Entry{
+					Type:    trace.TypeAction,
+					Content: []trace.Block{{Type: trace.BlockToolUse, ID: callID, Name: "bash", Input: map[string]any{"cmd": m.Text}}},
+					Usage:   &trace.Usage{Input: 150 + step*20, Output: 40},
+				}
+			} else if pendingCallID != "" {
+				ent = trace.Entry{
+					Type:    trace.TypeObservation,
+					Source:  trace.SourceTool,
+					Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: pendingCallID, Content: m.Text}},
+				}
+				pendingCallID = ""
+			} else {
+				ent = trace.Entry{
+					Type:    trace.TypeObservation,
+					Source:  trace.SourceUser,
+					Content: []trace.Block{{Type: trace.BlockText, Text: m.Text}},
+				}
 			}
 			committed, err := log.Append(ent)
 			if err != nil {
@@ -94,31 +108,59 @@ func TestSWECorpusReplayAndCompactionInvariants(t *testing.T) {
 			ev, _ := json.Marshal(map[string]any{"type": "trace", "entry": committed[0]})
 			compactInput.Write(ev)
 			compactInput.WriteByte('\n')
-
-			if step == len(row.Trajectory)/2 {
-				keptIDs = append(keptIDs, committed[0].ID)
-				if _, err := log.Append(trace.Entry{
-					Type:        trace.TypeCompaction,
-					Summary:     "midpoint swe compaction",
-					FirstKeptID: committed[0].ID,
-				}); err != nil {
-					t.Fatalf("row %d compaction: %v", i, err)
-				}
-			}
 		}
-		if row.EvalLogs != "" {
-			if _, err := log.Append(trace.Entry{
+		if pendingCallID != "" {
+			committed, err := log.Append(trace.Entry{
 				Type:    trace.TypeObservation,
 				Source:  trace.SourceTool,
-				Content: []trace.Block{{Type: trace.BlockText, Text: row.EvalLogs}},
-			}); err != nil {
-				t.Fatalf("row %d eval_logs Append: %v", i, err)
+				Content: []trace.Block{{Type: trace.BlockToolResult, ToolUseID: pendingCallID, Content: row.EvalLogs + "\ndone"}},
+			})
+			if err != nil {
+				t.Fatalf("row %d final tool_result Append: %v", i, err)
 			}
+			ev, _ := json.Marshal(map[string]any{"type": "trace", "entry": committed[0]})
+			compactInput.Write(ev)
+			compactInput.WriteByte('\n')
 		}
+
+		// Pipe real trajectory trace through relay-compact and apply emitted frames BACK into trace.Log!
+		cmd := exec.Command(compactBin, "--threshold", "1000", "--keep-steps", "3", "--cooldown", "2")
+		cmd.Stdin = strings.NewReader(compactInput.String())
+		var outBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("row %d relay-compact failed: %v", i, err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(outBuf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var frame struct {
+				Type        string `json:"type"`
+				Kind        string `json:"kind"`
+				Summary     string `json:"summary"`
+				FirstKeptID string `json:"first_kept_id"`
+			}
+			if err := json.Unmarshal([]byte(line), &frame); err != nil {
+				t.Fatalf("row %d invalid compact frame %q: %v", i, line, err)
+			}
+			if frame.Type != "append" || frame.Kind != "compaction" || frame.FirstKeptID == "" {
+				t.Fatalf("row %d unexpected compact frame: %+v", i, frame)
+			}
+			if _, err := log.Append(trace.Entry{
+				Type:        trace.TypeCompaction,
+				Summary:     frame.Summary,
+				FirstKeptID: frame.FirstKeptID,
+			}); err != nil {
+				t.Fatalf("row %d append relay-compact frame: %v", i, err)
+			}
+			totalCompactions++
+		}
+
 		activeCount := len(log.ActivePath())
 		_ = log.Close()
 
-		// Cold reopen + CAS hydration projection must succeed with zero errors.
+		// Cold reopen + CAS hydration projection must preserve tool_use / tool_result pairing invariant.
 		reopened, err := trace.Open(sessDir)
 		if err != nil {
 			t.Fatalf("row %d (%s) cold Open: %v", i, row.InstanceID, err)
@@ -130,38 +172,28 @@ func TestSWECorpusReplayAndCompactionInvariants(t *testing.T) {
 		if len(req.Messages) == 0 {
 			t.Fatalf("row %d projected 0 messages", i)
 		}
-		if len(keptIDs) > 0 && len(reopened.ActivePath()) < 2 {
-			t.Fatalf("row %d unexpectedly lost post-compaction entries", i)
+		// Verify strict tool_use -> tool_result pairing invariant after compaction cut!
+		declaredCalls := make(map[string]bool)
+		for _, msg := range req.Messages {
+			for _, b := range msg.Content {
+				if b.Type == trace.BlockToolUse {
+					declaredCalls[b.ID] = true
+				}
+				if b.Type == trace.BlockToolResult && !declaredCalls[b.ToolUseID] {
+					t.Fatalf("row %d (%s) ORPHANED tool_result %q after relay-compact cut!", i, row.InstanceID, b.ToolUseID)
+				}
+			}
 		}
 		_ = reopened.Close()
-
-		// Pipe real trajectory trace through relay-compact and verify valid JSON compaction frames.
-		cmd := exec.Command(compactBin, "--threshold", "1000", "--keep-steps", "4", "--cooldown", "2")
-		cmd.Stdin = strings.NewReader(compactInput.String())
-		var outBuf bytes.Buffer
-		cmd.Stdout = &outBuf
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("row %d relay-compact failed: %v", i, err)
-		}
-		for _, line := range strings.Split(strings.TrimSpace(outBuf.String()), "\n") {
-			if line == "" {
-				continue
-			}
-			var frame map[string]any
-			if err := json.Unmarshal([]byte(line), &frame); err != nil {
-				t.Fatalf("row %d invalid compact frame %q: %v", i, line, err)
-			}
-			if frame["type"] != "append" || frame["kind"] != "compaction" || frame["first_kept_id"] == "" {
-				t.Fatalf("row %d unexpected compact frame: %#v", i, frame)
-			}
-		}
+	}
+	if totalCompactions == 0 {
+		t.Fatalf("expected non-zero compactions across SWE corpus")
 	}
 }
 
 func BenchmarkSWECorpusProject(b *testing.B) {
 	rows := loadSWECorpus(b)
 	prof := mustLoadBenchProfile(b)
-	// Pick the longest trajectory in the sample.
 	best := rows[0]
 	for _, r := range rows[1:] {
 		if len(r.Trajectory) > len(best.Trajectory) {

@@ -47,3 +47,43 @@ func TestRelayCompactCooldownAndPreserveUserTurn(t *testing.T) {
 		t.Fatalf("expected first_kept_id to preserve preceding user observation (u2, u4), got %v and %v", emitted[0]["first_kept_id"], emitted[1]["first_kept_id"])
 	}
 }
+
+func TestRelayCompactSingleTurnToolLoopCompaction(t *testing.T) {
+	compactBin := testutil.BuildCompact(t)
+
+	// Single user prompt followed by 8 consecutive tool_use + tool_result pairs crossing threshold=100.
+	// With --keep-steps 2 --cooldown 1, relay-compact must still compact prior tool pairs
+	// and anchor first_kept_id on a tool_use action (never a tool_result).
+	var lines []string
+	lines = append(lines, `{"type":"trace","entry":{"type":"observation","id":"u1","source":"user","content":[{"type":"text","text":"fix all bugs"}]}}`)
+	for i := 1; i <= 8; i++ {
+		lines = append(lines, fmt.Sprintf(`{"type":"trace","entry":{"type":"action","id":"a%d","content":[{"type":"tool_use","id":"c%d","name":"bash","input":{"cmd":"echo %d"}}],"usage":{"input":%d,"output":10}}}`, i, i, i, i*30))
+		lines = append(lines, fmt.Sprintf(`{"type":"trace","entry":{"type":"observation","id":"r%d","source":"tool","content":[{"type":"tool_result","tool_use_id":"c%d","content":"ok"}]}}`, i, i))
+	}
+	cmd := exec.Command(compactBin, "--threshold", "100", "--keep-steps", "2", "--cooldown", "1")
+	cmd.Stdin = strings.NewReader(strings.Join(lines, "\n") + "\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("relay-compact failed: %v\n%s", err, string(out))
+	}
+	var emitted []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("bad json: %v", err)
+		}
+		emitted = append(emitted, m)
+	}
+	if len(emitted) == 0 {
+		t.Fatalf("expected mid-tool-loop compaction frames, got 0")
+	}
+	for idx, f := range emitted {
+		fk, _ := f["first_kept_id"].(string)
+		if !strings.HasPrefix(fk, "a") {
+			t.Fatalf("frame %d first_kept_id=%q must point to tool_use action (a*), not tool_result", idx, fk)
+		}
+	}
+}
