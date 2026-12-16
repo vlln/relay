@@ -1,8 +1,8 @@
 // Package driver provides a reusable Layer 1 turn-execution seam over Layer 0
 // (pkg/relay.Engine) with zero third-party dependencies and zero UI coupling.
 //
-// It handles:
-//   - Non-blocking egress consumption with slow-delta coalescing
+// Layer 0's egressPump already provides non-blocking FIFO delivery with
+// block-aware delta coalescing; Driver layers on:
 //   - Tool-use loop execution with iteration cap
 //   - Exponential backoff retries honoring HTTP Retry-After (Event.RetryAfterMs)
 //   - Bounded single-attempt compact_retry on context-length overflow
@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"relay/pkg/relay"
@@ -104,32 +105,35 @@ type TurnResult struct {
 	Err            *TurnError
 }
 
+type activeStep struct {
+	cb      TurnCallbacks
+	textBuf *strings.Builder
+	usage   *relay.Usage
+	lastErr *TurnError
+	done    chan relay.Event
+}
+
 // Driver orchestrates single-session turns over a Layer 0 pkg/relay.Engine.
 type Driver struct {
-	eng      *relay.Engine
-	tools    ToolExecutor
-	compact  CompactFunc
-	retry    RetryPolicy
+	eng     *relay.Engine
+	tools   ToolExecutor
+	compact CompactFunc
+	retry   RetryPolicy
 
 	turnMu  sync.Mutex
 	stateMu sync.Mutex
 	gen     uint64
 	cancel  context.CancelFunc
-	queue   *eventQueue
+	step    atomic.Pointer[activeStep]
 }
 
 // Open opens a Layer 0 Engine and wraps it in a Layer 1 Driver.
 func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
-	d := &Driver{
-		tools:    opts.Tools,
-		compact:  opts.Compact,
-		retry:    opts.Retry,
-		queue:    newEventQueue(256),
-	}
+	d := &Driver{tools: opts.Tools, compact: opts.Compact, retry: opts.Retry}
 	eng, ready, err := relay.Open(relay.OpenOptions{
 		ProfileDir: opts.ProfileDir,
 		SessionDir: opts.SessionDir,
-		Egress:     relay.SinkFunc(d.queue.push),
+		Egress:     relay.SinkFunc(d.onEvent),
 	})
 	if err != nil {
 		return nil, relay.ReadyInfo{}, err
@@ -138,8 +142,7 @@ func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
 	return d, ready, nil
 }
 
-// Engine returns the underlying Layer 0 Engine for direct narrow-waist operations
-// (AppendObservation, AppendCompaction, Header, ActivePath, ReadBlob, etc.).
+// Engine returns the underlying Layer 0 Engine for direct narrow-waist operations.
 func (d *Driver) Engine() *relay.Engine { return d.eng }
 
 func (d *Driver) bumpAndAbort() {
@@ -159,8 +162,7 @@ func (d *Driver) Close() {
 	d.eng.Close()
 }
 
-// RecoverPendingTools resolves any dangling tool_use blocks on the active leaf
-// (e.g., after a crash or restart) by executing them via Tools and appending tool_result.
+// RecoverPendingTools resolves any dangling tool_use blocks on the active leaf.
 func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
@@ -174,17 +176,58 @@ func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 	return len(pending), nil
 }
 
-// Reset implements a non-blocking reset fence: it immediately cancels any in-flight
-// turn and aborts Layer 0 streaming, waits for the aborted worker to exit, and
-// atomically checks out a fresh root branch via Checkout(nil). An in-flight turn
-// cannot resurrect the reset branch.
+// Reset implements a non-blocking reset fence: cancels any in-flight turn, aborts
+// Layer 0 streaming, waits for idle, and checks out a fresh root branch.
 func (d *Driver) Reset() (*string, string, error) {
 	d.bumpAndAbort()
 	d.eng.WaitIdle()
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
-	d.queue.reset()
 	return d.eng.Checkout(nil)
+}
+
+func (d *Driver) onEvent(ev relay.Event) {
+	st := d.step.Load()
+	if st == nil {
+		return
+	}
+	switch ev.Type {
+	case "delta":
+		if ev.BlockType == "text" && ev.Text != "" {
+			st.textBuf.WriteString(ev.Text)
+		}
+		if st.cb.OnDelta != nil {
+			st.cb.OnDelta(ev)
+		}
+	case "trace":
+		if ev.Entry != nil && ev.Entry.Usage != nil {
+			u := ev.Entry.Usage
+			st.usage.Input += u.Input
+			st.usage.Output += u.Output
+			st.usage.CacheRead += u.CacheRead
+			st.usage.CacheWrite += u.CacheWrite
+			st.usage.TotalTokens += u.TotalTokens
+		}
+		if st.cb.OnTrace != nil {
+			st.cb.OnTrace(ev)
+		}
+	case "error":
+		st.lastErr = &TurnError{
+			Code:            ev.Code,
+			Message:         ev.Message,
+			Retryable:       ev.Retryable,
+			RetryAfterMs:    ev.RetryAfterMs,
+			ContextOverflow: IsContextOverflow(ev.Code, ev.Message),
+		}
+		if st.cb.OnError != nil {
+			st.cb.OnError(ev)
+		}
+	case "turn_end":
+		select {
+		case st.done <- ev:
+		default:
+		}
+	}
 }
 
 // RunTurn drives the Layer 0 Engine until completion, abort, reset, max_iterations,
@@ -199,6 +242,7 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 	d.cancel = tcancel
 	d.stateMu.Unlock()
 	defer func() {
+		d.step.Store(nil)
 		d.stateMu.Lock()
 		if d.gen == myGen {
 			d.cancel = nil
@@ -245,58 +289,22 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 			return r, err
 		}
 
-		d.queue.reset()
+		st := &activeStep{cb: opts.Callbacks, textBuf: &textBuf, usage: &res.Usage, done: make(chan relay.Event, 1)}
+		d.step.Store(st)
 		d.eng.Run()
 
-		var lastErr *TurnError
 		var endEv relay.Event
-		for {
-			ev, ok := d.queue.pop(tctx)
-			if !ok {
-				d.eng.Abort()
-				d.eng.WaitIdle()
-				if r, err, stop := interrupted(); stop {
-					return r, err
-				}
-				return finish("aborted", nil, tctx.Err())
+		select {
+		case endEv = <-st.done:
+			d.step.Store(nil)
+		case <-tctx.Done():
+			d.eng.Abort()
+			d.eng.WaitIdle()
+			d.step.Store(nil)
+			if r, err, stop := interrupted(); stop {
+				return r, err
 			}
-			switch ev.Type {
-			case "delta":
-				if ev.BlockType == "text" && ev.Text != "" {
-					textBuf.WriteString(ev.Text)
-				}
-				if opts.Callbacks.OnDelta != nil {
-					opts.Callbacks.OnDelta(ev)
-				}
-			case "trace":
-				if ev.Entry != nil && ev.Entry.Usage != nil {
-					u := ev.Entry.Usage
-					res.Usage.Input += u.Input
-					res.Usage.Output += u.Output
-					res.Usage.CacheRead += u.CacheRead
-					res.Usage.CacheWrite += u.CacheWrite
-					res.Usage.TotalTokens += u.TotalTokens
-				}
-				if opts.Callbacks.OnTrace != nil {
-					opts.Callbacks.OnTrace(ev)
-				}
-			case "error":
-				lastErr = &TurnError{
-					Code:            ev.Code,
-					Message:         ev.Message,
-					Retryable:       ev.Retryable,
-					RetryAfterMs:    ev.RetryAfterMs,
-					ContextOverflow: IsContextOverflow(ev.Code, ev.Message),
-				}
-				if opts.Callbacks.OnError != nil {
-					opts.Callbacks.OnError(ev)
-				}
-			case "turn_end":
-				endEv = ev
-			}
-			if ev.Type == "turn_end" {
-				break
-			}
+			return finish("aborted", nil, tctx.Err())
 		}
 
 		res.ActiveLeafID = endEv.ActiveLeafID
@@ -306,6 +314,7 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 
 		switch endEv.Status {
 		case "error":
+			lastErr := st.lastErr
 			if lastErr == nil {
 				msg := "unknown error"
 				if endEv.Error != nil && *endEv.Error != "" {
@@ -378,12 +387,7 @@ func (d *Driver) execTools(ctx context.Context, calls []relay.Block) []relay.Blo
 	}
 	out := make([]relay.Block, len(calls))
 	for i, c := range calls {
-		out[i] = relay.Block{
-			Type:      "tool_result",
-			ToolUseID: c.ID,
-			Content:   "no tool executor configured",
-			IsError:   true,
-		}
+		out[i] = relay.Block{Type: "tool_result", ToolUseID: c.ID, Content: "no tool executor configured", IsError: true}
 	}
 	return out
 }
@@ -456,74 +460,4 @@ func SleepContext(ctx context.Context, d time.Duration) bool {
 	case <-ctx.Done():
 		return false
 	}
-}
-
-// eventQueue is a non-blocking, lock-safe queue that never drops control events
-// (trace, error, turn_end) and coalesces adjacent text/thinking deltas when the
-// consumer falls behind deltaCap.
-type eventQueue struct {
-	mu       sync.Mutex
-	items    []relay.Event
-	deltaCap int
-	notify   chan struct{}
-}
-
-func newEventQueue(deltaCap int) *eventQueue {
-	if deltaCap <= 0 {
-		deltaCap = 256
-	}
-	return &eventQueue{deltaCap: deltaCap, notify: make(chan struct{}, 1)}
-}
-
-func (q *eventQueue) push(ev relay.Event) {
-	q.mu.Lock()
-	if ev.Type == "delta" && (ev.BlockType == "text" || ev.BlockType == "thinking") && len(q.items) >= q.deltaCap {
-		if n := len(q.items); n > 0 && q.items[n-1].Type == "delta" && q.items[n-1].BlockType == ev.BlockType && sameBlockIndex(q.items[n-1].BlockIndex, ev.BlockIndex) {
-			q.items[n-1].Text += ev.Text
-			q.mu.Unlock()
-			return
-		}
-	}
-	q.items = append(q.items, ev)
-	q.mu.Unlock()
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
-}
-
-func (q *eventQueue) pop(ctx context.Context) (relay.Event, bool) {
-	for {
-		q.mu.Lock()
-		if len(q.items) > 0 {
-			ev := q.items[0]
-			q.items[0] = relay.Event{}
-			q.items = q.items[1:]
-			if len(q.items) == 0 {
-				q.items = q.items[:0]
-			}
-			q.mu.Unlock()
-			return ev, true
-		}
-		q.mu.Unlock()
-
-		select {
-		case <-q.notify:
-		case <-ctx.Done():
-			return relay.Event{}, false
-		}
-	}
-}
-
-func (q *eventQueue) reset() {
-	q.mu.Lock()
-	q.items = q.items[:0]
-	q.mu.Unlock()
-}
-
-func sameBlockIndex(a, b *int) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
 }
