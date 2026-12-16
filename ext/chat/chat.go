@@ -890,14 +890,10 @@ func (o *compactOperator) drainFrames(wait time.Duration) []map[string]any {
 		case f := <-o.frames:
 			out = append(out, f)
 		case <-o.pong:
-			for {
-				select {
-				case f := <-o.frames:
-					out = append(out, f)
-				default:
-					return out
-				}
+			for len(o.frames) > 0 {
+				out = append(out, <-o.frames)
 			}
+			return out
 		case <-timer.C:
 			return out
 		}
@@ -979,13 +975,8 @@ func printSessionTree(out io.Writer, sessionDir string) {
 	}
 	defer l.Close()
 	hdr := l.Header()
-	activeBranch := l.ActiveBranch()
-	activeLeaf := l.ActiveLeafID()
-	leafLabel := activeLeaf
-	if leafLabel == "" {
-		leafLabel = "root"
-	}
-	fmt.Fprintf(out, "[tree] session=%s active_branch=%s active_leaf=%s\n", hdr.ID, activeBranch, leafLabel)
+	activeBranch, activeLeaf := l.ActiveBranch(), l.ActiveLeafID()
+	fmt.Fprintf(out, "[tree] session=%s active_branch=%s active_leaf=%s\n", hdr.ID, activeBranch, fallbackStr(activeLeaf, "root"))
 
 	branches := make([]string, 0, len(hdr.Branches))
 	for b := range hdr.Branches {
@@ -1069,29 +1060,9 @@ func expandPromptRefs(line, workDir string) []trace.Block {
 		if !strings.HasPrefix(tok, "@") || len(tok) < 2 {
 			continue
 		}
-		cand := strings.Trim(tok[1:], `"'`)
-		if cand == "" {
-			continue
-		}
-		resolveRef := func(c string) (string, os.FileInfo, bool) {
-			r := c
-			if !filepath.IsAbs(r) {
-				r = filepath.Join(workDir, c)
-			}
-			inf, err := os.Stat(r)
-			return r, inf, err == nil && !inf.IsDir()
-		}
-		resolved, info, ok := resolveRef(cand)
+		cand, resolved, info, ok := resolvePromptFile(workDir, strings.Trim(tok[1:], `"'`))
 		if !ok {
-			trimmed := strings.TrimRight(strings.TrimLeft(cand, "(["), ".,;:!?)]")
-			if trimmed == "" {
-				continue
-			}
-			resolved, info, ok = resolveRef(trimmed)
-			if !ok {
-				continue
-			}
-			cand = trimmed
+			continue
 		}
 		absRes, err := filepath.Abs(resolved)
 		if err != nil {
@@ -1102,28 +1073,44 @@ func expandPromptRefs(line, workDir string) []trace.Block {
 		}
 		seen[absRes] = true
 		mime := imageMIMEByExt[strings.ToLower(filepath.Ext(resolved))]
-		const maxImageBytes, maxInlineTextBytes = 10 * 1024 * 1024, 64 * 1024
-		if mime != "" && info.Size() > maxImageBytes {
-			blocks = append(blocks, omittedRefBlock(cand, info.Size(), "image exceeds 10MiB"))
-			continue
+		maxBytes, reason := int64(64*1024), "exceeds 64KiB; use read_file"
+		if mime != "" {
+			maxBytes, reason = 10*1024*1024, "image exceeds 10MiB"
 		}
-		if mime == "" && info.Size() > maxInlineTextBytes {
-			blocks = append(blocks, omittedRefBlock(cand, info.Size(), "exceeds 64KiB; use read_file"))
+		if info.Size() > maxBytes {
+			blocks = append(blocks, omittedRefBlock(cand, info.Size(), reason))
 			continue
 		}
 		data, err := os.ReadFile(resolved)
 		if err != nil {
 			continue
 		}
-		if mime != "" {
+		switch {
+		case mime != "":
 			blocks = append(blocks, trace.Block{Type: trace.BlockMedia, MediaType: mime, Data: base64.StdEncoding.EncodeToString(data), Label: cand})
-		} else if !utf8.Valid(data) {
+		case !utf8.Valid(data):
 			blocks = append(blocks, omittedRefBlock(cand, int64(len(data)), "binary file"))
-		} else {
+		default:
 			blocks = append(blocks, trace.Block{Type: trace.BlockText, Text: fmt.Sprintf("<file path=%q>\n%s\n</file>", cand, string(data))})
 		}
 	}
 	return blocks
+}
+
+func resolvePromptFile(workDir, cand string) (string, string, os.FileInfo, bool) {
+	for _, c := range []string{cand, strings.TrimRight(strings.TrimLeft(cand, "(["), ".,;:!?)]")} {
+		if c == "" {
+			continue
+		}
+		r := c
+		if !filepath.IsAbs(r) {
+			r = filepath.Join(workDir, c)
+		}
+		if inf, err := os.Stat(r); err == nil && !inf.IsDir() {
+			return c, r, inf, true
+		}
+	}
+	return "", "", nil, false
 }
 
 func printSessions(out io.Writer, currentSessionDir string) {
@@ -1146,4 +1133,11 @@ func printSessions(out io.Writer, currentSessionDir string) {
 		}
 		fmt.Fprintf(out, "  %s %s (%s)\n", mark, it.Name, it.ModTime.Format("2006-01-02 15:04:05"))
 	}
+}
+
+func fallbackStr(v, def string) string {
+	if v != "" {
+		return v
+	}
+	return def
 }

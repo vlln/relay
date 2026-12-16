@@ -147,21 +147,20 @@ func (s *acpServer) callClient(ctx context.Context, method string, params any) (
 	s.pendMu.Lock()
 	s.pending[idKey] = ch
 	s.pendMu.Unlock()
-
-	rawParams, _ := json.Marshal(params)
-	if err := s.writeMsg(jsonRPCMsg{JSONRPC: "2.0", ID: idRaw, Method: method, Params: rawParams}); err != nil {
+	defer func() {
 		s.pendMu.Lock()
 		delete(s.pending, idKey)
 		s.pendMu.Unlock()
+	}()
+
+	rawParams, _ := json.Marshal(params)
+	if err := s.writeMsg(jsonRPCMsg{JSONRPC: "2.0", ID: idRaw, Method: method, Params: rawParams}); err != nil {
 		return jsonRPCMsg{}, err
 	}
 	select {
 	case resp := <-ch:
 		return resp, nil
 	case <-ctx.Done():
-		s.pendMu.Lock()
-		delete(s.pending, idKey)
-		s.pendMu.Unlock()
 		return jsonRPCMsg{}, ctx.Err()
 	}
 }
@@ -505,11 +504,7 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 			case trace.BlockToolUse:
 				s.sendToolCall(p.SessionID, b.ID, b.Name, "pending", b.Input)
 			case trace.BlockToolResult:
-				st := "completed"
-				if b.IsError {
-					st = "failed"
-				}
-				s.sendToolText(p.SessionID, b.ToolUseID, st, b.Content)
+				s.sendToolText(p.SessionID, b.ToolUseID, toolStatus(b.IsError), b.Content)
 			}
 		}
 	}
@@ -615,11 +610,7 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		}
 		results, aborted := sess.reg.Execute(tctx, end.PendingToolUses, approve, onProgress)
 		for _, r := range results {
-			st := "completed"
-			if r.IsError {
-				st = "failed"
-			}
-			s.sendToolText(sess.id, r.ToolUseID, st, r.Content)
+			s.sendToolText(sess.id, r.ToolUseID, toolStatus(r.IsError), r.Content)
 		}
 		if err := sess.rpc.AppendTool(results); err != nil {
 			s.sendError(id, -32000, err.Error())
@@ -648,24 +639,34 @@ func (s *acpServer) handleSessionCancel(params json.RawMessage) {
 	}
 }
 
-func (s *acpServer) cancelAllActive() {
+func toolStatus(isErr bool) string {
+	if isErr {
+		return "failed"
+	}
+	return "completed"
+}
+
+func (s *acpServer) snapshotSessions(clear bool) []*acpSession {
 	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
 	all := make([]*acpSession, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		all = append(all, sess)
 	}
-	s.sessMu.Unlock()
-	for _, sess := range all {
+	if clear {
+		s.sessions = make(map[string]*acpSession)
+	}
+	return all
+}
+
+func (s *acpServer) cancelAllActive() {
+	for _, sess := range s.snapshotSessions(false) {
 		sess.abort()
 	}
 }
 
 func (s *acpServer) closeAll() {
-	s.sessMu.Lock()
-	all := s.sessions
-	s.sessions = make(map[string]*acpSession)
-	s.sessMu.Unlock()
-	for _, sess := range all {
+	for _, sess := range s.snapshotSessions(true) {
 		sess.reg.Close()
 		sess.rpc.Stop()
 	}
