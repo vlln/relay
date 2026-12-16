@@ -190,7 +190,7 @@ func parseRetryAfter(v string) time.Duration {
 	}
 	if t, err := http.ParseTime(v); err == nil {
 		if d := time.Until(t); d > 0 {
-			return d
+			return min(d, 24*time.Hour)
 		}
 	}
 	return 0

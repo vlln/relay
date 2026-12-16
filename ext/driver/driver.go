@@ -443,7 +443,13 @@ func IsContextOverflow(code, msg string) bool {
 
 // RetryDelay computes exponential backoff honoring an optional HTTP Retry-After hint (ms).
 func RetryDelay(base, maxDelay time.Duration, attempt, retryAfterMs int) time.Duration {
+	if maxDelay <= 0 {
+		return 0
+	}
 	delay := base
+	if delay <= 0 {
+		delay = maxDelay
+	}
 	for i := 0; i < attempt && delay < maxDelay; i++ {
 		if delay > maxDelay/2 {
 			delay = maxDelay
@@ -451,16 +457,16 @@ func RetryDelay(base, maxDelay time.Duration, attempt, retryAfterMs int) time.Du
 		}
 		delay *= 2
 	}
-	if delay > maxDelay || delay <= 0 {
+	if delay > maxDelay {
 		delay = maxDelay
 	}
 	if retryAfterMs > 0 {
-		if ra := time.Duration(retryAfterMs) * time.Millisecond; ra > delay {
+		maxMs := int64(maxDelay / time.Millisecond)
+		if int64(retryAfterMs) >= maxMs {
+			delay = maxDelay
+		} else if ra := time.Duration(retryAfterMs) * time.Millisecond; ra > delay {
 			delay = ra
 		}
-	}
-	if delay > maxDelay {
-		delay = maxDelay
 	}
 	return delay
 }
