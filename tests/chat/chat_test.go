@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"relay/tests/boundary/testutil"
+	"relay/tests/testutil"
 	"strings"
 	"sync/atomic"
 	"testing"

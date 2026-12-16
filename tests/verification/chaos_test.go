@@ -19,7 +19,7 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/provider"
 	"relay/internal/trace"
-	"relay/tests/boundary/testutil"
+	"relay/tests/testutil"
 )
 
 // Probe 6: Multi-session randomized chaos (append/run/abort/checkout) + goroutine leak assertion.
@@ -175,10 +175,10 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	tmp := t.TempDir()
 	relayBin := filepath.Join(tmp, "relay")
 	toolBin := filepath.Join(tmp, "relay-tool-shell")
-	if out, err := exec.Command("go", "build", "-o", relayBin, "../../../cmd/relay").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
 		t.Fatalf("build relay: %v\n%s", err, out)
 	}
-	if out, err := exec.Command("go", "build", "-o", toolBin, "../../../ext/relay-tool-shell").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", toolBin, "../../ext/relay-tool-shell").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-tool-shell: %v\n%s", err, out)
 	}
 
@@ -270,7 +270,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 func TestMultiProcessSessionLockAndSIGKILLRelease(t *testing.T) {
 	tmp := t.TempDir()
 	relayBin := filepath.Join(tmp, "relay")
-	if out, err := exec.Command("go", "build", "-o", relayBin, "../../../cmd/relay").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
 		t.Fatalf("build relay: %v\n%s", err, out)
 	}
 

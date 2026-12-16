@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"relay/tests/boundary/testutil"
+	"relay/tests/testutil"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,10 +21,10 @@ func TestRelayACPEndToEndPermissionAllowRejectBusyAndEOF(t *testing.T) {
 	tmp := t.TempDir()
 	relayBin := filepath.Join(tmp, "relay")
 	acpBin := filepath.Join(tmp, "relay-acp")
-	if out, err := exec.Command("go", "build", "-o", relayBin, "../../../cmd/relay").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
 		t.Fatalf("build relay: %v\n%s", err, string(out))
 	}
-	if out, err := exec.Command("go", "build", "-o", acpBin, "../../../ext/relay-acp").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", acpBin, "../../ext/relay-acp").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-acp: %v\n%s", err, string(out))
 	}
 
@@ -219,7 +219,7 @@ func TestRelayACPSessionLoadFSDelegationAndMCPServers(t *testing.T) {
 	relayBin := filepath.Join(tmp, "relay")
 	mcpBin := filepath.Join(tmp, "relay-mcp")
 	acpBin := filepath.Join(tmp, "relay-acp")
-	for _, b := range [][2]string{{relayBin, "../../../cmd/relay"}, {mcpBin, "../../../ext/relay-mcp"}, {acpBin, "../../../ext/relay-acp"}} {
+	for _, b := range [][2]string{{relayBin, "../../cmd/relay"}, {mcpBin, "../../ext/relay-mcp"}, {acpBin, "../../ext/relay-acp"}} {
 		if out, err := exec.Command("go", "build", "-o", b[0], b[1]).CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", b[1], err, string(out))
 		}
@@ -442,7 +442,7 @@ func TestRelayACPDynamicMCPToolsDeclaredToLLM(t *testing.T) {
 	relayBin := filepath.Join(tmp, "relay")
 	mcpBin := filepath.Join(tmp, "relay-mcp")
 	acpBin := filepath.Join(tmp, "relay-acp")
-	for _, b := range [][2]string{{relayBin, "../../../cmd/relay"}, {mcpBin, "../../../ext/relay-mcp"}, {acpBin, "../../../ext/relay-acp"}} {
+	for _, b := range [][2]string{{relayBin, "../../cmd/relay"}, {mcpBin, "../../ext/relay-mcp"}, {acpBin, "../../ext/relay-acp"}} {
 		if out, err := exec.Command("go", "build", "-o", b[0], b[1]).CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", b[1], err, string(out))
 		}

@@ -24,7 +24,7 @@ func TestRelayMCPBridgeListCallAndSoftCancel(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	mcpBin := filepath.Join(tmp, "relay-mcp")
-	build := exec.Command("go", "build", "-o", mcpBin, "../../../ext/relay-mcp")
+	build := exec.Command("go", "build", "-o", mcpBin, "../../ext/relay-mcp")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build relay-mcp: %v\n%s", err, string(out))
 	}
@@ -146,7 +146,7 @@ for line in sys.stdin:
 func TestRelayMCPStreamableHTTPJSONAndSSE(t *testing.T) {
 	tmp := t.TempDir()
 	mcpBin := filepath.Join(tmp, "relay-mcp")
-	if out, err := exec.Command("go", "build", "-o", mcpBin, "../../../ext/relay-mcp").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", mcpBin, "../../ext/relay-mcp").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-mcp: %v\n%s", err, string(out))
 	}
 

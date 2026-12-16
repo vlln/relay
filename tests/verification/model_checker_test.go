@@ -15,7 +15,7 @@ import (
 	"relay/internal/profile"
 	"relay/internal/provider"
 	"relay/internal/trace"
-	"relay/tests/boundary/testutil"
+	"relay/tests/testutil"
 )
 
 // TestLayer0StatefulModelChecker runs a randomized stateful property-based model checker

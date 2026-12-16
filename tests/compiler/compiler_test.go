@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"relay/tests/boundary/testutil"
+	"relay/tests/testutil"
 	"strings"
 	"sync"
 	"sync/atomic"

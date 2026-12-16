@@ -21,7 +21,7 @@ import (
 	"relay/internal/profile"
 	"relay/internal/provider"
 	"relay/internal/trace"
-	"relay/tests/boundary/testutil"
+	"relay/tests/testutil"
 )
 
 // Probe 1: 120 iterations of concurrent append+run right at the turn-completion boundary.

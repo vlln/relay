@@ -38,7 +38,7 @@ func BuildBinary(t *testing.T, relPkg string) string {
 		binDir = dir
 	}
 	outPath := filepath.Join(binDir, filepath.Base(relPkg))
-	cmd := exec.Command("go", "build", "-o", outPath, "../../../"+relPkg)
+	cmd := exec.Command("go", "build", "-o", outPath, "../../"+relPkg)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s failed: %v\n%s", relPkg, err, string(out))
 	}

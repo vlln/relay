@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
-	"relay/tests/boundary/testutil"
+	"relay/tests/testutil"
 	"strings"
 	"sync/atomic"
 	"testing"
