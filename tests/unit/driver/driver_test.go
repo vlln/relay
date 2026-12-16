@@ -389,3 +389,58 @@ func TestRetryDelayNeverOverflowsOnLargeAttempt(t *testing.T) {
 		t.Fatalf("expected huge RetryAfterMs to clamp to %v, got %v", maxD, got)
 	}
 }
+
+func TestDriverAbortPendingToolsDoesNotReexecute(t *testing.T) {
+	var calls atomic.Int32
+	var seenBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if calls.Add(1) == 1 {
+			writeOpenAIToolCallJSON(w, "tc_abort_1", "echo", `{"msg":"boom"}`)
+			return
+		}
+		seenBody = string(raw)
+		writeOpenAIStopJSON(w, "aborted_cleanly")
+	}))
+	defer srv.Close()
+
+	var executed atomic.Int32
+	drv, _, err := driver.Open(driver.OpenOptions{
+		ProfileDir: writeOpenAIProfile(t, srv.URL),
+		SessionDir: filepath.Join(t.TempDir(), "sess"),
+		Tools: func(_ context.Context, _ []relay.Block) []relay.Block {
+			executed.Add(1)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+
+	if _, err := drv.Engine().AppendObservation("user", false, []relay.Block{{Type: "text", Text: "go"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Run a single L0 step to persist a dangling tool_use without executing tools (simulating crash mid-tool).
+	drv.Engine().Run()
+	drv.Engine().WaitIdle()
+
+	n, err := drv.AbortPendingTools("interrupted by crash")
+	if err != nil || n != 1 {
+		t.Fatalf("expected AbortPendingTools to resolve 1 tool, got n=%d err=%v", n, err)
+	}
+	if executed.Load() != 0 {
+		t.Fatalf("AbortPendingTools must never invoke tool executor, got %d calls", executed.Load())
+	}
+	if len(drv.Engine().PendingToolUses()) != 0 {
+		t.Fatalf("expected 0 pending tools after AbortPendingTools")
+	}
+
+	res, err := drv.RunTurn(context.Background(), driver.TurnOptions{})
+	if err != nil || res.Status != "completed" || res.Text != "aborted_cleanly" {
+		t.Fatalf("expected completed 'aborted_cleanly', got res=%+v err=%v", res, err)
+	}
+	if !strings.Contains(seenBody, "tc_abort_1") || !strings.Contains(seenBody, "interrupted by crash") {
+		t.Fatalf("expected synthetic error tool_result in next request, got:\n%s", seenBody)
+	}
+}

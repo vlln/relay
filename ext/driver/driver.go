@@ -162,7 +162,9 @@ func (d *Driver) Close() {
 	d.eng.Close()
 }
 
-// RecoverPendingTools resolves any dangling tool_use blocks on the active leaf.
+// RecoverPendingTools re-executes any dangling tool_use blocks on the active leaf.
+// Only use for idempotent tool executors; for general hosts after a crash/restart,
+// prefer AbortPendingTools to avoid replaying side-effecting or poison-pill tools.
 func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
@@ -171,6 +173,24 @@ func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	if _, err := d.eng.AppendObservation("tool", false, d.execTools(ctx, pending)); err != nil {
+		return 0, err
+	}
+	return len(pending), nil
+}
+
+// AbortPendingTools pairs any dangling tool_use blocks on the active leaf with
+// synthetic error tool_result blocks without re-executing them.
+func (d *Driver) AbortPendingTools(reason string) (int, error) {
+	d.turnMu.Lock()
+	defer d.turnMu.Unlock()
+	pending := d.eng.PendingToolUses()
+	if len(pending) == 0 {
+		return 0, nil
+	}
+	if reason == "" {
+		reason = "tool execution interrupted before completion"
+	}
+	if _, err := d.eng.AppendObservation("tool", false, toolErrorResults(pending, reason)); err != nil {
 		return 0, err
 	}
 	return len(pending), nil
@@ -385,9 +405,13 @@ func (d *Driver) execTools(ctx context.Context, calls []relay.Block) []relay.Blo
 	if d.tools != nil {
 		return d.tools(ctx, calls)
 	}
+	return toolErrorResults(calls, "no tool executor configured")
+}
+
+func toolErrorResults(calls []relay.Block, msg string) []relay.Block {
 	out := make([]relay.Block, len(calls))
 	for i, c := range calls {
-		out[i] = relay.Block{Type: "tool_result", ToolUseID: c.ID, Content: "no tool executor configured", IsError: true}
+		out[i] = relay.Block{Type: "tool_result", ToolUseID: c.ID, Content: msg, IsError: true}
 	}
 	return out
 }
