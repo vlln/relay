@@ -638,22 +638,7 @@ func startCompactOperator(threshold, keepSteps int) *compactOperator {
 	if threshold <= 0 {
 		return nil
 	}
-	bin := os.Getenv("RELAY_COMPACT")
-	if bin == "" {
-		if exe, err := os.Executable(); err == nil {
-			cand := filepath.Join(filepath.Dir(exe), "relay-compact")
-			if _, err := os.Stat(cand); err == nil {
-				bin = cand
-			}
-		}
-	}
-	if bin == "" {
-		if _, err := os.Stat(filepath.Join("bin", "relay-compact")); err == nil {
-			bin = filepath.Join("bin", "relay-compact")
-		} else if p, err := exec.LookPath("relay-compact"); err == nil {
-			bin = p
-		}
-	}
+	bin := runtime.FindExtBinary("RELAY_COMPACT", "relay-compact")
 	if bin == "" {
 		return nil
 	}

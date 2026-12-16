@@ -713,7 +713,7 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 
 	stopReason := "end_turn"
 	for {
-		if err := sess.rpc.Send(map[string]any{"type": "run"}); err != nil {
+		if err := sess.rpc.Run(); err != nil {
 			s.sendError(id, -32000, err.Error())
 			return
 		}
@@ -749,18 +749,18 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 			}
 			return allowed, reason
 		}
-		onProgress := func(callID, name, chunk string) {
-			if chunk == "" {
-				return
-			}
+		sendToolText := func(callID, status, txt string) {
 			s.sendUpdate(sess.id, map[string]any{
 				"sessionUpdate": "tool_call_update",
 				"toolCallId":    callID,
-				"status":        "in_progress",
-				"content": []map[string]any{
-					{"type": "content", "content": map[string]any{"type": "text", "text": chunk}},
-				},
+				"status":        status,
+				"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": txt}}},
 			})
+		}
+		onProgress := func(callID, name, chunk string) {
+			if chunk != "" {
+				sendToolText(callID, "in_progress", chunk)
+			}
 		}
 		results, aborted := sess.reg.Execute(tctx, end.PendingToolUses, approve, onProgress)
 		for _, r := range results {
@@ -768,16 +768,9 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 			if r.IsError {
 				st = "failed"
 			}
-			s.sendUpdate(sess.id, map[string]any{
-				"sessionUpdate": "tool_call_update",
-				"toolCallId":    r.ToolUseID,
-				"status":        st,
-				"content": []map[string]any{
-					{"type": "content", "content": map[string]any{"type": "text", "text": r.Content}},
-				},
-			})
+			sendToolText(r.ToolUseID, st, r.Content)
 		}
-		if err := sess.rpc.Send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
+		if err := sess.rpc.AppendTool(results); err != nil {
 			s.sendError(id, -32000, err.Error())
 			return
 		}
@@ -808,7 +801,7 @@ func (s *acpServer) handleSessionCancel(params json.RawMessage) {
 	if tc != nil {
 		tc()
 	}
-	_ = sess.rpc.Send(map[string]any{"type": "abort"})
+	_ = sess.rpc.Abort()
 }
 
 func (s *acpServer) cancelAllActive() {
@@ -825,7 +818,7 @@ func (s *acpServer) cancelAllActive() {
 		if tc != nil {
 			tc()
 		}
-		_ = sess.rpc.Send(map[string]any{"type": "abort"})
+		_ = sess.rpc.Abort()
 	}
 }
 

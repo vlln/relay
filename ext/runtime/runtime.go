@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"relay/ext/toolschema"
 	"relay/internal/trace"
 )
 
@@ -105,98 +106,69 @@ func (r *Registry) RegisterDefaults(defaultTimeout time.Duration, profileDir, wo
 	}
 }
 
-// RegisterDefaultShell locates ext/relay-tool-shell (via RELAY_TOOL_SHELL, sibling binary,
-// ./bin/relay-tool-shell, or PATH) and registers it as the external `bash` tool.
+func (r *Registry) registerToolBinary(setName, envKey, binName string, defaultTimeout, fallback time.Duration, args ...string) {
+	if defaultTimeout <= 0 {
+		defaultTimeout = fallback
+	}
+	bin := FindExtBinary(envKey, binName)
+	if bin == "" {
+		return
+	}
+	decls, err := toolschema.Set(setName)
+	if err != nil {
+		return
+	}
+	tools := make([]string, len(decls))
+	for i, d := range decls {
+		tools[i] = d.Name
+	}
+	r.RegisterExternal("", ExternalToolConfig{
+		Name:      setName,
+		Command:   bin,
+		Args:      args,
+		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
+		Tools:     tools,
+	})
+}
+
 func (r *Registry) RegisterDefaultShell(defaultTimeout time.Duration, workDir string) {
 	if defaultTimeout <= 0 {
 		defaultTimeout = 60 * time.Second
-	}
-	bin := FindExtBinary("RELAY_TOOL_SHELL", "relay-tool-shell")
-	if bin == "" {
-		return
 	}
 	var args []string
 	if workDir != "" {
 		args = append(args, "--work-dir", workDir)
 	}
 	args = append(args, "--timeout-ms", fmt.Sprintf("%d", defaultTimeout.Milliseconds()))
-	r.RegisterExternal("", ExternalToolConfig{
-		Name:      "shell",
-		Command:   bin,
-		Args:      args,
-		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
-		Tools:     []string{"bash"},
-	})
+	r.registerToolBinary("shell", "RELAY_TOOL_SHELL", "relay-tool-shell", defaultTimeout, 60*time.Second, args...)
 }
 
-
-// RegisterDefaultFS locates ext/relay-tool-fs (via RELAY_TOOL_FS, sibling binary,
-// ./bin/relay-tool-fs, or PATH) and registers read_file, write_file, edit_file, glob, grep.
 func (r *Registry) RegisterDefaultFS(defaultTimeout time.Duration, workDir string) {
-	if defaultTimeout <= 0 {
-		defaultTimeout = 60 * time.Second
-	}
-	bin := FindExtBinary("RELAY_TOOL_FS", "relay-tool-fs")
-	if bin == "" {
-		return
-	}
 	var args []string
 	if workDir != "" {
 		args = append(args, "--work-dir", workDir)
 	}
-	r.RegisterExternal("", ExternalToolConfig{
-		Name:      "fs",
-		Command:   bin,
-		Args:      args,
-		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
-		Tools:     []string{"read_file", "write_file", "edit_file", "glob", "grep"},
-	})
+	r.registerToolBinary("fs", "RELAY_TOOL_FS", "relay-tool-fs", defaultTimeout, 60*time.Second, args...)
 }
 
-// RegisterDefaultPTY locates ext/relay-tool-pty (via RELAY_TOOL_PTY, sibling binary,
-// ./bin/relay-tool-pty, or PATH) and registers it as the external `pty_*` tools.
 func (r *Registry) RegisterDefaultPTY(defaultTimeout time.Duration) {
-	if defaultTimeout <= 0 {
-		defaultTimeout = 60 * time.Second
-	}
-	bin := FindExtBinary("RELAY_TOOL_PTY", "relay-tool-pty")
-	if bin == "" {
-		return
-	}
-	r.RegisterExternal("", ExternalToolConfig{
-		Name:      "pty",
-		Command:   bin,
-		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
-		Tools:     []string{"pty_open", "pty_send", "pty_read", "pty_close"},
-	})
+	r.registerToolBinary("pty", "RELAY_TOOL_PTY", "relay-tool-pty", defaultTimeout, 60*time.Second)
 }
 
-// RegisterDefaultWeb locates ext/relay-tool-web and registers the `web_fetch` tool.
 func (r *Registry) RegisterDefaultWeb(defaultTimeout time.Duration) {
 	if defaultTimeout <= 0 {
 		defaultTimeout = 20 * time.Second
 	}
-	bin := FindExtBinary("RELAY_TOOL_WEB", "relay-tool-web")
-	if bin == "" {
-		return
-	}
-	r.RegisterExternal("", ExternalToolConfig{
-		Name:      "web",
-		Command:   bin,
-		Args:      []string{"--timeout-ms", fmt.Sprintf("%d", defaultTimeout.Milliseconds())},
-		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
-		Tools:     []string{"web_fetch"},
-	})
+	r.registerToolBinary("web", "RELAY_TOOL_WEB", "relay-tool-web", defaultTimeout, 20*time.Second,
+		"--timeout-ms", fmt.Sprintf("%d", defaultTimeout.Milliseconds()))
 }
 
-// RegisterDefaultSubagent locates ext/relay-tool-subagent and registers the `subagent` tool.
 func (r *Registry) RegisterDefaultSubagent(defaultTimeout time.Duration, profileDir, workDir, relayBin string) {
+	if strings.TrimSpace(profileDir) == "" {
+		return
+	}
 	if defaultTimeout <= 0 {
 		defaultTimeout = 120 * time.Second
-	}
-	bin := FindExtBinary("RELAY_TOOL_SUBAGENT", "relay-tool-subagent")
-	if bin == "" || strings.TrimSpace(profileDir) == "" {
-		return
 	}
 	args := []string{"--profile", profileDir, "--timeout-ms", fmt.Sprintf("%d", defaultTimeout.Milliseconds())}
 	if workDir != "" {
@@ -205,13 +177,7 @@ func (r *Registry) RegisterDefaultSubagent(defaultTimeout time.Duration, profile
 	if relayBin != "" {
 		args = append(args, "--relay", relayBin)
 	}
-	r.RegisterExternal("", ExternalToolConfig{
-		Name:      "subagent",
-		Command:   bin,
-		Args:      args,
-		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
-		Tools:     []string{"subagent"},
-	})
+	r.registerToolBinary("subagent", "RELAY_TOOL_SUBAGENT", "relay-tool-subagent", defaultTimeout, 120*time.Second, args...)
 }
 
 func FindExtBinary(envKey, name string) string {
