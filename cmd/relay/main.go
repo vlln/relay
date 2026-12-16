@@ -210,7 +210,9 @@ func cmdChat(args []string) error {
 	}
 	if *profileDir == "" && cont && *modelSpec == "" {
 		if log, err := trace.Open(*sessionDir); err == nil {
-			if fp := log.Header().ProfileFingerprint; fp != "" {
+			fp := log.Header().ProfileFingerprint
+			_ = log.Close()
+			if fp != "" {
 				cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(fp))
 				if p, err := profile.Load(cand); err == nil && p.Fingerprint == fp {
 					*profileDir = p.Dir
@@ -233,10 +235,10 @@ func cmdChat(args []string) error {
 		return err
 	}
 	return cli.RunChat(cli.ChatConfig{
-		BinaryPath:      exe,
-		ProfileDir:      *profileDir,
-		SessionDir:      *sessionDir,
-		ToolsConfigPath: *toolsCfg,
+		BinaryPath:           exe,
+		ProfileDir:           *profileDir,
+		SessionDir:           *sessionDir,
+		ToolsConfigPath:      *toolsCfg,
 		WorkDir:              *workDir,
 		ToolTimeout:          *toolTimeout,
 		MaxRetries:           *maxRetries,
@@ -244,9 +246,9 @@ func cmdChat(args []string) error {
 		KeepLastSteps:        *keepSteps,
 		ApproveMode:          *approveMode,
 		Prompt:               prompt,
-		In:              os.Stdin,
-		Out:             os.Stdout,
-		ErrOut:          os.Stderr,
+		In:                   os.Stdin,
+		Out:                  os.Stdout,
+		ErrOut:               os.Stderr,
 	})
 }
 

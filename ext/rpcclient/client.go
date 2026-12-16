@@ -31,6 +31,7 @@ type Config struct {
 	Stderr     io.Writer
 	OnReady    func(pendingToolUses []any)
 	OnDelta    func(blockType, text string)
+	OnToolCall func(toolUseID, toolName string)
 	OnTrace    func(raw []byte)
 	OnCheckout func(branch, leaf string)
 	OnError    func(code, msg string, retryable bool)
@@ -135,8 +136,15 @@ func Start(cfg Config) (*Client, error) {
 					}
 				}
 			case "delta":
+				bt, _ := ev["block_type"].(string)
+				if bt == "tool_use" && cfg.OnToolCall != nil {
+					id, _ := ev["tool_use_id"].(string)
+					name, _ := ev["tool_name"].(string)
+					if name != "" {
+						cfg.OnToolCall(id, name)
+					}
+				}
 				if cfg.OnDelta != nil {
-					bt, _ := ev["block_type"].(string)
 					txt, _ := ev["text"].(string)
 					if txt != "" {
 						cfg.OnDelta(bt, txt)

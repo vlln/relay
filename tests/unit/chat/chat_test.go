@@ -393,3 +393,100 @@ func TestPropertyCLIContinueProfileContinuity(t *testing.T) {
 		t.Fatalf("relay chat -c failed after AGENTS.md edit: %v\nout=%s", err, out)
 	}
 }
+
+func TestChatUX_SlashCommandValidationAndRecovery(t *testing.T) {
+	bin := testutil.BuildRelay(t)
+	var seenPrompts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		seenPrompts = append(seenPrompts, string(b))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "c_ux",
+			"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "ok-alive"}}},
+		})
+	}))
+	defer srv.Close()
+
+	profDir := testutil.WriteCLITestProfile(t, srv.URL)
+	var out, errOut bytes.Buffer
+	in := strings.NewReader("/checkout\n/fork\n/hlep\n/checkout nonexistent-id\n//escaped\n/quit\n")
+	err := cli.RunChat(cli.ChatConfig{
+		BinaryPath: bin,
+		ProfileDir: profDir,
+		SessionDir: filepath.Join(t.TempDir(), "s-ux"),
+		In:         in,
+		Out:        &out,
+		ErrOut:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("RunChat exited with error on recoverable slash commands: %v\nerr=%s", err, errOut.String())
+	}
+	if len(seenPrompts) != 1 {
+		t.Fatalf("expected only //escaped to reach LLM (1 request), got %d requests", len(seenPrompts))
+	}
+	if !strings.Contains(seenPrompts[0], "/escaped") {
+		t.Fatalf("expected //escaped to unescape to /escaped, got: %s", seenPrompts[0])
+	}
+	if !strings.Contains(out.String(), "[chat] usage: /checkout") || !strings.Contains(out.String(), "[chat] usage: /fork") {
+		t.Fatalf("expected usage hints for bare /checkout and /fork, out=%q", out.String())
+	}
+	if !strings.Contains(errOut.String(), `[chat] unknown command "/hlep"`) {
+		t.Fatalf("expected unknown command hint, err=%q", errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "[error:not_found] checkout target") || !strings.Contains(out.String(), "ok-alive") {
+		t.Fatalf("expected recoverable checkout error and continued session, out=%q err=%q", out.String(), errOut.String())
+	}
+}
+
+func TestChatUX_ThinkingToolCallStreamingAndToolErrorVisibility(t *testing.T) {
+	bin := testutil.BuildRelay(t)
+	var step atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := step.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 {
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":10}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hmm\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tc1\",\"name\":\"read_file\",\"input\":{}}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"/nonexistent/ux_missing.txt\\\"}\"}}\n\n")
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			return
+		}
+		testutil.WriteAnthropicTextSSE(w, "m2", 12, 4, "handled missing file")
+	}))
+	defer srv.Close()
+
+	profDir := filepath.Join(t.TempDir(), "prof-anth")
+	_ = os.MkdirAll(profDir, 0o755)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(fmt.Sprintf(`{
+  "version": 3,
+  "name": "anth-ux",
+  "provider": {"protocol":"anthropic","base_url":%q,"model":"claude-test"},
+  "tools": [{"name":"read_file","description":"read","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}]
+}`, srv.URL)), 0o644)
+
+	var out, errOut bytes.Buffer
+	err := cli.RunChat(cli.ChatConfig{
+		BinaryPath: bin,
+		ProfileDir: profDir,
+		SessionDir: filepath.Join(t.TempDir(), "s-stream"),
+		Prompt:     "read missing",
+		Out:        &out,
+		ErrOut:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("RunChat failed: %v\nerr=%s", err, errOut.String())
+	}
+	errStr := errOut.String()
+	for _, want := range []string{"[thinking...]", "[call:read_file]", "[tool:read_file]", "[tool:read_file] error:"} {
+		if !strings.Contains(errStr, want) {
+			t.Fatalf("expected %q in stderr, got:\n%s", want, errStr)
+		}
+	}
+	if strings.TrimSpace(out.String()) != "handled missing file" {
+		t.Fatalf("expected clean stdout with only assistant text, got: %q", out.String())
+	}
+}
