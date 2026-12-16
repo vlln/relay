@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	cli "relay/ext/chat"
+	"relay/ext/runtime"
 	"relay/internal/trace"
 	"relay/tests/testutil"
 	"strings"
@@ -129,5 +132,19 @@ func TestCLI_HardThresholdSingleCompaction(t *testing.T) {
 	}
 	if !hasCompaction {
 		t.Fatalf("expected persisted Level-2 compaction entry in trace")
+	}
+}
+
+func TestRuntimeLoadExternalFile(t *testing.T) {
+	tmp := t.TempDir()
+	reg := runtime.NewRegistry()
+	defer reg.Close()
+	if err := reg.LoadExternalFile(filepath.Join(tmp, "missing.json")); err == nil {
+		t.Fatal("expected error for missing external tools file")
+	}
+	extCfg := filepath.Join(tmp, "tools.json")
+	_ = os.WriteFile(extCfg, []byte(`[{"name":"echo_tool","command":"cat","tools":["echo_tool"]}]`), 0o644)
+	if err := reg.LoadExternalFile(extCfg); err != nil {
+		t.Fatalf("LoadExternalFile valid failed: %v", err)
 	}
 }

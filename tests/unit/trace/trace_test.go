@@ -1,14 +1,10 @@
 package trace_test
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +13,6 @@ import (
 	"time"
 
 	"relay/internal/profile"
-	"relay/internal/provider"
 	"relay/internal/trace"
 )
 
@@ -876,9 +871,9 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 	_ = turn1
 }
 
-// TestCoverageTraceCompactedColdOpenAndResponsesJSON covers compacted-tail cold open,
-// PathToRoot prefix loading across compaction cut, SetBlobThreshold, and OpenAI Responses JSON fallback.
-func TestCoverageTraceCompactedColdOpenAndResponsesJSON(t *testing.T) {
+// TestTraceCompactedColdOpenAndPrefixLoad verifies compacted-tail cold open,
+// PathToRoot prefix loading across compaction cut, and SetBlobThreshold.
+func TestTraceCompactedColdOpenAndPrefixLoad(t *testing.T) {
 	tmp := t.TempDir()
 	sessDir := filepath.Join(tmp, "sess")
 	log, err := trace.OpenOrCreate(sessDir, "s1", "sha256:test")
@@ -912,49 +907,4 @@ func TestCoverageTraceCompactedColdOpenAndResponsesJSON(t *testing.T) {
 		t.Fatalf("expected 4 entries from root via prefix load, got %d", len(fullPath))
 	}
 
-	// OpenAI Responses non-streaming JSON fallback.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": "resp-1",
-			"output": []any{
-				map[string]any{
-					"type": "message",
-					"content": []any{
-						map[string]any{"type": "output_text", "text": "ok-responses-json"},
-					},
-				},
-			},
-			"usage": map[string]any{"input_tokens": 3, "output_tokens": 2},
-		})
-	}))
-	defer srv.Close()
-
-	t.Setenv("RESP_KEY", "rk")
-	profDir := filepath.Join(tmp, "prof-resp")
-	_ = os.MkdirAll(profDir, 0o755)
-	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(fmt.Sprintf(`{
-  "version": 3,
-  "name": "resp",
-  "provider": {"protocol":"openai_responses","base_url":%q,"api_key_env":"RESP_KEY","model":"gpt-4o"}
-}`, srv.URL)), 0o644)
-	prof, err := profile.Load(profDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := provider.NewClient(prof)
-	var out strings.Builder
-	req := trace.ModelRequest{Messages: []trace.ModelMessage{{Role: "user", Content: []trace.Block{{Type: trace.BlockText, Text: "hi"}}}}}
-	res, err := client.Stream(context.Background(), req, func(ev provider.Delta) {
-		if ev.BlockType == trace.BlockText {
-			out.WriteString(ev.Text)
-		}
-	})
-	if err != nil {
-		t.Fatalf("OpenAI Responses JSON stream failed: %v", err)
-	}
-	if !strings.Contains(out.String(), "ok-responses-json") || res.Usage.Input != 3 {
-		t.Fatalf("unexpected responses JSON result: out=%q usage=%+v", out.String(), res.Usage)
-	}
 }

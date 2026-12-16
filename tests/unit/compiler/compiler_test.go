@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"relay/tests/testutil"
 	"strings"
@@ -139,7 +140,7 @@ func TestCompileAgentsMDAndProgressiveSkills(t *testing.T) {
 	}
 }
 
-func TestCompilerToolSetsExpansion(t *testing.T) {
+func TestCompilerToolSetsContractAndUnknownRejection(t *testing.T) {
 	tmp := t.TempDir()
 	srcDir := filepath.Join(tmp, "src")
 	outDir := filepath.Join(tmp, "out")
@@ -150,7 +151,13 @@ func TestCompilerToolSetsExpansion(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(srcDir, "manifest.json"), []byte(manifest), 0o644)
 	_ = os.WriteFile(filepath.Join(srcDir, "system.md"), []byte("You are a coding agent."), 0o644)
 
-	res, err := compiler.BuildWithOptions(srcDir, outDir, compiler.BuildOptions{ToolSets: []string{"pty"}})
+	// Unknown toolset must fail closed.
+	if _, err := compiler.BuildWithOptions(srcDir, filepath.Join(tmp, "bad"), compiler.BuildOptions{ToolSets: []string{"nonexistent_toolset"}}); err == nil {
+		t.Fatal("expected error for unknown tool_set")
+	}
+
+	// Overlapping "fs" across manifest + BuildOptions must deduplicate cleanly.
+	res, err := compiler.BuildWithOptions(srcDir, outDir, compiler.BuildOptions{ToolSets: []string{"pty", "fs"}})
 	if err != nil {
 		t.Fatalf("BuildWithOptions: %v", err)
 	}
@@ -169,13 +176,27 @@ func TestCompilerToolSetsExpansion(t *testing.T) {
 	if err := json.Unmarshal(raw, &compiled); err != nil {
 		t.Fatal(err)
 	}
-	got := make(map[string]bool)
+	got := make(map[string]int)
 	for _, td := range compiled.Tools {
-		got[td.Name] = true
+		got[td.Name]++
 	}
-	for _, want := range []string{"read_file", "write_file", "edit_file", "glob", "grep", "bash", "pty_open", "pty_send", "pty_read", "pty_close"} {
-		if !got[want] {
-			t.Fatalf("missing expanded tool %q in compiled manifest: %#v", want, compiled.Tools)
+	// Cross-check against real --list-tools output from each ext binary (anti-drift contract).
+	for _, pkg := range []string{"ext/relay-tool-fs", "ext/relay-tool-shell", "ext/relay-tool-pty"} {
+		bin := testutil.BuildBinary(t, pkg)
+		out, err := exec.Command(bin, "--list-tools").Output()
+		if err != nil {
+			t.Fatalf("%s --list-tools: %v", pkg, err)
+		}
+		var decls []struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(out, &decls); err != nil {
+			t.Fatalf("%s --list-tools json: %v", pkg, err)
+		}
+		for _, d := range decls {
+			if got[d.Name] != 1 {
+				t.Fatalf("expected tool %q from %s exactly once in compiled manifest, got count=%d", d.Name, pkg, got[d.Name])
+			}
 		}
 	}
 }
@@ -389,9 +410,7 @@ func TestEdgeCasesModelVendorSwitchCustomProxyAndPunctuatedRefs(t *testing.T) {
 	}
 }
 
-// TestCoverageCompilerExtendsCycleAndRuntimeExternalFile covers compiler `extends`
-// inheritance + cycle rejection and runtime.LoadExternalFile.
-func TestCoverageCompilerExtendsCycleAndRuntimeExternalFile(t *testing.T) {
+func TestCompilerExtendsInheritanceAndCycleRejection(t *testing.T) {
 	tmp := t.TempDir()
 	baseDir := filepath.Join(tmp, "base")
 	childDir := filepath.Join(tmp, "child")
@@ -426,15 +445,4 @@ func TestCoverageCompilerExtendsCycleAndRuntimeExternalFile(t *testing.T) {
 		t.Fatalf("expected cyclic extends error, got %v", err)
 	}
 
-	// runtime.LoadExternalFile valid + invalid.
-	reg := runtime.NewRegistry()
-	defer reg.Close()
-	if err := reg.LoadExternalFile(filepath.Join(tmp, "missing.json")); err == nil {
-		t.Fatal("expected error for missing external tools file")
-	}
-	extCfg := filepath.Join(tmp, "tools.json")
-	_ = os.WriteFile(extCfg, []byte(`[{"name":"echo_tool","command":"cat","tools":["echo_tool"]}]`), 0o644)
-	if err := reg.LoadExternalFile(extCfg); err != nil {
-		t.Fatalf("LoadExternalFile valid failed: %v", err)
-	}
 }
