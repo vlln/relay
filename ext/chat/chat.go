@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os/exec"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"relay/ext/procutil"
+	"relay/ext/rpcclient"
 	"relay/ext/runtime"
 	"relay/internal/trace"
 )
@@ -81,19 +83,19 @@ func RunChat(cfg ChatConfig) error {
 		return err
 	}
 	var procMu sync.Mutex
-	getProc := func() *rpcClient {
+	getProc := func() *rpcclient.Client {
 		procMu.Lock()
 		defer procMu.Unlock()
 		return proc
 	}
-	setProc := func(p *rpcClient) {
+	setProc := func(p *rpcclient.Client) {
 		procMu.Lock()
 		proc = p
 		procMu.Unlock()
 	}
 	defer func() {
 		if p := getProc(); p != nil {
-			p.stop()
+			p.Stop()
 		}
 		releaseHerdrAgent()
 	}()
@@ -115,7 +117,7 @@ func RunChat(cfg ChatConfig) error {
 			tc()
 		}
 		if p := getProc(); p != nil {
-			_ = p.send(map[string]any{"type": "abort"})
+			_ = p.Send(map[string]any{"type": "abort"})
 		}
 	}
 
@@ -138,7 +140,7 @@ func RunChat(cfg ChatConfig) error {
 						// Cancel active turn/tool (LSP soft cancel or bash process group kill) without exiting REPL.
 						tc()
 						if p := getProc(); p != nil {
-							_ = p.send(map[string]any{"type": "abort"})
+							_ = p.Send(map[string]any{"type": "abort"})
 						}
 						continue
 					}
@@ -153,7 +155,7 @@ func RunChat(cfg ChatConfig) error {
 				toolWG.Wait()
 				reg.Close()
 				if p := getProc(); p != nil {
-					p.stop()
+					p.Stop()
 				}
 				releaseHerdrAgent()
 				os.Exit(0)
@@ -163,7 +165,7 @@ func RunChat(cfg ChatConfig) error {
 
 	runPrompt := func(line string) error {
 		p := getProc()
-		if err := p.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
+		if err := p.Send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
 			return err
 		}
 		reportStatus(cfg.Out, "working")
@@ -186,18 +188,18 @@ func RunChat(cfg ChatConfig) error {
 		var turnErr error
 		retries := 0
 		for {
-			p.clearLastError()
-			if err := p.send(map[string]any{"type": "run"}); err != nil {
+			p.ClearLastError()
+			if err := p.Send(map[string]any{"type": "run"}); err != nil {
 				turnErr = err
 				break
 			}
-			end := p.waitTurnEnd()
+			end := p.WaitTurnEnd()
 			if end.Status == "closed" {
 				turnErr = fmt.Errorf("relay rpc exited unexpectedly")
 				break
 			}
 			if end.Status == "error" {
-				code, retryable := p.lastError()
+				code, retryable := p.LastError()
 				if retryable && retries < maxRetries {
 					delay := retryBase << retries
 					if delay > 30*time.Second {
@@ -221,10 +223,16 @@ func RunChat(cfg ChatConfig) error {
 				break
 			}
 			retries = 0
+			if end.Status != "awaiting_tool" {
+				fmt.Fprintln(cfg.Out)
+				if end.Status == "aborted" {
+					fmt.Fprintln(cfg.ErrOut, "[aborted]")
+				}
+			}
 			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
 				if end.Status == "completed" && compOp != nil {
 					for _, frame := range compOp.drainFrames(25 * time.Millisecond) {
-						if err := p.send(frame); err == nil {
+						if err := p.Send(frame); err == nil {
 							fmt.Fprintf(cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
 						}
 					}
@@ -266,7 +274,7 @@ func RunChat(cfg ChatConfig) error {
 			if runCtx.Err() != nil {
 				break
 			}
-			if err := p.send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
+			if err := p.Send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
 				break
 			}
 			if aborted {
@@ -279,7 +287,7 @@ func RunChat(cfg ChatConfig) error {
 		turnCancel = nil
 		turnMu.Unlock()
 		tcancel()
-		if inTok, outTok := p.takeUsage(); inTok > 0 || outTok > 0 {
+		if inTok, outTok := p.TakeUsage(); inTok > 0 || outTok > 0 {
 			fmt.Fprintf(cfg.ErrOut, "[usage] in=%d out=%d\n", inTok, outTok)
 		}
 		reportStatus(cfg.Out, "idle")
@@ -337,10 +345,10 @@ func RunChat(cfg ChatConfig) error {
 		if isActive {
 			// Mid-turn steering: queue directly into Layer 0's Mailbox.
 			p := getProc()
-			if err := p.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
+			if err := p.Send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
 				return err
 			}
-			_ = p.send(map[string]any{"type": "run"})
+			_ = p.Send(map[string]any{"type": "run"})
 			fmt.Fprintln(cfg.ErrOut, "[steered]")
 			continue
 		}
@@ -349,7 +357,7 @@ func RunChat(cfg ChatConfig) error {
 			continue
 		}
 		if line == "/status" {
-			sid, leaf := getProc().status()
+			sid, leaf := getProc().Status()
 			fmt.Fprintf(cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d\n",
 				sid, leaf, cfg.ProfileDir, cfg.CompactAtInputTokens, keepLast)
 			continue
@@ -363,7 +371,7 @@ func RunChat(cfg ChatConfig) error {
 			if sum == "" {
 				sum = "Manual compaction requested by user."
 			}
-			_, leaf := getProc().status()
+			_, leaf := getProc().Status()
 			frame := map[string]any{
 				"type":    "append",
 				"kind":    "compaction",
@@ -372,7 +380,7 @@ func RunChat(cfg ChatConfig) error {
 			if leaf != "" && leaf != "root" {
 				frame["first_kept_id"] = leaf
 			}
-			if err := getProc().send(frame); err != nil {
+			if err := getProc().Send(frame); err != nil {
 				return err
 			}
 			fmt.Fprintf(cfg.ErrOut, "[compact] first_kept_id=%s\n", leaf)
@@ -384,7 +392,7 @@ func RunChat(cfg ChatConfig) error {
 			if target != "" && target != "root" {
 				targetPtr = &target
 			}
-			if err := getProc().send(map[string]any{"type": "checkout", "target_id": targetPtr}); err != nil {
+			if err := getProc().Send(map[string]any{"type": "checkout", "target_id": targetPtr}); err != nil {
 				return err
 			}
 			continue
@@ -396,7 +404,7 @@ func RunChat(cfg ChatConfig) error {
 				continue
 			}
 			newProfile, newSession := fields[0], fields[1]
-			getProc().stop()
+			getProc().Stop()
 			res, err := trace.Fork(cfg.SessionDir, newSession, "", newProfile, true)
 			if err != nil {
 				return fmt.Errorf("fork failed: %w", err)
@@ -452,196 +460,32 @@ func RunChat(cfg ChatConfig) error {
 	return scanner.Err()
 }
 
-type turnEndEvent struct {
-	Status          string        `json:"status"`
-	PendingToolUses []trace.Block `json:"pending_tool_uses"`
-	Error           *string       `json:"error,omitempty"`
-}
-
-type rpcClient struct {
-	cmd              *exec.Cmd
-	stdin            io.WriteCloser
-	mu               sync.Mutex
-	turnDone         chan turnEndEvent
-	readDone         chan struct{}
-	closed           bool
-	usageMu          sync.Mutex
-	inTokens         int
-	outTokens        int
-
-	lastErrCode      string
-	lastErrRetryable bool
-	sessionID        string
-	activeLeafID     string
-}
-
-func (c *rpcClient) status() (string, string) {
-	c.usageMu.Lock()
-	defer c.usageMu.Unlock()
-	leaf := c.activeLeafID
-	if leaf == "" {
-		leaf = "root"
-	}
-	return c.sessionID, leaf
-}
-
-func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, compOp *compactOperator) (*rpcClient, error) {
-	cmd := exec.Command(binPath, "rpc", "--profile", profileDir, "--session", sessionDir)
-	isolateChildProcess(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Stderr = errOut
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-
-	c := &rpcClient{
-		cmd:      cmd,
-		stdin:    stdin,
-		turnDone: make(chan turnEndEvent, 16),
-		readDone: make(chan struct{}),
-	}
-	readyCh := make(chan struct{}, 1)
-	go func() {
-		defer close(c.readDone)
-		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-		outEndsWithNL := true
-		for sc.Scan() {
-			raw := sc.Bytes()
-			var ev map[string]any
-			if err := json.Unmarshal(raw, &ev); err != nil {
-				continue
+func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, compOp *compactOperator) (*rpcclient.Client, error) {
+	return rpcclient.Start(rpcclient.Config{
+		BinaryPath: binPath,
+		ProfileDir: profileDir,
+		SessionDir: sessionDir,
+		Stderr:     errOut,
+		OnReady: func(pts []any) {
+			fmt.Fprintf(errOut, "[chat] session has %d unresolved tool_use block(s) from prior run\n", len(pts))
+		},
+		OnTrace: func(raw []byte) {
+			if compOp != nil {
+				compOp.feedLine(raw)
 			}
-			switch ev["type"] {
-			case "ready":
-				c.usageMu.Lock()
-				c.sessionID, _ = ev["session_id"].(string)
-				c.activeLeafID, _ = ev["active_leaf_id"].(string)
-				c.usageMu.Unlock()
-				if pts, ok := ev["pending_tool_uses"].([]any); ok && len(pts) > 0 {
-					fmt.Fprintf(errOut, "[chat] session has %d unresolved tool_use block(s) from prior run\n", len(pts))
-				}
-				select {
-				case readyCh <- struct{}{}:
-				default:
-				}
-			case "trace":
-				if compOp != nil {
-					compOp.feedLine(raw)
-				}
-				if entry, ok := ev["entry"].(map[string]any); ok {
-					if eid, _ := entry["id"].(string); eid != "" {
-						c.usageMu.Lock()
-						c.activeLeafID = eid
-						c.usageMu.Unlock()
-					}
-				}
-				if entry, ok := ev["entry"].(map[string]any); ok && entry["type"] == "action" {
-					var inTok, outTok float64
-					if u, ok := entry["usage"].(map[string]any); ok {
-						if v, ok := u["input"].(float64); ok {
-							inTok = v
-						} else {
-							inTok, _ = u["input_tokens"].(float64)
-						}
-						if v, ok := u["output"].(float64); ok {
-							outTok = v
-						} else {
-							outTok, _ = u["output_tokens"].(float64)
-						}
-					}
-					c.usageMu.Lock()
-					c.inTokens += int(inTok)
-					c.outTokens += int(outTok)
-					c.usageMu.Unlock()
-				}
-			case "delta":
-				if ev["block_type"] == "text" {
-					if txt, _ := ev["text"].(string); txt != "" {
-						fmt.Fprint(out, txt)
-						outEndsWithNL = strings.HasSuffix(txt, "\n")
-					}
-				}
-			case "turn_end":
-				if leaf, _ := ev["active_leaf_id"].(string); leaf != "" {
-					c.usageMu.Lock()
-					c.activeLeafID = leaf
-					c.usageMu.Unlock()
-				}
-				var te turnEndEvent
-				_ = json.Unmarshal(raw, &te)
-				if te.Status != "awaiting_tool" || !outEndsWithNL {
-					fmt.Fprintln(out)
-					outEndsWithNL = true
-				}
-				if te.Status == "aborted" {
-					fmt.Fprintln(errOut, "[aborted]")
-				}
-				select {
-				case c.turnDone <- te:
-				default:
-				}
-			case "ack":
-				if ev["verb"] == "checkout" {
-					leaf, _ := ev["active_leaf_id"].(string)
-					branch, _ := ev["active_branch"].(string)
-					c.usageMu.Lock()
-					c.activeLeafID = leaf
-					c.usageMu.Unlock()
-					if leaf == "" {
-						leaf = "root"
-					}
-					fmt.Fprintf(out, "[checkout] branch=%s leaf=%s\n", branch, leaf)
-				}
-			case "error":
-				code, _ := ev["code"].(string)
-				retryable, _ := ev["retryable"].(bool)
-				c.usageMu.Lock()
-				c.lastErrCode = code
-				c.lastErrRetryable = retryable
-				c.usageMu.Unlock()
-				fmt.Fprintf(errOut, "[error:%s] %v\n", code, ev["message"])
+		},
+		OnDelta: func(blockType, txt string) {
+			if blockType == "text" {
+				fmt.Fprint(out, txt)
 			}
-		}
-	}()
-	select {
-	case <-readyCh:
-		return c, nil
-	case <-c.readDone:
-		err := cmd.Wait()
-		if err == nil {
-			err = fmt.Errorf("relay rpc exited before ready")
-		}
-		return nil, err
-	}
-}
-
-func (c *rpcClient) takeUsage() (int, int) {
-	c.usageMu.Lock()
-	defer c.usageMu.Unlock()
-	in, out := c.inTokens, c.outTokens
-	c.inTokens, c.outTokens = 0, 0
-	return in, out
-}
-
-func (c *rpcClient) clearLastError() {
-	c.usageMu.Lock()
-	c.lastErrCode = ""
-	c.lastErrRetryable = false
-	c.usageMu.Unlock()
-}
-
-func (c *rpcClient) lastError() (string, bool) {
-	c.usageMu.Lock()
-	defer c.usageMu.Unlock()
-	return c.lastErrCode, c.lastErrRetryable
+		},
+		OnCheckout: func(branch, leaf string) {
+			fmt.Fprintf(out, "[checkout] branch=%s leaf=%s\n", branch, leaf)
+		},
+		OnError: func(code, msg string, _ bool) {
+			fmt.Fprintf(errOut, "[error:%s] %s\n", code, msg)
+		},
+	})
 }
 
 type compactOperator struct {
@@ -676,7 +520,7 @@ func startCompactOperator(threshold, keepSteps int) *compactOperator {
 		return nil
 	}
 	cmd := exec.Command(bin, "--threshold", fmt.Sprintf("%d", threshold), "--keep-steps", fmt.Sprintf("%d", keepSteps))
-	isolateChildProcess(cmd)
+	procutil.SetGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil
@@ -743,41 +587,6 @@ func (o *compactOperator) stop() {
 	o.mu.Unlock()
 	<-o.done
 	_ = o.cmd.Wait()
-}
-
-func (c *rpcClient) send(frame map[string]any) error {
-	b, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, err = c.stdin.Write(b)
-	return err
-}
-
-func (c *rpcClient) waitTurnEnd() turnEndEvent {
-	select {
-	case te := <-c.turnDone:
-		return te
-	case <-c.readDone:
-		return turnEndEvent{Status: "closed"}
-	}
-}
-
-func (c *rpcClient) stop() {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return
-	}
-	c.closed = true
-	_, _ = c.stdin.Write([]byte(`{"type":"abort"}` + "\n"))
-	_ = c.stdin.Close()
-	c.mu.Unlock()
-	<-c.readDone
-	_ = c.cmd.Wait()
 }
 
 type syncWriter struct {

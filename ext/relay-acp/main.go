@@ -11,17 +11,16 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"relay/internal/profile"
+	"relay/ext/rpcclient"
 	"relay/ext/runtime"
 	"relay/internal/trace"
 )
@@ -81,7 +80,7 @@ type acpSession struct {
 	id          string
 	dir         string
 	cwd         string
-	rpc         *relayRPC
+	rpc         *rpcclient.Client
 	reg         *runtime.Registry
 	promptMu    sync.Mutex
 	turnMu      sync.Mutex
@@ -377,26 +376,31 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		if tc != nil {
 			tc()
 		}
-		_ = prev.rpc.send(map[string]any{"type": "abort"})
+		_ = prev.rpc.Send(map[string]any{"type": "abort"})
 		prev.promptMu.Lock()
 		prev.promptMu.Unlock()
 		prev.reg.Close()
-		prev.rpc.stop()
+		prev.rpc.Stop()
 	}
 
-	rpc, err := startRelayRPC(s.relayBin, effectiveProfileDir, sessDir, func(blockType, text string) {
-		switch blockType {
-		case "text":
-			s.sendUpdate(sessID, map[string]any{
-				"sessionUpdate": "agent_message_chunk",
-				"content":       map[string]any{"type": "text", "text": text},
-			})
-		case "thinking":
-			s.sendUpdate(sessID, map[string]any{
-				"sessionUpdate": "agent_thought_chunk",
-				"content":       map[string]any{"type": "text", "text": text},
-			})
-		}
+	rpc, err := rpcclient.Start(rpcclient.Config{
+		BinaryPath: s.relayBin,
+		ProfileDir: effectiveProfileDir,
+		SessionDir: sessDir,
+		OnDelta: func(blockType, text string) {
+			switch blockType {
+			case "text":
+				s.sendUpdate(sessID, map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"content":       map[string]any{"type": "text", "text": text},
+				})
+			case "thinking":
+				s.sendUpdate(sessID, map[string]any{
+					"sessionUpdate": "agent_thought_chunk",
+					"content":       map[string]any{"type": "text", "text": text},
+				})
+			}
+		},
 	})
 	if err != nil {
 		reg.Close()
@@ -702,18 +706,18 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 		tcancel()
 	}()
 
-	if err := sess.rpc.send(map[string]any{"type": "append", "source": "user", "content": userText}); err != nil {
+	if err := sess.rpc.Send(map[string]any{"type": "append", "source": "user", "content": userText}); err != nil {
 		s.sendError(id, -32000, err.Error())
 		return
 	}
 
 	stopReason := "end_turn"
 	for {
-		if err := sess.rpc.send(map[string]any{"type": "run"}); err != nil {
+		if err := sess.rpc.Send(map[string]any{"type": "run"}); err != nil {
 			s.sendError(id, -32000, err.Error())
 			return
 		}
-		end := sess.rpc.waitTurnEnd()
+		end := sess.rpc.WaitTurnEnd()
 		if end.Status == "aborted" || tctx.Err() != nil {
 			stopReason = "cancelled"
 			break
@@ -773,7 +777,7 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 				},
 			})
 		}
-		if err := sess.rpc.send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
+		if err := sess.rpc.Send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
 			s.sendError(id, -32000, err.Error())
 			return
 		}
@@ -804,7 +808,7 @@ func (s *acpServer) handleSessionCancel(params json.RawMessage) {
 	if tc != nil {
 		tc()
 	}
-	_ = sess.rpc.send(map[string]any{"type": "abort"})
+	_ = sess.rpc.Send(map[string]any{"type": "abort"})
 }
 
 func (s *acpServer) cancelAllActive() {
@@ -821,7 +825,7 @@ func (s *acpServer) cancelAllActive() {
 		if tc != nil {
 			tc()
 		}
-		_ = sess.rpc.send(map[string]any{"type": "abort"})
+		_ = sess.rpc.Send(map[string]any{"type": "abort"})
 	}
 }
 
@@ -832,122 +836,8 @@ func (s *acpServer) closeAll() {
 	s.sessMu.Unlock()
 	for _, sess := range all {
 		sess.reg.Close()
-		sess.rpc.stop()
+		sess.rpc.Stop()
 	}
-}
-
-type turnEndEvent struct {
-	Status          string        `json:"status"`
-	PendingToolUses []trace.Block `json:"pending_tool_uses"`
-}
-
-type relayRPC struct {
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	mu       sync.Mutex
-	turnDone chan turnEndEvent
-	readDone chan struct{}
-	closed   bool
-}
-
-func startRelayRPC(binPath, profileDir, sessionDir string, onDelta func(blockType, text string)) (*relayRPC, error) {
-	cmd := exec.Command(binPath, "rpc", "--profile", profileDir, "--session", sessionDir)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	r := &relayRPC{
-		cmd:      cmd,
-		stdin:    stdin,
-		turnDone: make(chan turnEndEvent, 16),
-		readDone: make(chan struct{}),
-	}
-	readyCh := make(chan struct{}, 1)
-	go func() {
-		defer close(r.readDone)
-		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-		for sc.Scan() {
-			raw := sc.Bytes()
-			var ev map[string]any
-			if err := json.Unmarshal(raw, &ev); err != nil {
-				continue
-			}
-			switch ev["type"] {
-			case "ready":
-				select {
-				case readyCh <- struct{}{}:
-				default:
-				}
-			case "delta":
-				bt, _ := ev["block_type"].(string)
-				txt, _ := ev["text"].(string)
-				if txt != "" && onDelta != nil {
-					onDelta(bt, txt)
-				}
-			case "turn_end":
-				var te turnEndEvent
-				_ = json.Unmarshal(raw, &te)
-				select {
-				case r.turnDone <- te:
-				default:
-				}
-			}
-		}
-	}()
-	select {
-	case <-readyCh:
-		return r, nil
-	case <-r.readDone:
-		err := cmd.Wait()
-		if err == nil {
-			err = fmt.Errorf("relay rpc exited before ready")
-		}
-		return nil, err
-	}
-}
-
-func (r *relayRPC) send(frame map[string]any) error {
-	b, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	_, err = r.stdin.Write(b)
-	return err
-}
-
-func (r *relayRPC) waitTurnEnd() turnEndEvent {
-	select {
-	case te := <-r.turnDone:
-		return te
-	case <-r.readDone:
-		return turnEndEvent{Status: "closed"}
-	}
-}
-
-func (r *relayRPC) stop() {
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
-		return
-	}
-	r.closed = true
-	_, _ = r.stdin.Write([]byte(`{"type":"abort"}` + "\n"))
-	_ = r.stdin.Close()
-	r.mu.Unlock()
-	<-r.readDone
-	_ = r.cmd.Wait()
 }
 
 func randHex(n int) string {
@@ -956,26 +846,9 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func defaultMCPBin() string {
-	name := "relay-mcp"
-	if goruntime.GOOS == "windows" {
-		name += ".exe"
-	}
-	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), name)
-		if _, err := os.Stat(cand); err == nil {
-			return cand
-		}
-	}
-	if p, err := exec.LookPath(name); err == nil {
-		return p
-	}
-	return ""
-}
-
 func main() {
 	relayBin := flag.String("relay", "relay", "path to relay binary")
-	mcpBin := flag.String("mcp-bin", defaultMCPBin(), "optional path to relay-mcp binary for ACP session mcpServers")
+	mcpBin := flag.String("mcp-bin", runtime.FindExtBinary("RELAY_MCP", "relay-mcp"), "optional path to relay-mcp binary for ACP session mcpServers")
 	profileDir := flag.String("profile", "", "frozen EffectiveProfile directory")
 	sessionsDir := flag.String("sessions-dir", filepath.Join(os.TempDir(), "relay-acp-sessions"), "directory to store Relay session traces")
 	toolsCfg := flag.String("tools", "", "optional external resident-jsonl tools JSON config")

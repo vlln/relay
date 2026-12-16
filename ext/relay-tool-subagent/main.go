@@ -5,29 +5,20 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"relay/ext/procutil"
+	"relay/ext/toolhost"
 	"relay/ext/toolschema"
 )
-
-type rpcReq struct {
-	Type   string         `json:"type,omitempty"`
-	CallID string         `json:"call_id"`
-	Name   string         `json:"name"`
-	Input  map[string]any `json:"input,omitempty"`
-}
 
 func main() {
 	relayBin := flag.String("relay", "", "path to relay binary")
@@ -39,68 +30,23 @@ func main() {
 	flag.Parse()
 
 	if *listTools {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(toolschema.Subagent())
+		toolhost.PrintTools(toolschema.Subagent())
 		return
 	}
 
-	var outMu sync.Mutex
-	emit := func(v any) {
-		outMu.Lock()
-		defer outMu.Unlock()
-		_ = json.NewEncoder(os.Stdout).Encode(v)
+	timeout := time.Duration(*timeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 120 * time.Second
 	}
 
-	var cancelMu sync.Mutex
-	cancels := make(map[string]context.CancelFunc)
-
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+	toolhost.Serve(true, func(ctx context.Context, name string, input map[string]any, _ func(string)) (string, bool) {
+		if name != "subagent" {
+			return fmt.Sprintf("unknown tool %q", name), true
 		}
-		var req rpcReq
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			continue
-		}
-		switch req.Type {
-		case "cancel":
-			cancelMu.Lock()
-			if fn, ok := cancels[req.CallID]; ok {
-				fn()
-			}
-			cancelMu.Unlock()
-		case "", "call":
-			if req.Name != "subagent" {
-				emit(map[string]any{"call_id": req.CallID, "content": fmt.Sprintf("unknown tool %q", req.Name), "is_error": true})
-				continue
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*timeoutMs)*time.Millisecond)
-			cancelMu.Lock()
-			cancels[req.CallID] = cancel
-			cancelMu.Unlock()
-
-			go func(r rpcReq, c context.Context, cfn context.CancelFunc) {
-				defer func() {
-					cfn()
-					cancelMu.Lock()
-					delete(cancels, r.CallID)
-					cancelMu.Unlock()
-				}()
-				content, isErr := runSubagent(c, *relayBin, *defaultProfile, *defaultWorkDir, *maxDepth, r.Input)
-				emit(map[string]any{
-					"call_id":  r.CallID,
-					"content":  content,
-					"is_error": isErr,
-				})
-			}(req, ctx, cancel)
-		default:
-			emit(map[string]any{"call_id": req.CallID, "content": fmt.Sprintf("unknown request type %q", req.Type), "is_error": true})
-		}
-	}
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return runSubagent(cctx, *relayBin, *defaultProfile, *defaultWorkDir, *maxDepth, input)
+	})
 }
 
 func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir string, maxDepth int, input map[string]any) (string, bool) {
@@ -144,8 +90,7 @@ func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir s
 	}
 	defer os.RemoveAll(sessDir)
 
-	args := []string{"chat", "--profile", prof, "--session", sessDir, "--cwd", wd, "-p", prompt}
-	cmd := exec.Command(bin, args...)
+	cmd := exec.Command(bin, "chat", "--profile", prof, "--session", sessDir, "--cwd", wd, "-p", prompt)
 	procutil.SetGroup(cmd)
 	cmd.Env = append(os.Environ(), fmt.Sprintf("RELAY_SUBAGENT_DEPTH=%d", depth+1))
 

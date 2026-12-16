@@ -110,7 +110,7 @@ func (r *Registry) RegisterDefaultShell(defaultTimeout time.Duration, workDir st
 	if defaultTimeout <= 0 {
 		defaultTimeout = 60 * time.Second
 	}
-	bin := findExtBinary("RELAY_TOOL_SHELL", "relay-tool-shell")
+	bin := FindExtBinary("RELAY_TOOL_SHELL", "relay-tool-shell")
 	if bin == "" {
 		return
 	}
@@ -135,7 +135,7 @@ func (r *Registry) RegisterDefaultFS(defaultTimeout time.Duration, workDir strin
 	if defaultTimeout <= 0 {
 		defaultTimeout = 60 * time.Second
 	}
-	bin := findExtBinary("RELAY_TOOL_FS", "relay-tool-fs")
+	bin := FindExtBinary("RELAY_TOOL_FS", "relay-tool-fs")
 	if bin == "" {
 		return
 	}
@@ -158,7 +158,7 @@ func (r *Registry) RegisterDefaultPTY(defaultTimeout time.Duration) {
 	if defaultTimeout <= 0 {
 		defaultTimeout = 60 * time.Second
 	}
-	bin := findExtBinary("RELAY_TOOL_PTY", "relay-tool-pty")
+	bin := FindExtBinary("RELAY_TOOL_PTY", "relay-tool-pty")
 	if bin == "" {
 		return
 	}
@@ -175,7 +175,7 @@ func (r *Registry) RegisterDefaultSubagent(defaultTimeout time.Duration, profile
 	if defaultTimeout <= 0 {
 		defaultTimeout = 120 * time.Second
 	}
-	bin := findExtBinary("RELAY_TOOL_SUBAGENT", "relay-tool-subagent")
+	bin := FindExtBinary("RELAY_TOOL_SUBAGENT", "relay-tool-subagent")
 	if bin == "" || strings.TrimSpace(profileDir) == "" {
 		return
 	}
@@ -195,7 +195,7 @@ func (r *Registry) RegisterDefaultSubagent(defaultTimeout time.Duration, profile
 	})
 }
 
-func findExtBinary(envKey, name string) string {
+func FindExtBinary(envKey, name string) string {
 	if bin := os.Getenv(envKey); bin != "" {
 		return bin
 	}

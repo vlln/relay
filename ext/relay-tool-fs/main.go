@@ -6,7 +6,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -15,17 +14,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 
+	"context"
+	"relay/ext/toolhost"
 	"relay/ext/toolschema"
 )
-
-type rpcReq struct {
-	Type   string         `json:"type,omitempty"`
-	CallID string         `json:"call_id"`
-	Name   string         `json:"name"`
-	Input  map[string]any `json:"input,omitempty"`
-}
 
 func main() {
 	workDir := flag.String("work-dir", ".", "default working directory for relative paths")
@@ -33,9 +26,7 @@ func main() {
 	flag.Parse()
 
 	if *listTools {
-		enc := json.NewEncoder(os.Stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(toolschema.FS())
+		toolhost.PrintTools(toolschema.FS())
 		return
 	}
 
@@ -44,38 +35,9 @@ func main() {
 		absWork = *workDir
 	}
 
-	var outMu sync.Mutex
-	emit := func(v any) {
-		outMu.Lock()
-		defer outMu.Unlock()
-		_ = json.NewEncoder(os.Stdout).Encode(v)
-	}
-
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
-		}
-		var req rpcReq
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			continue
-		}
-		switch req.Type {
-		case "cancel":
-			// FS operations are fast and bounded; acknowledge cancel cleanly.
-		case "", "call":
-			content, isErr := dispatch(absWork, req.Name, req.Input)
-			emit(map[string]any{
-				"call_id":  req.CallID,
-				"content":  content,
-				"is_error": isErr,
-			})
-		default:
-			emit(map[string]any{"call_id": req.CallID, "content": fmt.Sprintf("unknown request type %q", req.Type), "is_error": true})
-		}
-	}
+	toolhost.Serve(false, func(_ context.Context, name string, input map[string]any, _ func(string)) (string, bool) {
+		return dispatch(absWork, name, input)
+	})
 }
 
 func resolvePath(workDir, raw string) (string, error) {

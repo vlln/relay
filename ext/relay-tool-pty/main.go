@@ -5,7 +5,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"flag"
@@ -16,27 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"relay/ext/toolhost"
 	"relay/ext/toolschema"
 )
-
-type request struct {
-	Type   string         `json:"type,omitempty"`
-	CallID string         `json:"call_id"`
-	Name   string         `json:"name"`
-	Input  map[string]any `json:"input"`
-}
-
-type progress struct {
-	Type   string `json:"type"`
-	CallID string `json:"call_id"`
-	Chunk  string `json:"chunk"`
-}
-
-type response struct {
-	CallID  string `json:"call_id"`
-	Content string `json:"content"`
-	IsError bool   `json:"is_error"`
-}
 
 type ptyResult struct {
 	PTYID          string `json:"pty_id"`
@@ -426,75 +407,16 @@ func main() {
 	flag.Parse()
 
 	if *listTools {
-		b, _ := json.MarshalIndent(toolschema.PTY(), "", "  ")
-		_, _ = os.Stdout.Write(append(b, '\n'))
+		toolhost.PrintTools(toolschema.PTY())
 		return
 	}
 
 	mgr := newPTYManager(*maxSessions, *maxBuffer, *idleTTL)
 	defer mgr.closeAll()
 
-	rootCtx, rootCancel := context.WithCancel(context.Background())
-	defer rootCancel()
-
-	var activeMu sync.Mutex
-	var activeCallID string
-	var activeCancel context.CancelFunc
-
-	reqCh := make(chan request, 1)
-	go func() {
-		defer close(reqCh)
-		defer rootCancel()
-		sc := bufio.NewScanner(os.Stdin)
-		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-		for sc.Scan() {
-			var req request
-			if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
-				continue
-			}
-			if req.Type == "cancel" {
-				activeMu.Lock()
-				if activeCancel != nil && (req.CallID == "" || req.CallID == activeCallID) {
-					activeCancel()
-				}
-				activeMu.Unlock()
-				continue
-			}
-			reqCh <- req
-		}
-	}()
-
-	var outMu sync.Mutex
-	enc := json.NewEncoder(os.Stdout)
-	emit := func(v any) {
-		outMu.Lock()
-		_ = enc.Encode(v)
-		outMu.Unlock()
-	}
-
-	for req := range reqCh {
-		callCtx, callCancel := context.WithCancel(rootCtx)
-		activeMu.Lock()
-		activeCallID = req.CallID
-		activeCancel = callCancel
-		activeMu.Unlock()
-
-		onChunk := func(chunk string) {
-			emit(progress{Type: "progress", CallID: req.CallID, Chunk: chunk})
-		}
-		content, isErr := dispatch(callCtx, mgr, req.Name, req.Input, onChunk)
-
-		activeMu.Lock()
-		activeCallID = ""
-		activeCancel = nil
-		activeMu.Unlock()
-		callCancel()
-
-		if rootCtx.Err() != nil {
-			return
-		}
-		emit(response{CallID: req.CallID, Content: content, IsError: isErr})
-	}
+	toolhost.Serve(false, func(ctx context.Context, name string, input map[string]any, onChunk func(string)) (string, bool) {
+		return dispatch(ctx, mgr, name, input, onChunk)
+	})
 }
 
 func dispatch(ctx context.Context, mgr *ptyManager, name string, input map[string]any, onChunk func(string)) (string, bool) {
