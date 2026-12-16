@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"relay/ext/procutil"
+	"relay/ext/toolschema"
 )
 
 type rpcReq struct {
@@ -26,22 +27,6 @@ type rpcReq struct {
 	CallID string         `json:"call_id"`
 	Name   string         `json:"name"`
 	Input  map[string]any `json:"input,omitempty"`
-}
-
-var subagentTools = []map[string]any{
-	{
-		"name":        "subagent",
-		"description": "Delegate a focused sub-task to an isolated child agent session with its own fresh context window and return its final response.",
-		"parameters": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"prompt":   map[string]any{"type": "string", "description": "Self-contained task prompt for the subagent"},
-				"profile":  map[string]any{"type": "string", "description": "Optional frozen EffectiveProfile directory (defaults to parent profile)"},
-				"work_dir": map[string]any{"type": "string", "description": "Optional working directory (defaults to parent work_dir)"},
-			},
-			"required": []string{"prompt"},
-		},
-	},
 }
 
 func main() {
@@ -56,7 +41,7 @@ func main() {
 	if *listTools {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(subagentTools)
+		_ = enc.Encode(toolschema.Subagent())
 		return
 	}
 

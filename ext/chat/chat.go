@@ -111,6 +111,18 @@ func RunChat(cfg ChatConfig) error {
 	var lastAbortAt time.Time
 	var toolWG sync.WaitGroup
 
+	abortActiveTurn := func() {
+		turnMu.Lock()
+		tc := turnCancel
+		turnMu.Unlock()
+		if tc != nil {
+			tc()
+		}
+		if p := getProc(); p != nil {
+			_ = p.send(map[string]any{"type": "abort"})
+		}
+	}
+
 	if isStdin || cfg.Prompt != "" {
 		sigCh := make(chan os.Signal, 2)
 		sigs := append([]os.Signal{os.Interrupt}, shutdownSignals...)
@@ -313,26 +325,14 @@ func RunChat(cfg ChatConfig) error {
 		}
 		if line == "/quit" || line == "/exit" {
 			if isActive {
-				turnMu.Lock()
-				tc := turnCancel
-				turnMu.Unlock()
-				if tc != nil {
-					tc()
-				}
-				_ = getProc().send(map[string]any{"type": "abort"})
+				abortActiveTurn()
 				activeWG.Wait()
 			}
 			break
 		}
 		if line == "/abort" {
 			if isActive {
-				turnMu.Lock()
-				tc := turnCancel
-				turnMu.Unlock()
-				if tc != nil {
-					tc()
-				}
-				_ = getProc().send(map[string]any{"type": "abort"})
+				abortActiveTurn()
 			} else {
 				fmt.Fprintln(cfg.Out, "[chat] no active turn")
 			}
@@ -592,6 +592,18 @@ func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, com
 				case c.turnDone <- te:
 				default:
 				}
+			case "ack":
+				if ev["verb"] == "checkout" {
+					leaf, _ := ev["active_leaf_id"].(string)
+					branch, _ := ev["active_branch"].(string)
+					c.usageMu.Lock()
+					c.activeLeafID = leaf
+					c.usageMu.Unlock()
+					if leaf == "" {
+						leaf = "root"
+					}
+					fmt.Fprintf(out, "[checkout] branch=%s leaf=%s\n", branch, leaf)
+				}
 			case "error":
 				code, _ := ev["code"].(string)
 				retryable, _ := ev["retryable"].(bool)
@@ -849,7 +861,11 @@ func printSessionTree(out io.Writer, sessionDir string) {
 	hdr := l.Header()
 	activeBranch := l.ActiveBranch()
 	activeLeaf := l.ActiveLeafID()
-	fmt.Fprintf(out, "[tree] session=%s active_branch=%s active_leaf=%s\n", hdr.ID, activeBranch, activeLeaf)
+	leafLabel := activeLeaf
+	if leafLabel == "" {
+		leafLabel = "root"
+	}
+	fmt.Fprintf(out, "[tree] session=%s active_branch=%s active_leaf=%s\n", hdr.ID, activeBranch, leafLabel)
 
 	branches := make([]string, 0, len(hdr.Branches))
 	for b := range hdr.Branches {

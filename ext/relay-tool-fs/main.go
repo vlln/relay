@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"relay/ext/toolschema"
 )
 
 type rpcReq struct {
@@ -23,75 +25,6 @@ type rpcReq struct {
 	CallID string         `json:"call_id"`
 	Name   string         `json:"name"`
 	Input  map[string]any `json:"input,omitempty"`
-}
-
-var fsTools = []map[string]any{
-	{
-		"name":        "read_file",
-		"description": "Read a UTF-8 text file with 1-indexed line numbers. Supports offset (1-based line) and limit (max lines).",
-		"parameters": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path":   map[string]any{"type": "string", "description": "File path (relative to work_dir or absolute)"},
-				"offset": map[string]any{"type": "integer", "description": "1-indexed start line (default 1)"},
-				"limit":  map[string]any{"type": "integer", "description": "Max lines to return (default 200, max 2000)"},
-			},
-			"required": []string{"path"},
-		},
-	},
-	{
-		"name":        "write_file",
-		"description": "Atomically create or overwrite a file with exact UTF-8 content, creating parent directories if needed.",
-		"parameters": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path":    map[string]any{"type": "string", "description": "File path"},
-				"content": map[string]any{"type": "string", "description": "Complete file content"},
-			},
-			"required": []string{"path", "content"},
-		},
-	},
-	{
-		"name":        "edit_file",
-		"description": "Replace exact text in a file. Fails unless old_string matches uniquely (or replace_all is true).",
-		"parameters": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path":        map[string]any{"type": "string", "description": "File path"},
-				"old_string":  map[string]any{"type": "string", "description": "Exact substring to replace"},
-				"new_string":  map[string]any{"type": "string", "description": "Replacement substring"},
-				"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences instead of requiring uniqueness"},
-			},
-			"required": []string{"path", "old_string", "new_string"},
-		},
-	},
-	{
-		"name":        "glob",
-		"description": "Find files matching a glob pattern (supports ** for recursive directory matching), ignoring .git and node_modules.",
-		"parameters": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"pattern": map[string]any{"type": "string", "description": "Glob pattern (e.g. **/*.go, src/*.ts)"},
-				"path":    map[string]any{"type": "string", "description": "Optional base directory (default work_dir)"},
-			},
-			"required": []string{"pattern"},
-		},
-	},
-	{
-		"name":        "grep",
-		"description": "Search file contents using a regular expression, returning path:line:text matches.",
-		"parameters": map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"pattern":          map[string]any{"type": "string", "description": "Regular expression pattern"},
-				"path":             map[string]any{"type": "string", "description": "Optional file or directory to search (default work_dir)"},
-				"glob":             map[string]any{"type": "string", "description": "Optional filename glob filter (e.g. *.go)"},
-				"case_insensitive": map[string]any{"type": "boolean", "description": "Case-insensitive regex matching"},
-				"max_results":      map[string]any{"type": "integer", "description": "Max matching lines (default 100, max 500)"},
-			},
-			"required": []string{"pattern"},
-		},
-	},
 }
 
 func main() {
@@ -102,7 +35,7 @@ func main() {
 	if *listTools {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(fsTools)
+		_ = enc.Encode(toolschema.FS())
 		return
 	}
 
@@ -186,6 +119,9 @@ func handleReadFile(workDir string, input map[string]any) (string, bool) {
 	if err != nil {
 		return err.Error(), true
 	}
+	if st, err := os.Stat(target); err == nil && st.IsDir() {
+		return fmt.Sprintf("%s is a directory (use glob to list files)", displayPath(workDir, target)), true
+	}
 	raw, err := os.ReadFile(target)
 	if err != nil {
 		return err.Error(), true
@@ -223,7 +159,7 @@ func handleReadFile(workDir string, input map[string]any) (string, bool) {
 
 	var sb strings.Builder
 	for i := start; i < end; i++ {
-		ln := lines[i]
+		ln := strings.TrimSuffix(lines[i], "\r")
 		if len(ln) > 2000 {
 			ln = ln[:2000] + " ... [truncated]"
 		}
@@ -335,7 +271,8 @@ func handleEditFile(workDir string, input map[string]any) (string, bool) {
 	if err := atomicWrite(target, []byte(updated), st.Mode().Perm()); err != nil {
 		return err.Error(), true
 	}
-	return fmt.Sprintf("updated %s (%d replacement(s))", target, count), false
+	firstLine := 1 + strings.Count(src[:strings.Index(src, oldStr)], "\n")
+	return fmt.Sprintf("updated %s:%d (%d replacement(s))", displayPath(workDir, target), firstLine, count), false
 }
 
 func shouldSkipDir(name string) bool {
@@ -512,7 +449,7 @@ func handleGrep(workDir string, input map[string]any) (string, bool) {
 		return err.Error(), true
 	}
 	if !info.IsDir() {
-		_ = searchFile(base, filepath.ToSlash(base))
+		_ = searchFile(base, displayPath(workDir, base))
 	} else {
 		_ = filepath.WalkDir(base, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -542,4 +479,11 @@ func handleGrep(workDir string, input map[string]any) (string, bool) {
 		out += fmt.Sprintf("\n[truncated at %d results]", maxResults)
 	}
 	return out, false
+}
+
+func displayPath(workDir, target string) string {
+	if rel, err := filepath.Rel(workDir, target); err == nil && !strings.HasPrefix(rel, "..") {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.ToSlash(target)
 }
