@@ -291,12 +291,8 @@ func (s *chatSession) runPrompt(line string) error {
 			}
 		}
 		if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
-			if end.Status == "completed" && s.compOp != nil {
-				for _, frame := range s.compOp.drainFrames(25 * time.Millisecond) {
-					if err := p.Send(frame); err == nil {
-						fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
-					}
-				}
+			if end.Status == "completed" {
+				s.applyCompactions(p, 25*time.Millisecond)
 			}
 			break
 		}
@@ -308,6 +304,7 @@ func (s *chatSession) runPrompt(line string) error {
 			fmt.Fprintln(s.cfg.ErrOut, "[aborted]")
 			break
 		}
+		s.applyCompactions(p, 10*time.Millisecond)
 	}
 
 	s.turnMu.Lock()
@@ -319,6 +316,17 @@ func (s *chatSession) runPrompt(line string) error {
 	}
 	reportStatus(s.cfg.Out, "idle")
 	return turnErr
+}
+
+func (s *chatSession) applyCompactions(p *rpcclient.Client, wait time.Duration) {
+	if s.compOp == nil {
+		return
+	}
+	for _, frame := range s.compOp.drainFrames(wait) {
+		if err := p.Send(frame); err == nil {
+			fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
+		}
+	}
 }
 
 func (s *chatSession) executeTools(tctx context.Context, p *rpcclient.Client, calls []trace.Block) (bool, error) {

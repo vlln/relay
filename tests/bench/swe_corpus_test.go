@@ -5,13 +5,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/ext/rpcclient"
 	"relay/internal/trace"
 	"relay/tests/testutil"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 type sweCorpusRow struct {
@@ -229,5 +234,186 @@ func BenchmarkSWECorpusProject(b *testing.B) {
 		}
 		_ = trace.ProjectWithBlobStrings(prof, reopened.ActivePath(), reopened.ReadBlobStringCached)
 		_ = reopened.Close()
+	}
+}
+
+// TestSWECorpusFullStackInteractiveReplay converts real SWE-agent trajectories into
+// chunked Anthropic SSE tool_use streams, drives the real `relay` binary over rpcclient,
+// feeds trajectory observations back via AppendTool, and runs real `relay-compact` mid-loop.
+func TestSWECorpusFullStackInteractiveReplay(t *testing.T) {
+	rows := loadSWECorpus(t)
+	relayBin := testutil.BuildRelay(t)
+	compactBin := testutil.BuildCompact(t)
+
+	// Replay up to 3 multi-step trajectories end-to-end through the full relay RPC + SSE stack.
+	replayed := 0
+	for i, row := range rows {
+		if len(row.Trajectory) < 20 || replayed >= 3 {
+			continue
+		}
+		replayed++
+		var aiSteps []string
+		var obsSteps []string
+		var firstPrompt string
+		for _, m := range row.Trajectory {
+			if m.Role == "system" || strings.TrimSpace(m.Text) == "" {
+				continue
+			}
+			if firstPrompt == "" && m.Role == "user" {
+				firstPrompt = m.Text
+				continue
+			}
+			if m.Role == "ai" {
+				aiSteps = append(aiSteps, m.Text)
+			} else {
+				obsSteps = append(obsSteps, m.Text)
+			}
+		}
+		if len(aiSteps) < 6 {
+			continue
+		}
+		if len(aiSteps) > 25 {
+			aiSteps = aiSteps[:25]
+		}
+
+		var mu sync.Mutex
+		turnIdx := 0
+		maxMsgs := 0
+		lastMsgs := 0
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				Messages []json.RawMessage `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			idx := turnIdx
+			turnIdx++
+			if len(req.Messages) > maxMsgs {
+				maxMsgs = len(req.Messages)
+			}
+			lastMsgs = len(req.Messages)
+			mu.Unlock()
+
+			w.Header().Set("Content-Type", "text/event-stream")
+			inTok := 500 + idx*300
+			fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_%d\",\"usage\":{\"input_tokens\":%d}}}\n\n", idx, inTok)
+			if idx < len(aiSteps)-1 {
+				callID := fmt.Sprintf("swe_c_%d_%d", i, idx)
+				argsJSON, _ := json.Marshal(map[string]any{"cmd": aiSteps[idx]})
+				fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":%q,\"name\":\"bash\",\"input\":{}}}\n\n", callID)
+				mid := len(argsJSON) / 2
+				for _, part := range []string{string(argsJSON[:mid]), string(argsJSON[mid:])} {
+					pj, _ := json.Marshal(part)
+					fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":%s}}\n\n", pj)
+				}
+				fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+				fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":12}}\n\n")
+				fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+				return
+			}
+			tj, _ := json.Marshal(aiSteps[len(aiSteps)-1])
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\n", tj)
+			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":15}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		}))
+		defer srv.Close()
+
+		tmp := t.TempDir()
+		profDir := filepath.Join(tmp, "prof")
+		_ = os.MkdirAll(profDir, 0o755)
+		manifest := fmt.Sprintf(`{"version":3,"name":"swe-replay","provider":{"protocol":"anthropic","base_url":%q,"api_key_env":"SWE_KEY","model":"m"},"options":{"max_tokens":256},"tools":[{"name":"bash","description":"run","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}]}`, srv.URL)
+		_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(manifest), 0o644)
+		t.Setenv("SWE_KEY", "k")
+
+		// Start live relay-compact sidecar.
+		compCmd := exec.Command(compactBin, "--threshold", "1800", "--keep-steps", "2", "--cooldown", "1")
+		compIn, _ := compCmd.StdinPipe()
+		compOut, _ := compCmd.StdoutPipe()
+		if err := compCmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		compFrames := make(chan map[string]any, 16)
+		go func() {
+			sc := bufio.NewScanner(compOut)
+			sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+			for sc.Scan() {
+				var f map[string]any
+				if json.Unmarshal(sc.Bytes(), &f) == nil {
+					compFrames <- f
+				}
+			}
+		}()
+
+		sessDir := filepath.Join(tmp, "sess")
+		client, err := rpcclient.Start(rpcclient.Config{
+			BinaryPath: relayBin,
+			ProfileDir: profDir,
+			SessionDir: sessDir,
+			OnTrace: func(raw []byte) {
+				_, _ = compIn.Write(append(append([]byte(nil), raw...), '\n'))
+			},
+		})
+		if err != nil {
+			t.Fatalf("rpcclient.Start: %v", err)
+		}
+
+		if err := client.AppendUser(firstPrompt); err != nil {
+			t.Fatal(err)
+		}
+		obsIdx := 0
+		compactions := 0
+		for {
+			if err := client.Run(); err != nil {
+				t.Fatalf("row %d Run: %v", i, err)
+			}
+			end := client.WaitTurnEnd()
+			if end.Status == "error" || end.Status == "closed" {
+				t.Fatalf("row %d unexpected turn end: %+v", i, end)
+			}
+			if end.Status != "awaiting_tool" {
+				break
+			}
+			var results []trace.Block
+			for _, tc := range end.PendingToolUses {
+				txt := "ok"
+				if obsIdx < len(obsSteps) {
+					txt = obsSteps[obsIdx]
+					obsIdx++
+				}
+				results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: tc.ID, Content: txt})
+			}
+			if err := client.AppendTool(results); err != nil {
+				t.Fatalf("row %d AppendTool: %v", i, err)
+			}
+			timer := time.NewTimer(15 * time.Millisecond)
+		drainLoop:
+			for {
+				select {
+				case f := <-compFrames:
+					if err := client.Send(f); err != nil {
+						t.Fatalf("row %d Send compact: %v", i, err)
+					}
+					compactions++
+				case <-timer.C:
+					break drainLoop
+				}
+			}
+		}
+		_ = compIn.Close()
+		_ = compCmd.Wait()
+		client.Stop()
+
+		if compactions == 0 {
+			t.Fatalf("row %d expected live mid-loop compactions > 0", i)
+		}
+		mu.Lock()
+		mm, lm := maxMsgs, lastMsgs
+		mu.Unlock()
+		if lm >= mm {
+			t.Fatalf("row %d expected live compaction to shrink SSE messages: last=%d max=%d", i, lm, mm)
+		}
 	}
 }
