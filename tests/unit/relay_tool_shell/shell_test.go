@@ -106,3 +106,26 @@ func extractAttr(s, key string) string {
 	}
 	return m[1]
 }
+
+func TestBash_BinaryAndMultibyteUTF8Truncation(t *testing.T) {
+	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
+	reg := runtime.NewRegistry()
+	reg.RegisterDefaultShell(5*time.Second, "")
+	defer reg.Close()
+
+	// Emit >16 KiB of 3-byte UTF-8 characters ('中') so naive byte slicing would split a rune.
+	res, aborted := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "c_utf8", Name: "bash",
+		Input: map[string]any{"cmd": `python3 -c 'print("头_" + "中"*8000 + "_尾")'`},
+	}}, nil, nil)
+	if aborted || len(res) != 1 || res[0].IsError {
+		t.Fatalf("unexpected result: aborted=%v res=%+v", aborted, res)
+	}
+	out := res[0].Content
+	if !strings.Contains(out, "头_") || !strings.Contains(out, "_尾") {
+		t.Fatalf("expected head and tail markers preserved")
+	}
+	if strings.ContainsRune(out, '\ufffd') {
+		t.Fatalf("truncateHeadTail split a multi-byte UTF-8 rune, producing U+FFFD replacement character")
+	}
+}

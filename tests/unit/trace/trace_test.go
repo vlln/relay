@@ -908,3 +908,64 @@ func TestTraceCompactedColdOpenAndPrefixLoad(t *testing.T) {
 	}
 
 }
+
+func TestCompactedTailCheckoutLeafDoesNotMintSpuriousBranch(t *testing.T) {
+	dir := t.TempDir()
+	log, err := trace.OpenOrCreate(dir, "compacted-checkout", "sha256:test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Write > 64 KiB so Open() triggers tryLoadBranchCompactedTailLocked.
+	pad := strings.Repeat("x", 4096)
+	var entries []trace.Entry
+	for i := 0; i < 20; i++ {
+		entries = append(entries, trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: fmt.Sprintf("msg-%02d-%s", i, pad)}},
+		})
+	}
+	committed, err := log.Append(entries...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keptID := committed[len(committed)-2].ID
+	if _, err := log.Append(trace.Entry{
+		Type:        trace.TypeCompaction,
+		FirstKeptID: keptID,
+		Summary:     "summary",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	last, err := log.Append(trace.Entry{
+		Type:    trace.TypeObservation,
+		Source:  trace.SourceUser,
+		Content: []trace.Block{{Type: trace.BlockText, Text: "tail-leaf"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafID := last[0].ID
+	_ = log.Close()
+
+	reopened, err := trace.OpenOrCreate(dir, "compacted-checkout", "sha256:test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	// Checking out the current tail leaf of a compacted-tail branch must NOT treat it as interior.
+	if err := reopened.Checkout(&leafID); err != nil {
+		t.Fatalf("checkout leaf: %v", err)
+	}
+	if _, err := reopened.Append(trace.Entry{
+		Type:    trace.TypeObservation,
+		Source:  trace.SourceUser,
+		Content: []trace.Block{{Type: trace.BlockText, Text: "after-checkout"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if br := reopened.ActiveBranch(); br != "main" {
+		t.Fatalf("expected active branch to remain main, got %q (spurious branch minted)", br)
+	}
+}

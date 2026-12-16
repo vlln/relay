@@ -143,6 +143,7 @@ func (l *Log) Checkout(targetID *string) error {
 			_ = l.loadBranchLocked(br)
 		}
 	}
+	loc = l.byID[tid]
 	ents := l.branches[loc.branch]
 	if loc.idx == len(ents)-1 {
 		l.header.HEAD = HeadPointer{Branch: loc.branch, RecordID: nil}

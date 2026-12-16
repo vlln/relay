@@ -1,6 +1,5 @@
 package main
 
-
 import (
 	"bytes"
 	"context"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"relay/ext/procutil"
 )
@@ -67,17 +67,24 @@ func truncateHeadTail(s string, maxBytes int, logPath string) string {
 	if headLen >= maxBytes {
 		headLen = maxBytes / 4
 	}
-	tailLen := maxBytes - headLen
+	tailStart := len(s) - (maxBytes - headLen)
+	for headLen > 0 && !utf8.RuneStart(s[headLen]) {
+		headLen--
+	}
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
 	head := s[:headLen]
-	tail := s[len(s)-tailLen:]
+	tail := s[tailStart:]
+	kept := headLen + (len(s) - tailStart)
 	attrs := map[string]string{
 		"total_bytes": strconv.Itoa(len(s)),
-		"kept_bytes":  strconv.Itoa(headLen + tailLen),
+		"kept_bytes":  strconv.Itoa(kept),
 	}
 	if logPath != "" {
 		attrs["log_path"] = logPath
 	}
-	notice := FormatControlEventAttrs("truncated", "bash", attrs, fmt.Sprintf("omitted %d bytes from middle", len(s)-headLen-tailLen))
+	notice := FormatControlEventAttrs("truncated", "bash", attrs, fmt.Sprintf("omitted %d bytes from middle", tailStart-headLen))
 	return head + "\n" + notice + "\n" + tail
 }
 
@@ -132,11 +139,11 @@ func (j *bashJob) readDelta() (delta string, exited bool, exitCode int, err erro
 }
 
 type bashJobManager struct {
-	mu      sync.Mutex
-	dir     string
-	nextID  int
-	jobs    map[string]*bashJob
-	closed  bool
+	mu     sync.Mutex
+	dir    string
+	nextID int
+	jobs   map[string]*bashJob
+	closed bool
 }
 
 func newBashJobManager() *bashJobManager {

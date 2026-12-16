@@ -92,6 +92,9 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 				})
 			}
 		}
+		if len(textParts) == 0 && len(toolCalls) == 0 {
+			continue
+		}
 		am := map[string]any{"role": "assistant", "content": strings.Join(textParts, "")}
 		if len(toolCalls) > 0 {
 			am["tool_calls"] = toolCalls

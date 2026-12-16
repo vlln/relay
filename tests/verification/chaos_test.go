@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"relay/internal/kernel"
+	"relay/internal/profile"
 	"relay/internal/provider"
 	"relay/internal/trace"
 )
@@ -334,4 +335,200 @@ func TestMultiProcessSessionLockAndSIGKILLRelease(t *testing.T) {
 	}
 	_ = stdin3.Close()
 	_ = cmd3.Wait()
+}
+
+// Probe 11: Multi-round real SIGKILL loop on `relay chat` while writing >64KiB CAS blobs,
+// running tools, and compacting. Verifies zero trace/manifest/blob corruption across crashes.
+func TestMultiRoundSIGKILLWithBlobsAndCompactionRecovery(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := testutil.BuildRelay(t)
+	shellBin := testutil.BuildShell(t)
+	compactBin := testutil.BuildCompact(t)
+
+	var reqCount int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reqCount++
+		n := reqCount
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		// Alternate between large tool_use (which writes >64KiB blob) and text responses.
+		if n%2 == 1 {
+			cmdStr := fmt.Sprintf("python3 -c 'print(\"BLOB_%d_\" + \"B\"*70000)'", n)
+			testutil.WriteAnthropicToolUseSSE(w, fmt.Sprintf("msg_%d", n), 1500, 20, testutil.SSEToolCall{ID: fmt.Sprintf("call_%d", n), Name: "bash", Input: map[string]any{"cmd": cmdStr}})
+			return
+		}
+		testutil.WriteAnthropicTextSSE(w, fmt.Sprintf("msg_%d", n), 1500, 10, fmt.Sprintf("done-%d", n))
+	}))
+	defer srv.Close()
+
+	profDir := filepath.Join(tmp, "prof")
+	sessDir := filepath.Join(tmp, "sess")
+	_ = os.MkdirAll(profDir, 0o755)
+	mb, _ := json.Marshal(map[string]any{
+		"version": 3, "name": "sigkill-loop",
+		"provider": map[string]any{"protocol": "anthropic", "base_url": srv.URL, "model": "m"},
+		"tools":    []map[string]any{{"name": "bash"}},
+	})
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), mb, 0o644)
+
+	toolsCfgPath := filepath.Join(tmp, "tools.json")
+	tb, _ := json.Marshal([]map[string]any{{"name": "shell", "command": shellBin, "timeout_ms": 10000, "tools": []string{"bash"}}})
+	_ = os.WriteFile(toolsCfgPath, tb, 0o644)
+
+	delays := []time.Duration{40 * time.Millisecond, 90 * time.Millisecond, 150 * time.Millisecond, 220 * time.Millisecond}
+	for round, d := range delays {
+		cmd := exec.Command(relayBin, "chat", "-profile", profDir, "-session", sessDir, "-tools", toolsCfgPath, "-compact-at", "100")
+		cmd.Env = append(os.Environ(), "RELAY_COMPACT="+compactBin)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = fmt.Fprintf(stdin, "round %d\n", round)
+		time.Sleep(d)
+		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+		_ = stdin.Close()
+	}
+
+	// Final clean reopen + Run() must recover any orphan tool_use / torn line and complete cleanly.
+	prof, err := profile.Load(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := trace.OpenOrCreate(sessDir, "sigkill-loop", prof.Fingerprint)
+	if err != nil {
+		t.Fatalf("OpenOrCreate after 4 SIGKILL rounds failed: %v", err)
+	}
+	defer reopened.Close()
+	sink := testutil.NewMemSink()
+	k := kernel.New(prof, reopened, provider.NewClient(prof), sink)
+	defer k.Close()
+	_, _ = k.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "final check"}}})
+	k.Run()
+	ev := sink.WaitTurnEnd(t, 5*time.Second)
+	if ev.Status != "completed" && ev.Status != "awaiting_tool" {
+		t.Fatalf("expected clean recovery after multi-round SIGKILL, got %#v", ev)
+	}
+}
+
+// Probe 12: Cascading SIGKILL cleanup across subagent boundary:
+// parent relay -> relay-tool-subagent -> child relay -> relay-tool-shell -> grandchild sleep.
+// Killing parent relay with SIGKILL must tear down the grandchild inside the subagent.
+func TestSubagentSIGKILLCleansUpGrandchildProcess(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := testutil.BuildRelay(t)
+	shellBin := testutil.BuildShell(t)
+	subagentBin := testutil.BuildBinary(t, "ext/relay-tool-subagent")
+
+	pidFile := filepath.Join(tmp, "subagent_grandchild.pid")
+	var reqCount int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reqCount++
+		n := reqCount
+		mu.Unlock()
+		if n == 1 {
+			// Parent relay calls subagent
+			testutil.WriteAnthropicToolUseSSE(w, "msg_sub", 10, 10, testutil.SSEToolCall{ID: "call_sub", Name: "subagent", Input: map[string]any{"prompt": "run bg sleep"}})
+			return
+		}
+		// Child subagent relay calls bash
+		cmdStr := fmt.Sprintf("sleep 30 & echo $! > %s; wait", pidFile)
+		testutil.WriteAnthropicToolUseSSE(w, "msg_bash", 10, 10, testutil.SSEToolCall{ID: "call_bash", Name: "bash", Input: map[string]any{"cmd": cmdStr}})
+	}))
+	defer srv.Close()
+
+	childProfDir := filepath.Join(tmp, "child-prof")
+	_ = os.MkdirAll(childProfDir, 0o755)
+	cb, _ := json.Marshal(map[string]any{
+		"version": 3, "name": "child-prof",
+		"provider": map[string]any{"protocol": "anthropic", "base_url": srv.URL, "model": "m"},
+		"tools":    []map[string]any{{"name": "bash"}},
+	})
+	_ = os.WriteFile(filepath.Join(childProfDir, "manifest.json"), cb, 0o644)
+
+	childToolsPath := filepath.Join(tmp, "child-tools.json")
+	ctb, _ := json.Marshal([]map[string]any{{"name": "shell", "command": shellBin, "timeout_ms": 20000, "tools": []string{"bash"}}})
+	_ = os.WriteFile(childToolsPath, ctb, 0o644)
+
+	parentProfDir := filepath.Join(tmp, "parent-prof")
+	_ = os.MkdirAll(parentProfDir, 0o755)
+	pb, _ := json.Marshal(map[string]any{
+		"version": 3, "name": "parent-prof",
+		"provider": map[string]any{"protocol": "anthropic", "base_url": srv.URL, "model": "m"},
+		"tools":    []map[string]any{{"name": "subagent"}},
+	})
+	_ = os.WriteFile(filepath.Join(parentProfDir, "manifest.json"), pb, 0o644)
+
+	parentToolsPath := filepath.Join(tmp, "parent-tools.json")
+	ptb, _ := json.Marshal([]map[string]any{{
+		"name":      "subagent",
+		"command":   subagentBin,
+		"args":      []string{"-relay", relayBin, "-profile", childProfDir, "-timeout-ms", "20000"},
+		"timeout_ms": 20000,
+		"tools":     []string{"subagent"},
+	}})
+	_ = os.WriteFile(parentToolsPath, ptb, 0o644)
+
+	sessDir := filepath.Join(tmp, "parent-sess")
+	cmd := exec.Command(relayBin, "chat", "-profile", parentProfDir, "-session", sessDir, "-tools", parentToolsPath)
+	// Child relay discovers tools via RELAY_TOOLS_CONFIG or .relay/tools.json in cwd.
+	// Place child tools.json at tmp/.relay/tools.json and run in tmp.
+	_ = os.MkdirAll(filepath.Join(tmp, ".relay"), 0o755)
+	_ = os.WriteFile(filepath.Join(tmp, ".relay", "tools.json"), ctb, 0o644)
+	cmd.Dir = tmp
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+	_, _ = fmt.Fprintln(stdin, "delegate")
+
+	var gcPID int
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(pidFile); err == nil && strings.TrimSpace(string(b)) != "" {
+			_, _ = fmt.Sscanf(strings.TrimSpace(string(b)), "%d", &gcPID)
+			if gcPID > 0 {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if gcPID == 0 {
+		t.Fatalf("subagent grandchild pid never appeared")
+	}
+
+	if err := syscall.Kill(cmd.Process.Pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL parent relay: %v", err)
+	}
+	_ = cmd.Wait()
+
+	deadDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadDeadline) {
+		if err := syscall.Kill(gcPID, 0); err != nil {
+			return
+		}
+		if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", gcPID)); err == nil && strings.Contains(string(stat), ") Z ") {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(gcPID, syscall.SIGKILL)
+	t.Fatalf("subagent grandchild PID %d survived parent SIGKILL", gcPID)
 }

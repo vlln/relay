@@ -445,3 +445,48 @@ func TestOpenAIResponsesNonStreamingJSONFallback(t *testing.T) {
 		t.Fatalf("unexpected responses JSON result: out=%q usage=%+v", out.String(), res.Usage)
 	}
 }
+
+func TestOpenAIChatSkipsEmptyAssistantMessage(t *testing.T) {
+	var capturedBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+			capturedBody = body
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"cmpl_1\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	t.Setenv("OA_KEY", "k")
+	profDir := filepath.Join(t.TempDir(), "prof-oa")
+	_ = os.MkdirAll(profDir, 0o755)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(fmt.Sprintf(`{
+  "version": 3,
+  "name": "oa",
+  "provider": {"protocol":"openai_chat","base_url":%q,"api_key_env":"OA_KEY","model":"gpt-4o"}
+}`, srv.URL)), 0o644)
+	prof, err := profile.Load(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := provider.NewClient(prof)
+	req := trace.ModelRequest{
+		Messages: []trace.ModelMessage{
+			{Role: "user", Content: []trace.Block{{Type: trace.BlockText, Text: "hi"}}},
+			{Role: "assistant", Content: []trace.Block{{Type: trace.BlockThinking, Text: "aborted thinking only"}}},
+			{Role: "user", Content: []trace.Block{{Type: trace.BlockText, Text: "retry"}}},
+		},
+	}
+	if _, err := client.Stream(context.Background(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := capturedBody["messages"].([]any)
+	for i, raw := range msgs {
+		m, _ := raw.(map[string]any)
+		if m["role"] == "assistant" {
+			t.Fatalf("expected empty/thinking-only assistant message %d to be omitted, got: %#v", i, m)
+		}
+	}
+}
