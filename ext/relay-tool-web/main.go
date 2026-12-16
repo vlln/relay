@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"relay/ext/toolhost"
 	"relay/ext/toolschema"
@@ -85,7 +86,11 @@ func fetchURL(ctx context.Context, client *http.Client, input map[string]any) (s
 	text = strings.TrimSpace(text)
 	truncated := false
 	if len(text) > maxChars {
-		text = text[:maxChars]
+		cut := maxChars
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		text = text[:cut]
 		truncated = true
 	}
 	var out strings.Builder

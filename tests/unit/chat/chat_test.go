@@ -490,3 +490,40 @@ func TestChatUX_ThinkingToolCallStreamingAndToolErrorVisibility(t *testing.T) {
 		t.Fatalf("expected clean stdout with only assistant text, got: %q", out.String())
 	}
 }
+
+func TestCLI_ContinueWithDifferentModelAutoForks(t *testing.T) {
+	bin := testutil.BuildRelay(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(r.URL.Path, "/v1/messages") {
+			testutil.WriteAnthropicTextSSE(w, "m_anth", 5, 3, "anth-ok")
+			return
+		}
+		fmt.Fprint(w, "data: {\"id\":\"oa_1\",\"choices\":[{\"delta\":{\"content\":\"oa-ok\"},\"finish_reason\":\"stop\"}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	t.Setenv("ANTHROPIC_API_KEY", "ak")
+	t.Setenv("ANTHROPIC_BASE_URL", srv.URL)
+	t.Setenv("OPENAI_API_KEY", "ok")
+	t.Setenv("OPENAI_BASE_URL", srv.URL)
+
+	// Run 1: zero-config Anthropic session
+	cmd1 := exec.Command(bin, "chat", "--cwd", workDir, "--model", "anthropic/claude-sonnet-4-5", "-p", "hello")
+	out1, err := cmd1.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run1 failed: %v\n%s", err, out1)
+	}
+
+	// Run 2: continue (-c) while switching to OpenAI model -> must auto-fork cleanly without fingerprint mismatch
+	cmd2 := exec.Command(bin, "chat", "--cwd", workDir, "-c", "--model", "openai/gpt-4o", "-p", "follow up")
+	out2, err := cmd2.CombinedOutput()
+	if err != nil {
+		t.Fatalf("run2 (-c --model openai/gpt-4o) failed: %v\n%s", err, out2)
+	}
+	if !strings.Contains(string(out2), "oa-ok") || !strings.Contains(string(out2), "forked session=") {
+		t.Fatalf("expected auto-fork and oa-ok output, got:\n%s", out2)
+	}
+}

@@ -129,3 +129,37 @@ func TestBash_BinaryAndMultibyteUTF8Truncation(t *testing.T) {
 		t.Fatalf("truncateHeadTail split a multi-byte UTF-8 rune, producing U+FFFD replacement character")
 	}
 }
+
+func TestBash_ToolSchemaContractParams(t *testing.T) {
+	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
+	reg := runtime.NewRegistry()
+	reg.RegisterDefaultShell(5*time.Second, "")
+	defer reg.Close()
+
+	// Exercise the exact parameter names advertised by toolschema.Shell():
+	// command, soft_timeout_ms, run_in_background, action="kill", job_id.
+	res, aborted := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "s1", Name: "bash",
+		Input: map[string]any{"command": "echo schema-ok", "timeout_ms": 2000},
+	}}, nil, nil)
+	if aborted || len(res) != 1 || res[0].IsError || !strings.Contains(res[0].Content, "schema-ok") {
+		t.Fatalf("expected bash(command=...) to succeed, got aborted=%v res=%+v", aborted, res)
+	}
+
+	res2, _ := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "s2", Name: "bash",
+		Input: map[string]any{"command": "sleep 30", "run_in_background": true},
+	}}, nil, nil)
+	jobID := extractAttr(res2[0].Content, "job_id")
+	if jobID == "" {
+		t.Fatalf("expected job_id from run_in_background=true, got: %s", res2[0].Content)
+	}
+
+	res3, _ := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "s3", Name: "bash",
+		Input: map[string]any{"job_id": jobID, "action": "kill"},
+	}}, nil, nil)
+	if !strings.HasPrefix(res3[0].Content, `<runtime event="killed" tool="bash"`) {
+		t.Fatalf("expected killed envelope from action=kill, got: %s", res3[0].Content)
+	}
+}

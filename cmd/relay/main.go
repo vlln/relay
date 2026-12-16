@@ -230,6 +230,22 @@ func cmdChat(args []string) error {
 		}
 		*profileDir = res.OutDir
 	}
+	if cont {
+		if targetProf, err := profile.Load(*profileDir); err == nil {
+			if log, err := trace.Open(*sessionDir); err == nil {
+				sessFP := log.Header().ProfileFingerprint
+				_ = log.Close()
+				if sessFP != "" && sessFP != targetProf.Fingerprint {
+					forkedSess := filepath.Join(filepath.Dir(*sessionDir), time.Now().Format("20060102-150405.000")+"-model")
+					if _, ferr := trace.Fork(*sessionDir, forkedSess, "", *profileDir, true); ferr != nil {
+						return fmt.Errorf("fork continued session for new profile: %w", ferr)
+					}
+					fmt.Fprintf(os.Stderr, "[chat] forked session=%s for updated profile\n", forkedSess)
+					*sessionDir = forkedSess
+				}
+			}
+		}
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -272,6 +288,7 @@ func cmdProject(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer log.Close()
 	if hdr := log.Header(); hdr.ProfileFingerprint != "" && prof.Fingerprint != hdr.ProfileFingerprint {
 		return fmt.Errorf("profile fingerprint mismatch: profile=%s session=%s", prof.Fingerprint, hdr.ProfileFingerprint)
 	}

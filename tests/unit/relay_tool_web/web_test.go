@@ -45,3 +45,29 @@ func TestRelayToolWeb(t *testing.T) {
 		t.Fatalf("expected HTTP 404 error, got %#v", res[1])
 	}
 }
+
+func TestWebFetch_MultibyteUTF8Truncation(t *testing.T) {
+	webBin := testutil.BuildBinary(t, "ext/relay-tool-web")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		fmt.Fprint(w, strings.Repeat("中", 100))
+	}))
+	defer srv.Close()
+
+	t.Setenv("RELAY_TOOL_WEB", webBin)
+	reg := runtime.NewRegistry()
+	reg.RegisterDefaultWeb(5 * time.Second)
+	defer reg.Close()
+
+	// max_chars=10 splits inside a 3-byte UTF-8 rune if sliced naively by bytes.
+	res, aborted := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "w_utf8", Name: "web_fetch",
+		Input: map[string]any{"url": srv.URL, "max_chars": 10},
+	}}, nil, nil)
+	if aborted || len(res) != 1 || res[0].IsError {
+		t.Fatalf("unexpected web_fetch result: aborted=%v res=%#v", aborted, res)
+	}
+	if strings.ContainsRune(res[0].Content, '\ufffd') {
+		t.Fatalf("web_fetch split multi-byte UTF-8 rune, producing U+FFFD: %q", res[0].Content)
+	}
+}
