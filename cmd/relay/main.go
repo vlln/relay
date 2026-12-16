@@ -78,7 +78,7 @@ func usage() {
 
 Commands:
   rpc      Run pure Layer 0 Core JSONL RPC microkernel (--profile, --session)
-  chat     Run minimal reference host CLI (--profile, --session, --tools, --cwd, -p/--prompt)
+  chat     Run coding agent CLI ([--profile], [--model], [--session|-c], [--cwd], [-p/--prompt])
   build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills, --tool-sets)
   fork     Fork a session trace to a new profile (--from, --to, --profile, --at)
   project  Project a trace to ModelRequest or dataset JSONL (--profile, --session, --mode)
@@ -173,8 +173,12 @@ func cmdFork(args []string) error {
 
 func cmdChat(args []string) error {
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
-	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
+	profileDir := fs.String("profile", "", "optional frozen EffectiveProfile directory (auto-compiled if omitted)")
+	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
 	sessionDir := fs.String("session", "", "session directory")
+	var cont bool
+	fs.BoolVar(&cont, "c", false, "continue most recent session in .relay/sessions")
+	fs.BoolVar(&cont, "continue", false, "continue most recent session in .relay/sessions")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
 	workDir := fs.String("cwd", "", "optional working directory for built-in local tools")
 	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for local tools")
@@ -188,11 +192,31 @@ func cmdChat(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
+	baseDir := *workDir
+	if baseDir == "" {
+		baseDir = "."
+	}
 	if *profileDir == "" {
-		return fmt.Errorf("%w: chat requires --profile", errUsage)
+		res, err := compiler.BuildAuto(compiler.AutoConfig{
+			WorkDir:   baseDir,
+			ModelSpec: *modelSpec,
+		})
+		if err != nil {
+			return err
+		}
+		*profileDir = res.OutDir
 	}
 	if *sessionDir == "" {
-		*sessionDir = filepath.Join(".relay", "sessions", time.Now().Format("20060102-150405"))
+		sessionsRoot := filepath.Join(baseDir, ".relay", "sessions")
+		if cont {
+			latest, err := compiler.LatestSession(sessionsRoot)
+			if err != nil {
+				return err
+			}
+			*sessionDir = latest
+		} else {
+			*sessionDir = filepath.Join(sessionsRoot, time.Now().Format("20060102-150405"))
+		}
 	}
 	exe, err := os.Executable()
 	if err != nil {

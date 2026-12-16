@@ -1249,3 +1249,188 @@ func TestChatApprovalAsk(t *testing.T) {
 		t.Fatalf("expected interactive denial flow, seenDenied=%v out=%q err=%q", seenDenied.Load(), out.String(), errOut.String())
 	}
 }
+
+func TestZeroConfigAutoProfileAndContinue(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	sub := filepath.Join(repo, "sub")
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".relay", "skills", "demo-skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".relay"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".relay", "config.json"), []byte(`{"provider":{"protocol":"anthropic","base_url":"http://127.0.0.1:9","api_key_env":"TEST_KEY","model":"claude-sonnet-4-5"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("ROOT_AGENTS_RULE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "CLAUDE.md"), []byte("SUB_CLAUDE_RULE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".relay", "skills", "demo-skill", "SKILL.md"), []byte("---\nname: demo-skill\ndescription: Demo auto-discovered skill.\n---\nBODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := compiler.BuildAuto(compiler.AutoConfig{
+		WorkDir: sub,
+		HomeDir: home,
+	})
+	if err != nil {
+		t.Fatalf("BuildAuto failed: %v", err)
+	}
+	res2, err := compiler.BuildAuto(compiler.AutoConfig{
+		WorkDir: sub,
+		HomeDir: home,
+	})
+	if err != nil {
+		t.Fatalf("BuildAuto cached failed: %v", err)
+	}
+	if res1.OutDir != res2.OutDir || res1.Fingerprint != res2.Fingerprint {
+		t.Fatalf("expected deterministic cache hit: %+v vs %+v", res1, res2)
+	}
+	prof, err := profile.Load(res1.OutDir)
+	if err != nil {
+		t.Fatalf("profile.Load: %v", err)
+	}
+	if !strings.Contains(prof.System, "ROOT_AGENTS_RULE") || !strings.Contains(prof.System, "SUB_CLAUDE_RULE") || !strings.Contains(prof.System, "demo-skill") {
+		t.Fatalf("expected discovered context & skills in system.md, got:\n%s", prof.System)
+	}
+	toolNames := make(map[string]bool)
+	for _, td := range prof.Manifest.Tools {
+		toolNames[td.Name] = true
+	}
+	for _, want := range []string{"read_file", "bash", "pty_open", "subagent", "web_fetch", "read_skill"} {
+		if !toolNames[want] {
+			t.Fatalf("missing auto tool %q in %v", want, toolNames)
+		}
+	}
+
+	// Verify LatestSession picks newest valid session directory.
+	sessRoot := filepath.Join(tmp, "sessions")
+	sOld := filepath.Join(sessRoot, "20260101-000001")
+	sNew := filepath.Join(sessRoot, "20260101-000002")
+	_ = os.MkdirAll(sOld, 0o755)
+	_ = os.MkdirAll(sNew, 0o755)
+	_ = os.WriteFile(filepath.Join(sOld, "manifest.json"), []byte("{}\n"), 0o644)
+	oldTime := time.Now().Add(-1 * time.Hour)
+	_ = os.Chtimes(filepath.Join(sOld, "manifest.json"), oldTime, oldTime)
+	_ = os.WriteFile(filepath.Join(sNew, "manifest.json"), []byte("{}\n"), 0o644)
+	latest, err := compiler.LatestSession(sessRoot)
+	if err != nil || latest != sNew {
+		t.Fatalf("LatestSession = %q, err=%v (want %q)", latest, err, sNew)
+	}
+}
+
+func TestChatAtFileMediaSessionsAndModelSwitch(t *testing.T) {
+	bin := buildTestRelayBinary(t)
+	workDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workDir, "notes.txt"), []byte("SECRET_NOTE_CONTENT"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+		0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+		0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+		0x42, 0x60, 0x82,
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "pixel.png"), pngBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenNote, seenImage, seenOpenAI atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body := string(b)
+		if strings.Contains(body, "SECRET_NOTE_CONTENT") {
+			seenNote.Store(true)
+		}
+		if strings.Contains(body, "image/png") {
+			seenImage.Store(true)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "chat/completions") {
+			seenOpenAI.Store(true)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":      "oai-1",
+				"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "ok-openai"}}},
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"ant-1\",\"usage\":{\"input_tokens\":10}}}\n\n")
+		_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok-anthropic\"}}\n\n")
+		_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
+		_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	t.Setenv("TEST_KEY", "k")
+	t.Setenv("OPENAI_API_KEY", "k2")
+	t.Setenv("OPENAI_BASE_URL", srv.URL)
+
+	srcProf := filepath.Join(workDir, "src-prof")
+	outProf := filepath.Join(workDir, "out-prof")
+	_ = os.MkdirAll(srcProf, 0o755)
+	manifest := fmt.Sprintf(`{
+  "version": 3,
+  "name": "mm",
+  "provider": {
+    "protocol": "anthropic",
+    "base_url": %q,
+    "api_key_env": "TEST_KEY",
+    "model": "claude-sonnet-4-5",
+    "modalities": ["text/*", "image/*"]
+  },
+  "options": {"max_tokens": 512}
+}`, srv.URL)
+	_ = os.WriteFile(filepath.Join(srcProf, "manifest.json"), []byte(manifest), 0o644)
+	if _, err := compiler.Build(srcProf, outProf); err != nil {
+		t.Fatalf("compiler.Build: %v", err)
+	}
+
+	sessDir := filepath.Join(workDir, ".relay", "sessions", "s1")
+	var out, errOut bytes.Buffer
+	in := strings.NewReader("inspect @notes.txt and @pixel.png\n/sessions\n/model openai_chat/gpt-4o\nhello after switch\n/quit\n")
+	err := cli.RunChat(cli.ChatConfig{
+		BinaryPath: bin,
+		ProfileDir: outProf,
+		SessionDir: sessDir,
+		WorkDir:    workDir,
+		In:         in,
+		Out:        &out,
+		ErrOut:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("RunChat failed: %v\nstderr=%s", err, errOut.String())
+	}
+	if !seenNote.Load() || !seenImage.Load() || !seenOpenAI.Load() {
+		t.Fatalf("expected note=%v image=%v openai=%v; out=%q err=%q",
+			seenNote.Load(), seenImage.Load(), seenOpenAI.Load(), out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "[sessions]") || !strings.Contains(out.String(), "* s1") {
+		t.Fatalf("expected /sessions output, got %q", out.String())
+	}
+	if !strings.Contains(out.String(), "[model] switched=openai_chat/gpt-4o") || !strings.Contains(out.String(), "ok-openai") {
+		t.Fatalf("expected /model switch output, got %q", out.String())
+	}
+	blobEntries, err := os.ReadDir(filepath.Join(sessDir, "blobs"))
+	if err != nil || len(blobEntries) == 0 {
+		t.Fatalf("expected CAS blob for @pixel.png in blobs/, err=%v entries=%v", err, blobEntries)
+	}
+}

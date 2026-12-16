@@ -102,6 +102,12 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 						merged.Provider.Headers[k] = v
 					}
 				}
+				if len(sm.Provider.Modalities) > 0 {
+					merged.Provider.Modalities = append([]string(nil), sm.Provider.Modalities...)
+				}
+				if sm.Provider.MaxMediaBytes > 0 {
+					merged.Provider.MaxMediaBytes = sm.Provider.MaxMediaBytes
+				}
 			}
 			if sm.Options != nil {
 				if sm.Options.MaxTokens != 0 {

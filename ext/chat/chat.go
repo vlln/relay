@@ -5,22 +5,26 @@ package chat
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
-	"os/exec"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"relay/ext/compiler"
 	"relay/ext/procutil"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
+	"relay/internal/profile"
 	"relay/internal/trace"
 )
 
@@ -165,9 +169,17 @@ func RunChat(cfg ChatConfig) error {
 	}
 
 	var approveFn runtime.ApprovalFunc
+	appendUserPrompt := func(p *rpcclient.Client, line string) error {
+		blocks := expandPromptRefs(line, cfg.WorkDir)
+		if len(blocks) > 1 {
+			return p.AppendBlocks(blocks)
+		}
+		return p.AppendUser(line)
+	}
+
 	runPrompt := func(line string) error {
 		p := getProc()
-		if err := p.Send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
+		if err := appendUserPrompt(p, line); err != nil {
 			return err
 		}
 		reportStatus(cfg.Out, "working")
@@ -439,7 +451,7 @@ func RunChat(cfg ChatConfig) error {
 		if isActive {
 			// Mid-turn steering: queue directly into Layer 0's Mailbox.
 			p := getProc()
-			if err := p.Send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
+			if err := appendUserPrompt(p, line); err != nil {
 				return err
 			}
 			_ = p.Send(map[string]any{"type": "run"})
@@ -447,7 +459,48 @@ func RunChat(cfg ChatConfig) error {
 			continue
 		}
 		if line == "/help" {
-			fmt.Fprintln(cfg.Out, "[chat] commands: /help, /status, /tree, /compact [summary], /checkout <id|root>, /fork <profile-dir> <session-dir>, /abort, /quit")
+			fmt.Fprintln(cfg.Out, "[chat] commands: /help, /status, /sessions, /model [protocol/]model, /tree, /compact [summary], /checkout <id|root>, /fork <profile-dir> <session-dir>, /abort, /quit")
+			continue
+		}
+		if line == "/sessions" {
+			printSessions(cfg.Out, cfg.SessionDir)
+			continue
+		}
+		if line == "/model" || strings.HasPrefix(line, "/model ") {
+			spec := strings.TrimSpace(strings.TrimPrefix(line, "/model"))
+			if spec == "" {
+				if curProf, err := profile.Load(cfg.ProfileDir); err == nil {
+					fmt.Fprintf(cfg.Out, "[model] current=%s/%s\n", curProf.Manifest.Provider.Protocol, curProf.Manifest.Provider.Model)
+				} else {
+					fmt.Fprintf(cfg.Out, "[model] error: %v\n", err)
+				}
+				continue
+			}
+			baseDir := cfg.WorkDir
+			if baseDir == "" {
+				baseDir = "."
+			}
+			cacheRoot := filepath.Join(baseDir, ".relay", "profiles")
+			res, err := compiler.DeriveModelProfile(cfg.ProfileDir, spec, cacheRoot, "")
+			if err != nil {
+				fmt.Fprintf(cfg.Out, "[model] error: %v\n", err)
+				continue
+			}
+			newSession := filepath.Join(filepath.Dir(cfg.SessionDir), time.Now().Format("20060102-150405.000")+"-model")
+			getProc().Stop()
+			forkRes, err := trace.Fork(cfg.SessionDir, newSession, "", res.OutDir, true)
+			if err != nil {
+				return fmt.Errorf("model switch fork failed: %w", err)
+			}
+			cfg.ProfileDir = res.OutDir
+			cfg.SessionDir = newSession
+			nextProc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut, compOp)
+			if err != nil {
+				return err
+			}
+			setProc(nextProc)
+			fmt.Fprintf(cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", spec, forkRes.SessionID, forkRes.ProfileFingerprint)
+			reportStatus(cfg.Out, "idle")
 			continue
 		}
 		if line == "/status" {
@@ -824,5 +877,137 @@ func printSessionTree(out io.Writer, sessionDir string) {
 			srcTag += ":" + e.Source
 		}
 		fmt.Fprintf(out, "  [%s] (%s) %s%s\n", e.ID, srcTag, preview, head)
+	}
+}
+
+func expandPromptRefs(line, workDir string) []trace.Block {
+	blocks := []trace.Block{{Type: trace.BlockText, Text: line}}
+	if workDir == "" {
+		workDir = "."
+	}
+	seen := make(map[string]bool)
+	for _, tok := range strings.Fields(line) {
+		if !strings.HasPrefix(tok, "@") || len(tok) < 2 {
+			continue
+		}
+		cand := strings.Trim(tok[1:], `"'`)
+		if cand == "" || seen[cand] {
+			continue
+		}
+		resolved := cand
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(workDir, cand)
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		seen[cand] = true
+		ext := strings.ToLower(filepath.Ext(resolved))
+		var mime string
+		switch ext {
+		case ".png":
+			mime = "image/png"
+		case ".jpg", ".jpeg":
+			mime = "image/jpeg"
+		case ".webp":
+			mime = "image/webp"
+		case ".gif":
+			mime = "image/gif"
+		}
+		const maxImageBytes = 10 * 1024 * 1024
+		const maxInlineTextBytes = 64 * 1024
+		if mime != "" {
+			if info.Size() > maxImageBytes {
+				blocks = append(blocks, trace.Block{
+					Type: trace.BlockText,
+					Text: fmt.Sprintf("<file path=%q size=%d omitted=\"image exceeds 10MiB\" />", cand, info.Size()),
+				})
+				continue
+			}
+			data, err := os.ReadFile(resolved)
+			if err != nil {
+				continue
+			}
+			blocks = append(blocks, trace.Block{
+				Type:      trace.BlockMedia,
+				MediaType: mime,
+				Data:      base64.StdEncoding.EncodeToString(data),
+				Label:     cand,
+			})
+			continue
+		}
+		if info.Size() > maxInlineTextBytes {
+			blocks = append(blocks, trace.Block{
+				Type: trace.BlockText,
+				Text: fmt.Sprintf("<file path=%q size=%d omitted=\"exceeds 64KiB; use read_file\" />", cand, info.Size()),
+			})
+			continue
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			continue
+		}
+		if !utf8.Valid(data) {
+			blocks = append(blocks, trace.Block{
+				Type: trace.BlockText,
+				Text: fmt.Sprintf("<file path=%q size=%d omitted=\"binary file\" />", cand, len(data)),
+			})
+			continue
+		}
+		blocks = append(blocks, trace.Block{
+			Type: trace.BlockText,
+			Text: fmt.Sprintf("<file path=%q>\n%s\n</file>", cand, string(data)),
+		})
+	}
+	return blocks
+}
+
+func printSessions(out io.Writer, currentSessionDir string) {
+	root := filepath.Dir(currentSessionDir)
+	curAbs, _ := filepath.Abs(currentSessionDir)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		fmt.Fprintf(out, "[sessions] none (%v)\n", err)
+		return
+	}
+	type sessItem struct {
+		name    string
+		modTime time.Time
+		active  bool
+	}
+	var items []sessItem
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, ent.Name())
+		var st os.FileInfo
+		if s, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
+			st = s
+		} else if s, err := os.Stat(filepath.Join(dir, "records")); err == nil {
+			st = s
+		} else {
+			continue
+		}
+		absDir, _ := filepath.Abs(dir)
+		items = append(items, sessItem{
+			name:    ent.Name(),
+			modTime: st.ModTime(),
+			active:  absDir == curAbs,
+		})
+	}
+	if len(items) == 0 {
+		fmt.Fprintf(out, "[sessions] none in %s\n", root)
+		return
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].modTime.After(items[j].modTime) })
+	fmt.Fprintf(out, "[sessions] root=%s\n", root)
+	for _, it := range items {
+		mark := " "
+		if it.active {
+			mark = "*"
+		}
+		fmt.Fprintf(out, "  %s %s (%s)\n", mark, it.name, it.modTime.Format("2006-01-02 15:04:05"))
 	}
 }

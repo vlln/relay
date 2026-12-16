@@ -214,6 +214,10 @@ func (c *Client) AppendUser(content string) error {
 	return c.Send(map[string]any{"type": "append", "source": "user", "content": content})
 }
 
+func (c *Client) AppendBlocks(blocks []trace.Block) error {
+	return c.Send(map[string]any{"type": "append", "source": "user", "content": blocks})
+}
+
 func (c *Client) AppendTool(results []trace.Block) error {
 	return c.Send(map[string]any{"type": "append", "source": "tool", "content": results})
 }
