@@ -167,6 +167,10 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 		}
 	}
 
+	return finalizeProfile(merged, systemParts, skills, toolSets, opts, outDir)
+}
+
+func finalizeProfile(merged profile.Manifest, systemParts map[string]string, skills map[string]skillMeta, toolSets []string, opts BuildOptions, outDir string) (BuildResult, error) {
 	// Explicit --context files (e.g. project AGENTS.md).
 	for i, cf := range opts.ContextFiles {
 		cf = strings.TrimSpace(cf)

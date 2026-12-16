@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"relay/internal/profile"
 )
@@ -20,143 +22,151 @@ type AutoConfig struct {
 	CacheRoot string
 }
 
-type userConfigFile struct {
-	Provider *profile.ProviderConfig `json:"provider,omitempty"`
+type SessionInfo struct {
+	Name    string
+	Path    string
+	ModTime time.Time
+}
+
+type providerPreset struct {
+	protocol   string
+	aliases    []string
+	prefixes   []string
+	apiKeyEnv  string
+	baseURLEnv string
+	baseURL    string
+	model      string
+	modalities []string
+}
+
+var providerPresets = []providerPreset{
+	{
+		protocol:   profile.ProtocolAnthropic,
+		aliases:    []string{"anthropic"},
+		prefixes:   []string{"claude"},
+		apiKeyEnv:  "ANTHROPIC_API_KEY",
+		baseURLEnv: "ANTHROPIC_BASE_URL",
+		baseURL:    "https://api.anthropic.com",
+		model:      "claude-sonnet-4-5",
+		modalities: []string{"text/*", "image/*"},
+	},
+	{
+		protocol:   profile.ProtocolOpenAIChat,
+		aliases:    []string{"deepseek"},
+		prefixes:   []string{"deepseek"},
+		apiKeyEnv:  "DEEPSEEK_API_KEY",
+		baseURL:    "https://api.deepseek.com",
+		model:      "deepseek-chat",
+		modalities: []string{"text/*"},
+	},
+	{
+		protocol:   profile.ProtocolOpenAIChat,
+		aliases:    []string{"openai", "openai_chat"},
+		prefixes:   []string{"gpt-", "o1", "o3", "o4"},
+		apiKeyEnv:  "OPENAI_API_KEY",
+		baseURLEnv: "OPENAI_BASE_URL",
+		baseURL:    "https://api.openai.com/v1",
+		model:      "gpt-4o",
+		modalities: []string{"text/*", "image/*"},
+	},
+	{
+		protocol:   profile.ProtocolOpenAIResponses,
+		aliases:    []string{"openai_responses", "responses"},
+		apiKeyEnv:  "OPENAI_API_KEY",
+		baseURLEnv: "OPENAI_BASE_URL",
+		baseURL:    "https://api.openai.com/v1",
+		model:      "gpt-4o",
+		modalities: []string{"text/*", "image/*"},
+	},
+}
+
+func matchPreset(alias, model, protocol string) *providerPreset {
+	al, ml := strings.ToLower(strings.TrimSpace(alias)), strings.ToLower(strings.TrimSpace(model))
+	for i := range providerPresets {
+		p := &providerPresets[i]
+		if al != "" && slices.Contains(p.aliases, al) {
+			return p
+		}
+		for _, pre := range p.prefixes {
+			if ml != "" && strings.HasPrefix(ml, pre) {
+				return p
+			}
+		}
+	}
+	for i := range providerPresets {
+		if protocol != "" && providerPresets[i].protocol == protocol {
+			return &providerPresets[i]
+		}
+	}
+	return nil
 }
 
 func DetectProvider(modelSpec, homeDir string) (profile.ProviderConfig, error) {
 	var cfg profile.ProviderConfig
-
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
-	if homeDir != "" {
-		if raw, err := os.ReadFile(filepath.Join(homeDir, ".relay", "config.json")); err == nil {
-			var uc userConfigFile
-			if err := json.Unmarshal(raw, &uc); err == nil && uc.Provider != nil {
-				cfg = *uc.Provider
-			}
+	if raw, err := os.ReadFile(filepath.Join(homeDir, ".relay", "config.json")); err == nil && homeDir != "" {
+		var uc struct {
+			Provider *profile.ProviderConfig `json:"provider"`
+		}
+		if json.Unmarshal(raw, &uc) == nil && uc.Provider != nil {
+			cfg = *uc.Provider
 		}
 	}
 
-	specProto, specModel := parseModelSpec(modelSpec)
-	if specProto != "" {
-		cfg.Protocol = specProto
-		cfg.BaseURL = ""
-		cfg.APIKeyEnv = ""
-		cfg.Modalities = nil
-	}
-	if specModel != "" {
-		cfg.Model = specModel
-		if specProto == "" {
-			if inferred := inferProtocolFromModel(specModel); inferred != "" && inferred != cfg.Protocol {
-				cfg.Protocol = inferred
-				cfg.BaseURL = ""
-				cfg.APIKeyEnv = ""
-				cfg.Modalities = nil
-			}
+	alias, model := "", strings.TrimSpace(modelSpec)
+	if a, m, ok := strings.Cut(model, "/"); ok {
+		if p := matchPreset(a, "", ""); p != nil {
+			alias, model = a, strings.TrimSpace(m)
 		}
 	}
-
+	preset := matchPreset(alias, model, "")
+	if preset != nil && (alias != "" || preset.protocol != cfg.Protocol) {
+		cfg = profile.ProviderConfig{Protocol: preset.protocol}
+	}
+	if model != "" {
+		cfg.Model = model
+	}
 	if cfg.Protocol == "" {
-		switch {
-		case os.Getenv("ANTHROPIC_API_KEY") != "":
-			cfg.Protocol = profile.ProtocolAnthropic
-		case os.Getenv("OPENAI_API_KEY") != "":
-			cfg.Protocol = profile.ProtocolOpenAIChat
-		case os.Getenv("DEEPSEEK_API_KEY") != "":
-			cfg.Protocol = profile.ProtocolOpenAIChat
-			cfg.BaseURL = "https://api.deepseek.com"
-			cfg.APIKeyEnv = "DEEPSEEK_API_KEY"
-			if cfg.Model == "" {
-				cfg.Model = "deepseek-chat"
+		for i := range providerPresets {
+			if os.Getenv(providerPresets[i].apiKeyEnv) != "" {
+				preset = &providerPresets[i]
+				cfg.Protocol = preset.protocol
+				break
 			}
-		default:
-			return profile.ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY, or create ~/.relay/config.json")
 		}
 	}
-
-	switch cfg.Protocol {
-	case profile.ProtocolAnthropic:
-		if cfg.BaseURL == "" {
-			if u := strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL")); u != "" {
-				cfg.BaseURL = u
-			} else {
-				cfg.BaseURL = "https://api.anthropic.com"
-			}
-		}
-		if cfg.APIKeyEnv == "" {
-			cfg.APIKeyEnv = "ANTHROPIC_API_KEY"
-		}
-		if cfg.Model == "" {
-			cfg.Model = "claude-sonnet-4-5"
-		}
-		if len(cfg.Modalities) == 0 {
-			cfg.Modalities = []string{"text/*", "image/*"}
-		}
-	case profile.ProtocolOpenAIChat, profile.ProtocolOpenAIResponses:
-		isDeepSeek := strings.HasPrefix(strings.ToLower(cfg.Model), "deepseek")
-		if cfg.BaseURL == "" {
-			if u := strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")); u != "" {
-				cfg.BaseURL = u
-			} else if isDeepSeek && os.Getenv("DEEPSEEK_API_KEY") != "" {
-				cfg.BaseURL = "https://api.deepseek.com"
-			} else {
-				cfg.BaseURL = "https://api.openai.com/v1"
-			}
-		}
-		if cfg.APIKeyEnv == "" {
-			if isDeepSeek && os.Getenv("DEEPSEEK_API_KEY") != "" {
-				cfg.APIKeyEnv = "DEEPSEEK_API_KEY"
-			} else {
-				cfg.APIKeyEnv = "OPENAI_API_KEY"
-			}
-		}
-		if cfg.Model == "" {
-			cfg.Model = "gpt-4o"
-		}
-		if len(cfg.Modalities) == 0 && !isDeepSeek {
-			cfg.Modalities = []string{"text/*", "image/*"}
-		}
-	default:
+	if cfg.Protocol == "" {
+		return profile.ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY, or create ~/.relay/config.json")
+	}
+	if preset == nil {
+		preset = matchPreset("", cfg.Model, cfg.Protocol)
+	}
+	if preset == nil {
 		return profile.ProviderConfig{}, fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)
 	}
-
+	if cfg.BaseURL == "" {
+		if preset.baseURLEnv != "" {
+			cfg.BaseURL = strings.TrimSpace(os.Getenv(preset.baseURLEnv))
+		}
+		if cfg.BaseURL == "" {
+			cfg.BaseURL = preset.baseURL
+		}
+	}
+	if cfg.APIKeyEnv == "" {
+		cfg.APIKeyEnv = preset.apiKeyEnv
+	}
+	if cfg.Model == "" {
+		cfg.Model = preset.model
+	}
+	if len(cfg.Modalities) == 0 {
+		cfg.Modalities = append([]string(nil), preset.modalities...)
+	}
 	return cfg, nil
 }
 
-func parseModelSpec(spec string) (protocol, model string) {
-	spec = strings.TrimSpace(spec)
-	if spec == "" {
-		return "", ""
-	}
-	if p, m, ok := strings.Cut(spec, "/"); ok {
-		switch strings.ToLower(strings.TrimSpace(p)) {
-		case "anthropic":
-			return profile.ProtocolAnthropic, strings.TrimSpace(m)
-		case "openai", "openai_chat":
-			return profile.ProtocolOpenAIChat, strings.TrimSpace(m)
-		case "openai_responses", "responses":
-			return profile.ProtocolOpenAIResponses, strings.TrimSpace(m)
-		}
-	}
-	return "", spec
-}
-
-func inferProtocolFromModel(model string) string {
-	m := strings.ToLower(strings.TrimSpace(model))
-	switch {
-	case strings.HasPrefix(m, "claude"):
-		return profile.ProtocolAnthropic
-	case strings.HasPrefix(m, "gpt-"), strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"), strings.HasPrefix(m, "deepseek"):
-		return profile.ProtocolOpenAIChat
-	default:
-		return ""
-	}
-}
-
-// DiscoverContextAndSkills walks upward from workDir to the .git root (or filesystem root)
-// and also checks ~/.relay/, returning ordered context files and skills directories.
+// DiscoverContextAndSkills walks upward from workDir to .git root and checks ~/.relay/.
 func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, skillsDirs []string) {
 	if workDir == "" {
 		workDir = "."
@@ -170,56 +180,36 @@ func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, s
 	}
 
 	var dirs []string
-	cur := absWork
-	for {
+	for cur := absWork; ; {
 		dirs = append(dirs, cur)
-		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
-			break
-		}
 		parent := filepath.Dir(cur)
-		if parent == cur {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil || parent == cur {
 			break
 		}
 		cur = parent
 	}
-	// Reverse so root-most comes first, project leaf overrides last.
-	for i, j := 0, len(dirs)-1; i < j; i, j = i+1, j-1 {
-		dirs[i], dirs[j] = dirs[j], dirs[i]
-	}
+	slices.Reverse(dirs)
 
-	seenCtx := make(map[string]bool)
-	seenSkills := make(map[string]bool)
-	addCtx := func(p string) {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			if !seenCtx[p] {
-				seenCtx[p] = true
-				contextFiles = append(contextFiles, p)
-			}
+	seen := make(map[string]bool)
+	addIf := func(dst *[]string, wantDir bool, p string) {
+		if info, err := os.Stat(p); err == nil && info.IsDir() == wantDir && !seen[p] {
+			seen[p] = true
+			*dst = append(*dst, p)
 		}
 	}
-	addSkillDir := func(p string) {
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			if !seenSkills[p] {
-				seenSkills[p] = true
-				skillsDirs = append(skillsDirs, p)
-			}
-		}
-	}
-
 	if homeDir != "" {
-		addCtx(filepath.Join(homeDir, ".relay", "AGENTS.md"))
-		addSkillDir(filepath.Join(homeDir, ".relay", "skills"))
+		addIf(&contextFiles, false, filepath.Join(homeDir, ".relay", "AGENTS.md"))
+		addIf(&skillsDirs, true, filepath.Join(homeDir, ".relay", "skills"))
 	}
 	for _, d := range dirs {
-		addCtx(filepath.Join(d, "AGENTS.md"))
-		addCtx(filepath.Join(d, "CLAUDE.md"))
-		addSkillDir(filepath.Join(d, ".relay", "skills"))
+		addIf(&contextFiles, false, filepath.Join(d, "AGENTS.md"))
+		addIf(&contextFiles, false, filepath.Join(d, "CLAUDE.md"))
+		addIf(&skillsDirs, true, filepath.Join(d, ".relay", "skills"))
 	}
 	return contextFiles, skillsDirs
 }
 
-// BuildAuto compiles a zero-config frozen EffectiveProfile for coding-agent sessions
-// and caches it under CacheRoot/<short-fingerprint>.
+// BuildAuto compiles a zero-config frozen EffectiveProfile and caches it under CacheRoot.
 func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 	workDir := cfg.WorkDir
 	if workDir == "" {
@@ -230,46 +220,28 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 		return BuildResult{}, err
 	}
 	ctxFiles, skillDirs := DiscoverContextAndSkills(workDir, cfg.HomeDir)
-
-	tmpSrc, err := os.MkdirTemp("", "relay-auto-src-*")
-	if err != nil {
-		return BuildResult{}, err
-	}
-	defer os.RemoveAll(tmpSrc)
-
-	sm := SourceManifest{
+	merged := profile.Manifest{
 		Version:  3,
 		Name:     "relay-auto",
-		Provider: &prov,
-		Options:  &profile.Options{MaxTokens: 8192},
-		ToolSets: []string{"fs", "shell", "pty", "subagent", "web"},
+		Provider: prov,
+		Options:  profile.Options{MaxTokens: 8192},
 	}
-	rawManifest, err := json.MarshalIndent(sm, "", "  ")
-	if err != nil {
-		return BuildResult{}, err
+	systemParts := map[string]string{
+		"00-system.md": "You are Relay, a concise, accurate coding agent. Inspect files before editing, verify changes with tests, and keep responses direct.",
 	}
-	if err := os.WriteFile(filepath.Join(tmpSrc, "manifest.json"), rawManifest, 0644); err != nil {
-		return BuildResult{}, err
-	}
-	const defaultSys = "You are Relay, a concise, accurate coding agent. Inspect files before editing, verify changes with tests, and keep responses direct.\n"
-	if err := os.WriteFile(filepath.Join(tmpSrc, "system.md"), []byte(defaultSys), 0644); err != nil {
-		return BuildResult{}, err
-	}
-
+	skills := make(map[string]skillMeta)
 	tmpOut, err := os.MkdirTemp("", "relay-auto-out-*")
 	if err != nil {
 		return BuildResult{}, err
 	}
 	defer os.RemoveAll(tmpOut)
-
-	res, err := BuildWithOptions(tmpSrc, tmpOut, BuildOptions{
+	res, err := finalizeProfile(merged, systemParts, skills, []string{"fs", "shell", "pty", "subagent", "web"}, BuildOptions{
 		ContextFiles: ctxFiles,
 		SkillsDirs:   skillDirs,
-	})
+	}, tmpOut)
 	if err != nil {
 		return BuildResult{}, err
 	}
-
 	cacheRoot := cfg.CacheRoot
 	if cacheRoot == "" {
 		cacheRoot = filepath.Join(workDir, ".relay", "profiles")
@@ -284,62 +256,50 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	if err != nil {
 		return BuildResult{}, err
 	}
-	specProto, specModel := parseModelSpec(modelSpec)
-	if specModel == "" {
+	spec := strings.TrimSpace(modelSpec)
+	if spec == "" {
 		return BuildResult{}, fmt.Errorf("model name is required")
 	}
 	prov := base.Manifest.Provider
-	targetProto := specProto
-	if targetProto == "" {
-		targetProto = inferProtocolFromModel(specModel)
+	alias, model := "", spec
+	if a, m, ok := strings.Cut(spec, "/"); ok {
+		if matchPreset(a, "", "") != nil {
+			alias, model = a, strings.TrimSpace(m)
+		}
 	}
-	if targetProto != "" && targetProto != prov.Protocol {
-		detected, err := DetectProvider(modelSpec, homeDir)
+	if p := matchPreset(alias, model, ""); p != nil && p.protocol != prov.Protocol {
+		prov, err = DetectProvider(spec, homeDir)
 		if err != nil {
 			return BuildResult{}, err
 		}
-		prov = detected
 	} else {
-		prov.Model = specModel
+		prov.Model = model
 	}
 
 	m := base.Manifest
 	m.Provider = prov
-	manifestBytes, err := profile.CanonicalJSON(m)
-	if err != nil {
-		return BuildResult{}, err
-	}
-	manifestBytes = append(manifestBytes, '\n')
-
 	tmpOut, err := os.MkdirTemp("", "relay-model-out-*")
 	if err != nil {
 		return BuildResult{}, err
 	}
 	defer os.RemoveAll(tmpOut)
-
-	if err := os.WriteFile(filepath.Join(tmpOut, "manifest.json"), manifestBytes, 0644); err != nil {
-		return BuildResult{}, err
-	}
+	systemParts := map[string]string{}
 	if base.System != "" {
-		if err := os.WriteFile(filepath.Join(tmpOut, "system.md"), []byte(base.System+"\n"), 0644); err != nil {
-			return BuildResult{}, err
-		}
+		systemParts["00-system.md"] = base.System
 	}
-	srcSkills := filepath.Join(base.Dir, "skills")
-	if info, err := os.Stat(srcSkills); err == nil && info.IsDir() {
-		if err := copyDir(srcSkills, filepath.Join(tmpOut, "skills")); err != nil {
-			return BuildResult{}, err
-		}
-	}
-
-	loaded, err := profile.Load(tmpOut)
+	res, err := finalizeProfile(m, systemParts, nil, nil, BuildOptions{}, tmpOut)
 	if err != nil {
 		return BuildResult{}, err
 	}
-	if cacheRoot == "" {
-		cacheRoot = filepath.Join(filepath.Dir(base.Dir))
+	if info, err := os.Stat(filepath.Join(base.Dir, "skills")); err == nil && info.IsDir() {
+		if err := copyDir(filepath.Join(base.Dir, "skills"), filepath.Join(tmpOut, "skills")); err != nil {
+			return BuildResult{}, err
+		}
 	}
-	return cacheCompiledProfile(tmpOut, BuildResult{OutDir: loaded.Dir, Fingerprint: loaded.Fingerprint}, cacheRoot)
+	if cacheRoot == "" {
+		cacheRoot = filepath.Dir(base.Dir)
+	}
+	return cacheCompiledProfile(tmpOut, res, cacheRoot)
 }
 
 func cacheCompiledProfile(srcOut string, res BuildResult, cacheRoot string) (BuildResult, error) {
@@ -390,17 +350,13 @@ func copyDir(src, dst string) error {
 	})
 }
 
-// LatestSession returns the most recently modified valid session directory under sessionsRoot.
-func LatestSession(sessionsRoot string) (string, error) {
+// ListSessions returns valid session directories under sessionsRoot sorted newest-first.
+func ListSessions(sessionsRoot string) ([]SessionInfo, error) {
 	entries, err := os.ReadDir(sessionsRoot)
 	if err != nil {
-		return "", fmt.Errorf("no previous session found in %s", sessionsRoot)
+		return nil, err
 	}
-	type cand struct {
-		path    string
-		modTime int64
-	}
-	var cands []cand
+	var out []SessionInfo
 	for _, ent := range entries {
 		if !ent.IsDir() {
 			continue
@@ -414,11 +370,17 @@ func LatestSession(sessionsRoot string) (string, error) {
 		} else {
 			continue
 		}
-		cands = append(cands, cand{path: dir, modTime: st.ModTime().UnixNano()})
+		out = append(out, SessionInfo{Name: ent.Name(), Path: dir, ModTime: st.ModTime()})
 	}
-	if len(cands) == 0 {
+	sort.Slice(out, func(i, j int) bool { return out[i].ModTime.After(out[j].ModTime) })
+	return out, nil
+}
+
+// LatestSession returns the most recently modified valid session directory under sessionsRoot.
+func LatestSession(sessionsRoot string) (string, error) {
+	items, err := ListSessions(sessionsRoot)
+	if err != nil || len(items) == 0 {
 		return "", fmt.Errorf("no previous session found in %s", sessionsRoot)
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].modTime > cands[j].modTime })
-	return cands[0].path, nil
+	return items[0].Path, nil
 }
