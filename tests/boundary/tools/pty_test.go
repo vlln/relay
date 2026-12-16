@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package boundary_test
+package tools_test
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 func TestRelayToolPTYInteractiveREPLCtrlCAndCleanup(t *testing.T) {
 	tmp := t.TempDir()
 	ptyBin := filepath.Join(tmp, "relay-tool-pty")
-	if out, err := exec.Command("go", "build", "-o", ptyBin, "../../ext/relay-tool-pty").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", ptyBin, "../../../ext/relay-tool-pty").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-tool-pty: %v\n%s", err, string(out))
 	}
 
@@ -138,7 +138,7 @@ func TestRelayToolPTYInteractiveREPLCtrlCAndCleanup(t *testing.T) {
 func TestRelayToolPTYANSICleanupEchoOffRingBufferAndOrphanReap(t *testing.T) {
 	tmp := t.TempDir()
 	ptyBin := filepath.Join(tmp, "relay-tool-pty")
-	if out, err := exec.Command("go", "build", "-o", ptyBin, "../../ext/relay-tool-pty").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", ptyBin, "../../../ext/relay-tool-pty").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-tool-pty: %v\n%s", err, string(out))
 	}
 

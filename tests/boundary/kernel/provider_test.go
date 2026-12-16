@@ -1,4 +1,4 @@
-package boundary_test
+package kernel_test
 
 import (
 	"encoding/json"
@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"relay/tests/boundary/testutil"
 	"strings"
 	"sync"
 	"testing"
@@ -98,7 +99,7 @@ func TestOpenAIChatNonStreamingJSONFallback(t *testing.T) {
 
 	var mu sync.Mutex
 	var events []kernel.Event
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+	k := kernel.New(prof, log, provider.NewClient(prof), testutil.FuncSink(func(ev kernel.Event) {
 		mu.Lock()
 		events = append(events, ev)
 		mu.Unlock()
@@ -202,7 +203,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 				fmt.Fprint(w, `data: {"type":"message_stop"}`+"\n\n")
 			},
 			writeRecovery: func(w http.ResponseWriter) {
-				writeSSEText(w, "recovered")
+				testutil.WriteSSEText(w, "recovered")
 			},
 		},
 	}
@@ -232,7 +233,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 			defer srv.Close()
 
 			_ = toolScript
-			prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{
+			prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{
 				{Name: "side_effect", Description: "Side-effecting tool that runs even with empty args"},
 			})
 			prof.Manifest.Provider.Protocol = tc.protocol
@@ -243,7 +244,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 			}
 			defer log.Close()
 
-			sink := newMemSink()
+			sink := testutil.NewMemSink()
 			k := kernel.New(prof, log, provider.NewClient(prof), sink)
 			defer k.Close()
 
@@ -255,7 +256,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 				t.Fatal(err)
 			}
 			k.Run()
-			ev := sink.waitTurnEnd(t, 5*time.Second)
+			ev := sink.WaitTurnEnd(t, 5*time.Second)
 			if ev.Status != "error" {
 				t.Fatalf("expected status=error on truncated tool_call JSON, got %#v", ev)
 			}
@@ -279,7 +280,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 
 			// Next turn recovers cleanly.
 			k.Run()
-			ev2 := sink.waitTurnEnd(t, 5*time.Second)
+			ev2 := sink.WaitTurnEnd(t, 5*time.Second)
 			if ev2.Status != "completed" {
 				t.Fatalf("expected clean recovery on next run, got %#v", ev2)
 			}
@@ -308,7 +309,7 @@ func TestAudit_OpenAIReasoningAbortSeparatesBlocks(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 
-	prof := makeProfile(t, srv.URL, nil)
+	prof := testutil.MakeProfile(t, srv.URL, nil)
 	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "audit-oa", prof.Fingerprint)
 	if err != nil {
@@ -317,7 +318,7 @@ func TestAudit_OpenAIReasoningAbortSeparatesBlocks(t *testing.T) {
 	defer log.Close()
 
 	doneCh := make(chan kernel.Event, 1)
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+	k := kernel.New(prof, log, provider.NewClient(prof), testutil.FuncSink(func(ev kernel.Event) {
 		if ev.Type == "turn_end" {
 			doneCh <- ev
 		}

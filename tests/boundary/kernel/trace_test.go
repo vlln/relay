@@ -1,4 +1,4 @@
-package boundary_test
+package kernel_test
 
 import (
 	"context"

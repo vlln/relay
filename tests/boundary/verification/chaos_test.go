@@ -1,4 +1,4 @@
-package boundary_test
+package verification_test
 
 import (
 	"encoding/json"
@@ -19,13 +19,14 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/provider"
 	"relay/internal/trace"
+	"relay/tests/boundary/testutil"
 )
 
 // Probe 6: Multi-session randomized chaos (append/run/abort/checkout) + goroutine leak assertion.
 func TestMultiSessionChaosAndZeroGoroutineLeak(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(time.Duration(rand.Intn(5)) * time.Millisecond)
-		writeSSEText(w, "chaos-ok")
+		testutil.WriteSSEText(w, "chaos-ok")
 	}))
 	defer srv.Close()
 
@@ -41,13 +42,13 @@ func TestMultiSessionChaosAndZeroGoroutineLeak(t *testing.T) {
 	for s := 0; s < numSessions; s++ {
 		go func(idx int) {
 			defer wg.Done()
-			prof := makeProfile(t, srv.URL, nil)
+			prof := testutil.MakeProfile(t, srv.URL, nil)
 			log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "chaos", prof.Fingerprint)
 			if err != nil {
 				t.Errorf("session %d open: %v", idx, err)
 				return
 			}
-			k := kernel.New(prof, log, provider.NewClient(prof), newMemSink())
+			k := kernel.New(prof, log, provider.NewClient(prof), testutil.NewMemSink())
 			defer k.Close()
 
 			rng := rand.New(rand.NewSource(int64(idx + 1)))
@@ -108,12 +109,12 @@ func FuzzRPCFrameHandling(f *testing.F) {
 	f.Add(`{"type":"unknown","content":[1,2,3]}` + "\n")
 	f.Add(`{{{broken` + "\n")
 	f.Fuzz(func(t *testing.T, stream string) {
-		prof := makeProfile(t, "http://127.0.0.1:1", nil)
+		prof := testutil.MakeProfile(t, "http://127.0.0.1:1", nil)
 		log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "fuzz", prof.Fingerprint)
 		if err != nil {
 			t.Fatal(err)
 		}
-		k := kernel.New(prof, log, provider.NewClient(prof), newMemSink())
+		k := kernel.New(prof, log, provider.NewClient(prof), testutil.NewMemSink())
 		defer k.Close()
 		// Avoid triggering real network calls in fuzz loop by stripping "run" frames.
 		safe := strings.ReplaceAll(stream, `"run"`, `"noop"`)
@@ -129,11 +130,11 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 		b := make([]byte, 32*1024)
 		n, _ := r.Body.Read(b)
 		capturedReq = string(b[:n])
-		writeSSEText(w, "recovered-from-sigkill")
+		testutil.WriteSSEText(w, "recovered-from-sigkill")
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, nil)
+	prof := testutil.MakeProfile(t, srv.URL, nil)
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 	log, err := trace.OpenOrCreate(path, "sigkill-sess", prof.Fingerprint)
 	if err != nil {
@@ -153,12 +154,12 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := newMemSink()
+	sink := testutil.NewMemSink()
 	k := kernel.New(prof, reopened, provider.NewClient(prof), sink)
 	defer k.Close()
 
 	k.Run()
-	ev := sink.waitTurnEnd(t, 3*time.Second)
+	ev := sink.WaitTurnEnd(t, 3*time.Second)
 	if ev.Status != "completed" {
 		t.Fatalf("expected clean recovery after SIGKILL orphan tool_use, got %#v", ev)
 	}
@@ -174,10 +175,10 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	tmp := t.TempDir()
 	relayBin := filepath.Join(tmp, "relay")
 	toolBin := filepath.Join(tmp, "relay-tool-shell")
-	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", relayBin, "../../../cmd/relay").CombinedOutput(); err != nil {
 		t.Fatalf("build relay: %v\n%s", err, out)
 	}
-	if out, err := exec.Command("go", "build", "-o", toolBin, "../../ext/relay-tool-shell").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", toolBin, "../../../ext/relay-tool-shell").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-tool-shell: %v\n%s", err, out)
 	}
 
@@ -269,7 +270,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 func TestMultiProcessSessionLockAndSIGKILLRelease(t *testing.T) {
 	tmp := t.TempDir()
 	relayBin := filepath.Join(tmp, "relay")
-	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", relayBin, "../../../cmd/relay").CombinedOutput(); err != nil {
 		t.Fatalf("build relay: %v\n%s", err, out)
 	}
 

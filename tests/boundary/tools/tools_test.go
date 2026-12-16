@@ -1,4 +1,4 @@
-package boundary_test
+package tools_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/tests/boundary/testutil"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 func TestRelayCompactCooldownAndPreserveUserTurn(t *testing.T) {
 	tmp := t.TempDir()
 	compactBin := filepath.Join(tmp, "relay-compact")
-	if out, err := exec.Command("go", "build", "-o", compactBin, "../../ext/relay-compact").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", compactBin, "../../../ext/relay-compact").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-compact: %v\n%s", err, string(out))
 	}
 
@@ -63,7 +64,7 @@ func TestRelayCompactCooldownAndPreserveUserTurn(t *testing.T) {
 func TestRelayToolFSAndParallelExecute(t *testing.T) {
 	tmp := t.TempDir()
 	fsBin := filepath.Join(tmp, "relay-tool-fs")
-	if out, err := exec.Command("go", "build", "-o", fsBin, "../../ext/relay-tool-fs").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", fsBin, "../../../ext/relay-tool-fs").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-tool-fs: %v\n%s", err, string(out))
 	}
 
@@ -138,9 +139,9 @@ func TestRelayToolFSAndParallelExecute(t *testing.T) {
 
 func TestRelayToolSubagent(t *testing.T) {
 	tmp := t.TempDir()
-	relayBin := buildTestRelayBinary(t)
+	relayBin := testutil.BuildRelay(t)
 	subBin := filepath.Join(tmp, "relay-tool-subagent")
-	if out, err := exec.Command("go", "build", "-o", subBin, "../../ext/relay-tool-subagent").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", subBin, "../../../ext/relay-tool-subagent").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-tool-subagent: %v\n%s", err, string(out))
 	}
 
@@ -154,7 +155,7 @@ func TestRelayToolSubagent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	profDir := writeCLITestProfile(t, srv.URL)
+	profDir := testutil.WriteCLITestProfile(t, srv.URL)
 	t.Setenv("RELAY_TOOL_SUBAGENT", subBin)
 
 	reg := runtime.NewRegistry()
@@ -191,7 +192,7 @@ func TestRelayToolSubagent(t *testing.T) {
 func TestRelayToolWeb(t *testing.T) {
 	tmp := t.TempDir()
 	webBin := filepath.Join(tmp, "relay-tool-web")
-	if out, err := exec.Command("go", "build", "-o", webBin, "../../ext/relay-tool-web").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", webBin, "../../../ext/relay-tool-web").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-tool-web: %v\n%s", err, string(out))
 	}
 
@@ -229,7 +230,7 @@ func TestRelayToolWeb(t *testing.T) {
 // binary files in grep, read_file offset beyond EOF) and runtime.
 func TestPropertyFSAndShellInvariants(t *testing.T) {
 	fsBin := filepath.Join(t.TempDir(), "relay-tool-fs")
-	if out, err := exec.Command("go", "build", "-o", fsBin, "../../ext/relay-tool-fs").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", fsBin, "../../../ext/relay-tool-fs").CombinedOutput(); err != nil {
 		t.Fatalf("build relay-tool-fs: %v\n%s", err, out)
 	}
 	workDir := t.TempDir()

@@ -1,4 +1,4 @@
-package boundary_test
+package verification_test
 
 import (
 	"bufio"

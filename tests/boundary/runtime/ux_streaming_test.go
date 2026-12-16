@@ -1,4 +1,4 @@
-package boundary_test
+package runtime_test
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"relay/tests/boundary/testutil"
 	"strings"
 	"sync"
 	"testing"
@@ -73,7 +74,7 @@ func TestUXStreamingToolArgsAndToolDelta(t *testing.T) {
 				fmt.Fprint(w, `data: {"type":"message_stop"}`+"\n\n")
 			},
 			writeDone: func(w http.ResponseWriter) {
-				writeSSEText(w, "all done")
+				testutil.WriteSSEText(w, "all done")
 			},
 		},
 	}
@@ -107,7 +108,7 @@ done
 			}))
 			defer srv.Close()
 
-			prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{
+			prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{
 				{Name: "prog_tool", Description: "Streaming progress tool"},
 			})
 			prof.Manifest.Provider.Protocol = tc.protocol
@@ -122,7 +123,7 @@ done
 			var evMu sync.Mutex
 			var allEvents []kernel.Event
 			doneCh := make(chan kernel.Event, 4)
-			recSink := funcSink(func(ev kernel.Event) {
+			recSink := testutil.FuncSink(func(ev kernel.Event) {
 				evMu.Lock()
 				allEvents = append(allEvents, ev)
 				evMu.Unlock()
@@ -371,7 +372,7 @@ func TestLayer1ApprovalDenialBlocksExecution(t *testing.T) {
 func TestLayer1ControlEnvelopeAndInjectionEscaping(t *testing.T) {
 	reg := runtime.NewRegistry()
 	defer reg.Close()
-	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
+	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
 	reg.RegisterDefaultShell(150*time.Millisecond, "")
 
 	// 1. permission_denied with closing-tag injection attempt in denyReason.
@@ -425,7 +426,3 @@ func TestLayer1ControlEnvelopeAndInjectionEscaping(t *testing.T) {
 		t.Fatalf("data-plane command error must stay unwrapped, got %q", resErr[0].Content)
 	}
 }
-
-type funcSink func(kernel.Event)
-
-func (f funcSink) Emit(ev kernel.Event) { f(ev) }

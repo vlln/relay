@@ -1,4 +1,4 @@
-package boundary_test
+package runtime_test
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"relay/tests/boundary/testutil"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,7 +30,7 @@ func extractAttr(s, key string) string {
 }
 
 func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
-	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
+	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
 	reg := runtime.NewRegistry()
 	reg.RegisterDefaultShell(5*time.Second, "")
 	defer reg.Close()
@@ -81,7 +82,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 }
 
 func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
-	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
+	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
 	reg := runtime.NewRegistry()
 	reg.RegisterDefaultShell(5*time.Second, "")
 	defer reg.Close()
@@ -115,7 +116,7 @@ func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
 }
 
 func TestCLI_RetryableBackoffAndNonRetryableStop(t *testing.T) {
-	bin := buildTestRelayBinary(t)
+	bin := testutil.BuildRelay(t)
 
 	// 1. Two 429s then 200 OK -> succeeds automatically
 	var calls atomic.Int32
@@ -136,7 +137,7 @@ func TestCLI_RetryableBackoffAndNonRetryableStop(t *testing.T) {
 	var out, errOut bytes.Buffer
 	err := cli.RunChat(cli.ChatConfig{
 		BinaryPath:     bin,
-		ProfileDir:     writeCLITestProfile(t, srv.URL),
+		ProfileDir:     testutil.WriteCLITestProfile(t, srv.URL),
 		SessionDir:     t.TempDir(),
 		MaxRetries:     3,
 		RetryBaseDelay: 10 * time.Millisecond,
@@ -162,7 +163,7 @@ func TestCLI_RetryableBackoffAndNonRetryableStop(t *testing.T) {
 	var out2, errOut2 bytes.Buffer
 	err2 := cli.RunChat(cli.ChatConfig{
 		BinaryPath:     bin,
-		ProfileDir:     writeCLITestProfile(t, srv401.URL),
+		ProfileDir:     testutil.WriteCLITestProfile(t, srv401.URL),
 		SessionDir:     t.TempDir(),
 		MaxRetries:     3,
 		RetryBaseDelay: 10 * time.Millisecond,
@@ -176,8 +177,8 @@ func TestCLI_RetryableBackoffAndNonRetryableStop(t *testing.T) {
 }
 
 func TestCLI_HardThresholdSingleCompaction(t *testing.T) {
-	t.Setenv("RELAY_COMPACT", buildTestCompactBinary(t))
-	bin := buildTestRelayBinary(t)
+	t.Setenv("RELAY_COMPACT", testutil.BuildCompact(t))
+	bin := testutil.BuildRelay(t)
 
 	var step atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +201,7 @@ func TestCLI_HardThresholdSingleCompaction(t *testing.T) {
 	in := strings.NewReader("turn1\nturn2\nturn3\n/quit\n")
 	err := cli.RunChat(cli.ChatConfig{
 		BinaryPath:           bin,
-		ProfileDir:           writeCLITestProfile(t, srv.URL),
+		ProfileDir:           testutil.WriteCLITestProfile(t, srv.URL),
 		SessionDir:           sessDir,
 		CompactAtInputTokens: 100,
 		KeepLastSteps:        2,

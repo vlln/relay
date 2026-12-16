@@ -1,4 +1,4 @@
-package boundary_test
+package verification_test
 
 import (
 	"fmt"
@@ -15,6 +15,7 @@ import (
 	"relay/internal/profile"
 	"relay/internal/provider"
 	"relay/internal/trace"
+	"relay/tests/boundary/testutil"
 )
 
 // TestLayer0StatefulModelChecker runs a randomized stateful property-based model checker
@@ -100,7 +101,7 @@ func TestLayer0StatefulModelChecker(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op", Description: "op"}})
+	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op", Description: "op"}})
 	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
 	eventsPath := filepath.Join(t.TempDir(), "events.jsonl")
 
@@ -110,7 +111,7 @@ func TestLayer0StatefulModelChecker(t *testing.T) {
 			t.Fatalf("OpenOrCreate failed: %v", err)
 		}
 		doneCh := make(chan kernel.Event, 8)
-		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+		k := kernel.New(prof, log, provider.NewClient(prof), testutil.FuncSink(func(ev kernel.Event) {
 			if ev.Type == "turn_end" {
 				doneCh <- ev
 			}
@@ -405,7 +406,7 @@ func TestCounterexample_CrossBranchMailboxLeakOnCheckout(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
+	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
 	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx1", prof.Fingerprint)
 	if err != nil {
@@ -414,7 +415,7 @@ func TestCounterexample_CrossBranchMailboxLeakOnCheckout(t *testing.T) {
 	defer log.Close()
 
 	doneCh := make(chan kernel.Event, 2)
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+	k := kernel.New(prof, log, provider.NewClient(prof), testutil.FuncSink(func(ev kernel.Event) {
 		if ev.Type == "turn_end" {
 			doneCh <- ev
 		}
@@ -464,7 +465,7 @@ func TestCounterexample_IdleAppendBeforeToolResultPreservesFIFOAndToolResult(t *
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
+	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
 	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx2", prof.Fingerprint)
 	if err != nil {
@@ -473,7 +474,7 @@ func TestCounterexample_IdleAppendBeforeToolResultPreservesFIFOAndToolResult(t *
 	defer log.Close()
 
 	doneCh := make(chan kernel.Event, 2)
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+	k := kernel.New(prof, log, provider.NewClient(prof), testutil.FuncSink(func(ev kernel.Event) {
 		if ev.Type == "turn_end" {
 			doneCh <- ev
 		}

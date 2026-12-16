@@ -1,7 +1,6 @@
-package boundary_test
+package kernel_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -22,92 +21,24 @@ import (
 	"relay/internal/profile"
 	"relay/internal/provider"
 	"relay/internal/trace"
+	"relay/tests/boundary/testutil"
 )
-
-type memSink struct {
-	mu     sync.Mutex
-	events []kernel.Event
-	ch     chan kernel.Event
-}
-
-func newMemSink() *memSink {
-	return &memSink{ch: make(chan kernel.Event, 512)}
-}
-
-func (s *memSink) Emit(ev kernel.Event) {
-	s.mu.Lock()
-	s.events = append(s.events, ev)
-	s.mu.Unlock()
-	select {
-	case s.ch <- ev:
-	default:
-	}
-}
-
-func (s *memSink) waitTurnEnd(t *testing.T, timeout time.Duration) kernel.Event {
-	t.Helper()
-	deadline := time.After(timeout)
-	for {
-		select {
-		case ev := <-s.ch:
-			if ev.Type == "turn_end" {
-				return ev
-			}
-		case <-deadline:
-			t.Fatalf("timed out waiting for turn_end")
-		}
-	}
-}
-
-func makeProfile(t *testing.T, baseURL string, tools []profile.ToolDeclaration) *profile.EffectiveProfile {
-	t.Helper()
-	dir := t.TempDir()
-	m := profile.Manifest{
-		Version: 3,
-		Name:    "boundary-test",
-		Provider: profile.ProviderConfig{
-			Protocol: profile.ProtocolAnthropic,
-			BaseURL:  baseURL,
-			Model:    "claude-test",
-		},
-		Options: profile.Options{MaxTokens: 512},
-		Tools:   tools,
-	}
-	b, _ := json.Marshal(m)
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0644); err != nil {
-		t.Fatal(err)
-	}
-	prof, err := profile.Load(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return prof
-}
-
-func writeSSEText(w http.ResponseWriter, text string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	fmt.Fprintf(w, "data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n")
-	fmt.Fprintf(w, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-	fmt.Fprintf(w, "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%q}}\n\n", text)
-	fmt.Fprintf(w, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n")
-	fmt.Fprintf(w, "data: {\"type\":\"message_stop\"}\n\n")
-}
 
 // Probe 1: 120 iterations of concurrent append+run right at the turn-completion boundary.
 // Asserts 0 dropped messages and 0 deadlocks under -race.
 func TestTurnEndMailboxRace(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(time.Duration(rand.Intn(3)) * time.Millisecond)
-		writeSSEText(w, "ack")
+		testutil.WriteSSEText(w, "ack")
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, nil)
+	prof := testutil.MakeProfile(t, srv.URL, nil)
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "race-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := newMemSink()
+	sink := testutil.NewMemSink()
 	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	defer k.Close()
 
@@ -190,16 +121,16 @@ done
 			fmt.Fprintf(w, "data: {\"type\":\"message_stop\"}\n\n")
 			return
 		}
-		writeSSEText(w, "saw-both")
+		testutil.WriteSSEText(w, "saw-both")
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "slow"}})
+	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "slow"}})
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "order-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := newMemSink()
+	sink := testutil.NewMemSink()
 	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	defer k.Close()
 
@@ -213,7 +144,7 @@ done
 		Content: []trace.Block{{Type: trace.BlockText, Text: "start"}},
 	})
 	k.Run()
-	ev1 := sink.waitTurnEnd(t, 3*time.Second)
+	ev1 := sink.WaitTurnEnd(t, 3*time.Second)
 	if ev1.Status != "awaiting_tool" {
 		t.Fatalf("expected awaiting_tool, got %#v", ev1)
 	}
@@ -267,16 +198,16 @@ done
 			fmt.Fprintf(w, "data: {\"type\":\"message_stop\"}\n\n")
 			return
 		}
-		writeSSEText(w, "recovered-after-abort")
+		testutil.WriteSSEText(w, "recovered-after-abort")
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "hang"}})
+	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "hang"}})
 	log, err := trace.OpenOrCreate(filepath.Join(tmp, "events.jsonl"), "abort-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := newMemSink()
+	sink := testutil.NewMemSink()
 	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	defer k.Close()
 
@@ -290,7 +221,7 @@ done
 		Content: []trace.Block{{Type: trace.BlockText, Text: "hang now"}},
 	})
 	k.Run()
-	ev := sink.waitTurnEnd(t, 3*time.Second)
+	ev := sink.WaitTurnEnd(t, 3*time.Second)
 	if ev.Status != "awaiting_tool" {
 		t.Fatalf("expected awaiting_tool, got %#v", ev)
 	}
@@ -348,7 +279,7 @@ done
 		Content: []trace.Block{{Type: trace.BlockText, Text: "retry"}},
 	})
 	k.Run()
-	ev2 := sink.waitTurnEnd(t, 3*time.Second)
+	ev2 := sink.WaitTurnEnd(t, 3*time.Second)
 	if ev2.Status != "completed" {
 		t.Fatalf("expected clean recovery after abort, got %#v", ev2)
 	}
@@ -416,16 +347,16 @@ func TestMidStreamTCPDisconnect(t *testing.T) {
 			_ = conn.Close() // Abrupt TCP drop without message_stop!
 			return
 		}
-		writeSSEText(w, "clean-second-try")
+		testutil.WriteSSEText(w, "clean-second-try")
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, nil)
+	prof := testutil.MakeProfile(t, srv.URL, nil)
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "drop-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sink := newMemSink()
+	sink := testutil.NewMemSink()
 	k := kernel.New(prof, log, provider.NewClient(prof), sink)
 	defer k.Close()
 
@@ -435,7 +366,7 @@ func TestMidStreamTCPDisconnect(t *testing.T) {
 		Content: []trace.Block{{Type: trace.BlockText, Text: "try 1"}},
 	})
 	k.Run()
-	ev1 := sink.waitTurnEnd(t, 3*time.Second)
+	ev1 := sink.WaitTurnEnd(t, 3*time.Second)
 	if ev1.Status != "error" {
 		t.Fatalf("expected error on mid-stream TCP drop, got %#v", ev1)
 	}
@@ -446,7 +377,7 @@ func TestMidStreamTCPDisconnect(t *testing.T) {
 
 	// Next run must succeed cleanly.
 	k.Run()
-	ev2 := sink.waitTurnEnd(t, 3*time.Second)
+	ev2 := sink.WaitTurnEnd(t, 3*time.Second)
 	if ev2.Status != "completed" {
 		t.Fatalf("expected clean completion after reconnect, got %#v", ev2)
 	}
@@ -592,7 +523,7 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		prof := makeProfile(t, srv.URL, nil)
+		prof := testutil.MakeProfile(t, srv.URL, nil)
 		prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
 		log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "fault-storm", prof.Fingerprint)
 		if err != nil {
@@ -601,7 +532,7 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 		defer log.Close()
 
 		doneCh := make(chan kernel.Event, 4)
-		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+		k := kernel.New(prof, log, provider.NewClient(prof), testutil.FuncSink(func(ev kernel.Event) {
 			if ev.Type == "turn_end" {
 				doneCh <- ev
 			}
@@ -709,7 +640,7 @@ for line in sys.stdin:
 	t.Run("StorageReadOnlyFailure", func(t *testing.T) {
 		dir := t.TempDir()
 		eventsPath := filepath.Join(dir, "events.jsonl")
-		prof := makeProfile(t, "http://127.0.0.1:1", nil)
+		prof := testutil.MakeProfile(t, "http://127.0.0.1:1", nil)
 		log, err := trace.OpenOrCreate(eventsPath, "ro-sess", prof.Fingerprint)
 		if err != nil {
 			t.Fatal(err)
@@ -721,7 +652,7 @@ for line in sys.stdin:
 		}
 		t.Cleanup(func() { _ = os.Chmod(recordsDir, 0o755) })
 
-		k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(kernel.Event) {}))
+		k := kernel.New(prof, log, provider.NewClient(prof), testutil.FuncSink(func(kernel.Event) {}))
 		_, err = k.Append(trace.Entry{
 			Type:    trace.TypeObservation,
 			Source:  trace.SourceUser,
@@ -755,7 +686,7 @@ func TestAudit_AwaitingToolDefersMailboxPreservingToolResult(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prof := makeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "demo", Description: "demo"}})
+	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "demo", Description: "demo"}})
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "audit-mb", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
@@ -763,7 +694,7 @@ func TestAudit_AwaitingToolDefersMailboxPreservingToolResult(t *testing.T) {
 	defer log.Close()
 
 	doneCh := make(chan kernel.Event, 2)
-	k := kernel.New(prof, log, provider.NewClient(prof), funcSink(func(ev kernel.Event) {
+	k := kernel.New(prof, log, provider.NewClient(prof), testutil.FuncSink(func(ev kernel.Event) {
 		if ev.Type == "turn_end" {
 			doneCh <- ev
 		}
@@ -817,7 +748,7 @@ func TestAudit_AwaitingToolDefersMailboxPreservingToolResult(t *testing.T) {
 // Regression 2 (P0 from T-shaped audit): Partial tool_result recovery must preserve answered
 // tool_result blocks and synthesize interrupted only for missing tool_use IDs.
 func TestAudit_PartialToolResultPreservesAnswered(t *testing.T) {
-	prof := makeProfile(t, "http://127.0.0.1:1", nil)
+	prof := testutil.MakeProfile(t, "http://127.0.0.1:1", nil)
 	path := []trace.Entry{
 		{Type: trace.TypeObservation, ID: "e1", Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "run two"}}},
 		{Type: trace.TypeAction, ID: "e2", Content: []trace.Block{

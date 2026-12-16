@@ -1,4 +1,4 @@
-package boundary_test
+package runtime_test
 
 import (
 	"fmt"

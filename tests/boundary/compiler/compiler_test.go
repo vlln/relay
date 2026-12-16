@@ -1,4 +1,4 @@
-package boundary_test
+package compiler_test
 
 import (
 	"bytes"
@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"relay/tests/boundary/testutil"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -357,7 +358,7 @@ func TestEdgeCasesModelVendorSwitchCustomProxyAndPunctuatedRefs(t *testing.T) {
 	}
 
 	// 3. Punctuated @file in prose: "check (@notes.txt), please."
-	bin := buildTestRelayBinary(t)
+	bin := testutil.BuildRelay(t)
 	_ = os.WriteFile(filepath.Join(tmp, "notes.txt"), []byte("PUNCTUATED_NOTE_OK"), 0o644)
 	var seenNote atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -372,7 +373,7 @@ func TestEdgeCasesModelVendorSwitchCustomProxyAndPunctuatedRefs(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	profDir := writeCLITestProfile(t, srv.URL)
+	profDir := testutil.WriteCLITestProfile(t, srv.URL)
 	var out, errOut bytes.Buffer
 	err = cli.RunChat(cli.ChatConfig{
 		BinaryPath: bin,

@@ -1,4 +1,4 @@
-package boundary_test
+package chat_test
 
 import (
 	"bytes"
@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/tests/boundary/testutil"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,7 +22,7 @@ import (
 )
 
 func TestChatTreeAndFork(t *testing.T) {
-	bin := buildTestRelayBinary(t)
+	bin := testutil.BuildRelay(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -32,7 +33,7 @@ func TestChatTreeAndFork(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	profDir := writeCLITestProfile(t, srv.URL)
+	profDir := testutil.WriteCLITestProfile(t, srv.URL)
 	sessDir := filepath.Join(t.TempDir(), "s1")
 	forkedDir := filepath.Join(t.TempDir(), "s2-forked")
 
@@ -62,7 +63,7 @@ func TestChatTreeAndFork(t *testing.T) {
 }
 
 func TestChatApprovalAsk(t *testing.T) {
-	bin := buildTestRelayBinary(t)
+	bin := testutil.BuildRelay(t)
 	var step atomic.Int32
 	var seenDenied atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +98,7 @@ func TestChatApprovalAsk(t *testing.T) {
 	defer srv.Close()
 
 	// Declare bash in profile manifest
-	profDir := writeCLITestProfile(t, srv.URL)
+	profDir := testutil.WriteCLITestProfile(t, srv.URL)
 	var out, errOut bytes.Buffer
 	in := strings.NewReader("run bash\nn\n/quit\n")
 	err := cli.RunChat(cli.ChatConfig{
@@ -118,7 +119,7 @@ func TestChatApprovalAsk(t *testing.T) {
 }
 
 func TestChatAtFileMediaSessionsAndModelSwitch(t *testing.T) {
-	bin := buildTestRelayBinary(t)
+	bin := testutil.BuildRelay(t)
 	workDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workDir, "notes.txt"), []byte("SECRET_NOTE_CONTENT"), 0o644); err != nil {
 		t.Fatal(err)
@@ -225,7 +226,7 @@ func TestChatAtFileMediaSessionsAndModelSwitch(t *testing.T) {
 // TestCoverageChatSlashCommandsAndHerdr exercises /help, /status, /tree, /compact,
 // /checkout, invalid /fork recovery, and HERDR_SOCKET_PATH unix IPC in RunChat.
 func TestCoverageChatSlashCommandsAndHerdr(t *testing.T) {
-	bin := buildTestRelayBinary(t)
+	bin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 
 	// Start a mock Herdr unix socket server to verify pane.report_agent & pane.release_agent.
@@ -261,7 +262,7 @@ func TestCoverageChatSlashCommandsAndHerdr(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	profDir := writeCLITestProfile(t, srv.URL)
+	profDir := testutil.WriteCLITestProfile(t, srv.URL)
 	sessDir := filepath.Join(tmp, "sess")
 	var out, errOut bytes.Buffer
 	in := strings.NewReader(strings.Join([]string{
@@ -304,7 +305,7 @@ func TestCoverageChatSlashCommandsAndHerdr(t *testing.T) {
 // TestPropertyAtRefsAdversarial tests adversarial @ref inputs (dirs, invalid UTF-8,
 // oversized files, duplicates, empty @, quoted/punctuated paths).
 func TestPropertyAtRefsAdversarial(t *testing.T) {
-	bin := buildTestRelayBinary(t)
+	bin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(tmp, "subdir"), 0o755)
 	_ = os.WriteFile(filepath.Join(tmp, "ok.txt"), []byte("OK_REF_DATA"), 0o644)
@@ -323,7 +324,7 @@ func TestPropertyAtRefsAdversarial(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	profDir := writeCLITestProfile(t, srv.URL)
+	profDir := testutil.WriteCLITestProfile(t, srv.URL)
 	var out, errOut bytes.Buffer
 	prompt := `check @ @"" @. @.. @subdir @missing.txt @bin.dat @big.txt @ok.txt (@ok.txt), @"ok.txt"`
 	err := cli.RunChat(cli.ChatConfig{
@@ -352,7 +353,7 @@ func TestPropertyAtRefsAdversarial(t *testing.T) {
 // TestPropertyCLIContinueProfileContinuity tests end-to-end `relay chat` -> edit AGENTS.md -> `relay chat -c`
 // to prove `-c` resumes with the session's original cached profile fingerprint without mismatch.
 func TestPropertyCLIContinueProfileContinuity(t *testing.T) {
-	bin := buildTestRelayBinary(t)
+	bin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	_ = os.MkdirAll(filepath.Join(home, ".relay"), 0o755)
