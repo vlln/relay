@@ -128,11 +128,6 @@ func Load(dir string) (*EffectiveProfile, error) {
 	}, nil
 }
 
-// AllToolDeclarations returns the model-visible tool declarations for requests.
-func (p *EffectiveProfile) AllToolDeclarations() []ToolDeclaration {
-	return p.Manifest.Tools
-}
-
 // ComputeFingerprint computes sha256("relay-profile-v3\n" || canonical(manifest) || "\n---\n" || system).
 func ComputeFingerprint(manifestBytes, systemBytes []byte) (string, error) {
 	var generic any

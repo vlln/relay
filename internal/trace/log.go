@@ -688,8 +688,8 @@ func writeManifestAtomic(path string, hdr SessionHeader) error {
 	})
 }
 
-func encodeEntries(buf *bytes.Buffer, entries []Entry) error {
-	enc := json.NewEncoder(buf)
+func encodeEntries(w io.Writer, entries []Entry) error {
+	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	for i := range entries {
 		if err := enc.Encode(&entries[i]); err != nil {

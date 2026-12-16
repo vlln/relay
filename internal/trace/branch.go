@@ -1,8 +1,8 @@
 package trace
 
 import (
-	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,21 +130,10 @@ func (l *Log) Checkout(targetID *string) error {
 	}
 
 	tid := *targetID
-	loc, ok := l.byID[tid]
+	loc, ok := l.ensureTargetLoadedLocked(tid)
 	if !ok {
-		l.ensureAllBranchesLoadedLocked()
-		loc, ok = l.byID[tid]
-		if !ok {
-			return fmt.Errorf("checkout target %q not found", tid)
-		}
+		return fmt.Errorf("checkout target %q not found", tid)
 	}
-	// Ensure ancestry chain of target branch is loaded.
-	if chain, err := l.branchChainLocked(loc.branch); err == nil {
-		for _, br := range chain {
-			_ = l.loadBranchLocked(br)
-		}
-	}
-	loc = l.byID[tid]
 	ents := l.branches[loc.branch]
 	if loc.idx == len(ents)-1 {
 		l.header.HEAD = HeadPointer{Branch: loc.branch, RecordID: nil}
@@ -194,24 +183,31 @@ func (l *Log) activePathLocked() []Entry {
 	return l.pathToRootLocked(l.activeLeafID)
 }
 
-func (l *Log) PathToRoot(targetID string) []Entry {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if targetID == "" {
-		return nil
-	}
+func (l *Log) ensureTargetLoadedLocked(targetID string) (entryLoc, bool) {
 	loc, ok := l.byID[targetID]
 	if !ok {
 		l.ensureAllBranchesLoadedLocked()
 		loc, ok = l.byID[targetID]
 		if !ok {
-			return nil
+			return entryLoc{}, false
 		}
 	}
 	if chain, err := l.branchChainLocked(loc.branch); err == nil {
 		for _, br := range chain {
 			_ = l.loadBranchLocked(br)
 		}
+	}
+	return l.byID[targetID], true
+}
+
+func (l *Log) PathToRoot(targetID string) []Entry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if targetID == "" {
+		return nil
+	}
+	if _, ok := l.ensureTargetLoadedLocked(targetID); !ok {
+		return nil
 	}
 	return l.pathToRootLocked(targetID)
 }
@@ -404,19 +400,10 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingS
 		return ForkResult{}, fmt.Errorf("create dst records dir: %w", err)
 	}
 	if len(copied) > 0 {
-		var buf bytes.Buffer
-		if err := encodeEntries(&buf, copied); err != nil {
-			return ForkResult{}, fmt.Errorf("encode forked records: %w", err)
-		}
-		f, err := os.OpenFile(filepath.Join(dstSessionDir, "records", "main.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err != nil {
+		if err := writeAtomicFile(filepath.Join(dstSessionDir, "records", "main.jsonl"), func(w io.Writer) error {
+			return encodeEntries(w, copied)
+		}); err != nil {
 			return ForkResult{}, fmt.Errorf("write forked records: %w", err)
-		}
-		_, werr := f.Write(buf.Bytes())
-		serr := f.Sync()
-		cerr := f.Close()
-		if werr != nil || serr != nil || cerr != nil {
-			return ForkResult{}, fmt.Errorf("write forked records: %v / %v / %v", werr, serr, cerr)
 		}
 	}
 	if err := writeManifestAtomic(dstManifestPath, hdr); err != nil {

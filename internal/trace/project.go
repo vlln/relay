@@ -206,7 +206,7 @@ func projectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry
 	}
 
 	return ModelRequest{
-		System: prof.System, Messages: messages, Tools: prof.AllToolDeclarations(),
+		System: prof.System, Messages: messages, Tools: prof.Manifest.Tools,
 		Model: prof.Manifest.Provider.Model, Options: prof.Manifest.Options,
 	}
 }

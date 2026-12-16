@@ -53,6 +53,28 @@ func decodeOpenAIJSON(proto string, r io.Reader) (map[string]any, error) {
 	return doc, nil
 }
 
+func marshalToolInput(inp map[string]any) string {
+	if inp == nil {
+		inp = map[string]any{}
+	}
+	b, _ := json.Marshal(inp)
+	return string(b)
+}
+
+func buildOpenAIUserContent(textParts []string, mediaParts []map[string]any, textType string) any {
+	if len(mediaParts) > 0 {
+		parts := make([]map[string]any, 0, len(mediaParts)+1)
+		if len(textParts) > 0 {
+			parts = append(parts, map[string]any{"type": textType, "text": strings.Join(textParts, "\n")})
+		}
+		return append(parts, mediaParts...)
+	}
+	if len(textParts) > 0 {
+		return strings.Join(textParts, "\n")
+	}
+	return nil
+}
+
 func (c *Client) bearerHeaders() map[string]string {
 	if k := c.apiKey(); k != "" {
 		return map[string]string{"Authorization": "Bearer " + k}
@@ -104,15 +126,8 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 					}
 				}
 			}
-			if len(mediaParts) > 0 {
-				parts := make([]map[string]any, 0, len(mediaParts)+1)
-				if len(textParts) > 0 {
-					parts = append(parts, map[string]any{"type": "text", "text": strings.Join(textParts, "\n")})
-				}
-				parts = append(parts, mediaParts...)
-				msgs = append(msgs, map[string]any{"role": "user", "content": parts})
-			} else if len(textParts) > 0 {
-				msgs = append(msgs, map[string]any{"role": "user", "content": strings.Join(textParts, "\n")})
+			if content := buildOpenAIUserContent(textParts, mediaParts, "text"); content != nil {
+				msgs = append(msgs, map[string]any{"role": "user", "content": content})
 			}
 			continue
 		}
@@ -123,14 +138,9 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 			case trace.BlockText:
 				textParts = append(textParts, b.Text)
 			case trace.BlockToolUse:
-				inp := b.Input
-				if inp == nil {
-					inp = map[string]any{}
-				}
-				argBytes, _ := json.Marshal(inp)
 				toolCalls = append(toolCalls, map[string]any{
 					"id": b.ID, "type": "function",
-					"function": map[string]any{"name": b.Name, "arguments": string(argBytes)},
+					"function": map[string]any{"name": b.Name, "arguments": marshalToolInput(b.Input)},
 				})
 			}
 		}
@@ -290,15 +300,8 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 					}
 				}
 			}
-			if len(mediaParts) > 0 {
-				parts := make([]map[string]any, 0, len(mediaParts)+1)
-				if len(textParts) > 0 {
-					parts = append(parts, map[string]any{"type": "input_text", "text": strings.Join(textParts, "\n")})
-				}
-				parts = append(parts, mediaParts...)
-				inputItems = append(inputItems, map[string]any{"type": "message", "role": "user", "content": parts})
-			} else if len(textParts) > 0 {
-				inputItems = append(inputItems, map[string]any{"type": "message", "role": "user", "content": strings.Join(textParts, "\n")})
+			if content := buildOpenAIUserContent(textParts, mediaParts, "input_text"); content != nil {
+				inputItems = append(inputItems, map[string]any{"type": "message", "role": "user", "content": content})
 			}
 			continue
 		}
@@ -307,12 +310,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 			case trace.BlockText:
 				inputItems = append(inputItems, map[string]any{"type": "message", "role": "assistant", "content": b.Text})
 			case trace.BlockToolUse:
-				inp := b.Input
-				if inp == nil {
-					inp = map[string]any{}
-				}
-				argBytes, _ := json.Marshal(inp)
-				inputItems = append(inputItems, map[string]any{"type": "function_call", "call_id": b.ID, "name": b.Name, "arguments": string(argBytes)})
+				inputItems = append(inputItems, map[string]any{"type": "function_call", "call_id": b.ID, "name": b.Name, "arguments": marshalToolInput(b.Input)})
 			}
 		}
 	}
@@ -464,14 +462,11 @@ func parseOpenAIChatJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error)
 	ch0 := asMap(choices[0])
 	result.StopReason, _ = ch0["finish_reason"].(string)
 	msg := asMap(ch0["message"])
-	if rc, _ := msg["reasoning_content"].(string); rc != "" {
-		emitDelta(onDelta, 0, trace.BlockThinking, rc)
-		result.Content = append(result.Content, trace.Block{Type: trace.BlockThinking, Text: rc})
-	}
-	if txt, _ := msg["content"].(string); txt != "" {
-		emitDelta(onDelta, 1, trace.BlockText, txt)
-		result.Content = append(result.Content, trace.Block{Type: trace.BlockText, Text: txt})
-	}
+	rc, _ := msg["reasoning_content"].(string)
+	txt, _ := msg["content"].(string)
+	emitDelta(onDelta, 0, trace.BlockThinking, rc)
+	emitDelta(onDelta, 1, trace.BlockText, txt)
+	result.Content = appendOpenAITextBlocks(result.Content, rc, txt)
 	if tcs, ok := msg["tool_calls"].([]any); ok {
 		for idx, rawTC := range tcs {
 			tc := asMap(rawTC)

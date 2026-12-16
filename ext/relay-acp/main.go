@@ -6,8 +6,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -399,7 +397,7 @@ func (s *acpServer) handleSessionNew(id, params json.RawMessage) {
 	if len(params) > 0 {
 		_ = json.Unmarshal(params, &p)
 	}
-	sessID := "sess_" + randHex(8)
+	sessID := "sess_" + trace.NewID()
 	sessDir := filepath.Join(s.sessionsDir, sessID)
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
 		s.sendError(id, -32000, fmt.Sprintf("create session dir: %v", err))
@@ -491,84 +489,36 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
 		return
 	}
-	path := log.PathToRoot(log.ActiveLeafID())
-	readBlob := func(b trace.Block) string {
-		if b.BlobRef != nil {
-			if raw, err := log.ReadBlob(b.BlobRef.SHA256); err == nil {
-				return string(raw)
-			}
-			return b.BlobRef.Preview
-		}
-		if b.Type == trace.BlockToolResult {
-			return b.Content
-		}
-		return b.Text
-	}
-	s.replayTimeline(p.SessionID, path, readBlob)
+	req := log.Project(&profile.EffectiveProfile{})
 	_ = log.Close()
+	for _, m := range req.Messages {
+		for _, b := range m.Content {
+			switch b.Type {
+			case trace.BlockText:
+				if m.Role == "user" {
+					s.sendChunk(p.SessionID, "user_message_chunk", b.Text)
+				} else {
+					s.sendChunk(p.SessionID, "agent_message_chunk", b.Text)
+				}
+			case trace.BlockThinking:
+				s.sendChunk(p.SessionID, "agent_thought_chunk", b.Text)
+			case trace.BlockToolUse:
+				s.sendToolCall(p.SessionID, b.ID, b.Name, "pending", b.Input)
+			case trace.BlockToolResult:
+				st := "completed"
+				if b.IsError {
+					st = "failed"
+				}
+				s.sendToolText(p.SessionID, b.ToolUseID, st, b.Content)
+			}
+		}
+	}
 
 	if _, err := s.setupSession(p.SessionID, sessDir, p.CWD, p.MCPServers); err != nil {
 		s.sendError(id, -32000, err.Error())
 		return
 	}
 	s.sendResult(id, map[string]any{})
-}
-
-func (s *acpServer) replayTimeline(sessionID string, path []trace.Entry, resolveBlob func(trace.Block) string) {
-	startIdx, lastCompactIdx := 0, -1
-	for i, e := range path {
-		if e.Type == trace.TypeCompaction && (e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "") {
-			lastCompactIdx = i
-		}
-	}
-	if lastCompactIdx >= 0 {
-		comp := path[lastCompactIdx]
-		s.sendChunk(sessionID, "user_message_chunk", comp.Summary)
-		startIdx = lastCompactIdx + 1
-		for i, e := range path {
-			if comp.FirstKeptID != "" && e.ID == comp.FirstKeptID {
-				startIdx = i
-				break
-			}
-		}
-	}
-	window := path[startIdx:]
-	lastActionIdx := -1
-	for i, e := range window {
-		if e.Type == trace.TypeAction {
-			lastActionIdx = i
-		}
-	}
-	for i, e := range window {
-		switch e.Type {
-		case trace.TypeObservation:
-			if e.IsEphemeral() && i < lastActionIdx {
-				continue
-			}
-			for _, b := range e.Content {
-				if e.Source == "user" && b.Type == trace.BlockText {
-					s.sendChunk(sessionID, "user_message_chunk", resolveBlob(b))
-				} else if e.Source == "tool" && b.Type == trace.BlockToolResult {
-					st := "completed"
-					if b.IsError {
-						st = "failed"
-					}
-					s.sendToolText(sessionID, b.ToolUseID, st, resolveBlob(b))
-				}
-			}
-		case trace.TypeAction:
-			for _, b := range e.Content {
-				switch b.Type {
-				case trace.BlockThinking:
-					s.sendChunk(sessionID, "agent_thought_chunk", b.Text)
-				case trace.BlockText:
-					s.sendChunk(sessionID, "agent_message_chunk", b.Text)
-				case trace.BlockToolUse:
-					s.sendToolCall(sessionID, b.ID, b.Name, "pending", b.Input)
-				}
-			}
-		}
-	}
 }
 
 func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
@@ -719,12 +669,6 @@ func (s *acpServer) closeAll() {
 		sess.reg.Close()
 		sess.rpc.Stop()
 	}
-}
-
-func randHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
 }
 
 func main() {
