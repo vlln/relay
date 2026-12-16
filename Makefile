@@ -2,7 +2,7 @@
 
 # Layer 0 Pareto complexity ratchet (raise only with explicit justification).
 L0_MAX_SLOC ?= 3420
-L0_MAX_API_CROSS ?= 112
+L0_MAX_API_CROSS ?= 118
 
 guard:
 	@! grep -q '^require' go.mod || (echo "ERROR: go.mod must have zero third-party dependencies" && exit 1)

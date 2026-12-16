@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ type Delta struct {
 type HTTPError struct {
 	StatusCode int
 	Body       string
+	RetryAfter time.Duration
 }
 
 func (e *HTTPError) Error() string {
@@ -113,7 +115,7 @@ func (c *Client) doStreamPost(ctx context.Context, endpoint string, body any, he
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		resp.Body.Close()
-		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(errBody))}
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(errBody)), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	return resp, nil
 }
@@ -173,4 +175,23 @@ func emitToolDelta(cb func(Delta), idx int, toolUseID, toolName, argsDelta strin
 	if cb != nil && (argsDelta != "" || toolName != "") {
 		cb(Delta{BlockIndex: idx, BlockType: trace.BlockToolUse, Text: argsDelta, ToolUseID: toolUseID, ToolName: toolName})
 	}
+}
+
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs > 0 {
+			return time.Duration(secs) * time.Second
+		}
+		return 0
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
 }

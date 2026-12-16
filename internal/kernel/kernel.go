@@ -42,6 +42,7 @@ type Event struct {
 	Code            string  `json:"code,omitempty"`
 	Message         string  `json:"message,omitempty"`
 	Retryable       bool    `json:"retryable,omitempty"`
+	RetryAfterMs    int     `json:"retry_after_ms,omitempty"`
 }
 
 // EgressSink receives thread-safe egress events emitted by the kernel.
@@ -311,8 +312,8 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 				finish("aborted", nil, nil)
 				return
 			}
-			code, retryable := classifyProviderError(err)
-			k.emit(Event{Type: "error", Code: code, Message: err.Error(), Retryable: retryable})
+			code, retryable, retryAfterMs := classifyProviderError(err)
+			k.emit(Event{Type: "error", Code: code, Message: err.Error(), Retryable: retryable, RetryAfterMs: retryAfterMs})
 			finishErr(err)
 			return
 		}
@@ -397,25 +398,29 @@ func nullableID(id string) any {
 	return id
 }
 
-func classifyProviderError(err error) (string, bool) {
+func classifyProviderError(err error) (string, bool, int) {
 	var httpErr *provider.HTTPError
 	if errors.As(err, &httpErr) {
+		var retryMs int
+		if httpErr.RetryAfter > 0 {
+			retryMs = int(httpErr.RetryAfter.Milliseconds())
+		}
 		switch {
 		case httpErr.StatusCode == 429:
-			return "rate_limit", true
+			return "rate_limit", true, retryMs
 		case httpErr.StatusCode == 401 || httpErr.StatusCode == 403:
-			return "auth_error", false
+			return "auth_error", false, 0
 		case httpErr.StatusCode == 408 || httpErr.StatusCode == 409 || httpErr.StatusCode >= 500:
-			return "upstream_error", true
+			return "upstream_error", true, retryMs
 		case httpErr.StatusCode >= 400 && httpErr.StatusCode < 500:
-			return "invalid_request", false
+			return "invalid_request", false, 0
 		}
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return "network_error", true
+		return "network_error", true, 0
 	}
-	return "provider_error", false
+	return "provider_error", false, 0
 }
 
 var smallInts = [...]int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}

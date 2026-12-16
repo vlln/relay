@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"relay/pkg/relay"
 )
@@ -126,5 +127,182 @@ func TestPkgRelayEmbeddedNarrowWaist(t *testing.T) {
 	eng2.WaitIdle()
 	if sawSecretAfterReset {
 		t.Fatalf("SECRET_BRANCH_MAIN leaked across Checkout(nil)")
+	}
+}
+
+func TestPkgRelayReadViewsAndFork(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_secret_123\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"done\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n")
+		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n")
+		fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	profA := filepath.Join(tmp, "profA")
+	profB := filepath.Join(tmp, "profB")
+	sessA := filepath.Join(tmp, "sessA")
+	sessB := filepath.Join(tmp, "sessB")
+	for _, d := range []string{profA, profB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest := func(dir, model string) {
+		m := fmt.Sprintf(`{"version":3,"name":%q,"provider":{"protocol":"anthropic","base_url":%q,"api_key_env":"RELAY_TEST_KEY","model":%q}}`, model, srv.URL, model)
+		if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(m), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest(profA, "model-a")
+	writeManifest(profB, "model-b")
+	t.Setenv("RELAY_TEST_KEY", "k")
+
+	eng, ready, err := relay.Open(relay.OpenOptions{ProfileDir: profA, SessionDir: sessA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeText := strings.Repeat("Z", 70*1024) // exceeds 64 KiB CAS blob threshold
+	if _, err := eng.AppendObservation("user", false, []relay.Block{{Type: "text", Text: largeText}}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Run()
+	eng.WaitIdle()
+
+	hdr := eng.Header()
+	if hdr.ID != ready.SessionID || hdr.ProfileFingerprint != ready.ProfileFingerprint {
+		t.Fatalf("header mismatch: %+v vs ready %+v", hdr, ready)
+	}
+	path := eng.ActivePath()
+	if len(path) != 2 {
+		t.Fatalf("expected 2 entries on ActivePath, got %d", len(path))
+	}
+	var blobSHA string
+	for _, b := range path[0].Content {
+		if b.BlobRef != nil {
+			blobSHA = b.BlobRef.SHA256
+		}
+	}
+	if blobSHA == "" {
+		t.Fatalf("expected large observation to be externalized to CAS blob")
+	}
+	raw, err := eng.ReadBlob(blobSHA)
+	if err != nil {
+		t.Fatalf("ReadBlob(%s): %v", blobSHA, err)
+	}
+	if string(raw) != largeText {
+		t.Fatalf("ReadBlob mismatch: len=%d want=%d", len(raw), len(largeText))
+	}
+	if _, err := eng.ReadBlob("invalid"); err == nil {
+		t.Fatalf("expected error for invalid sha256")
+	}
+	eng.Close()
+
+	// Fork to profB with stripThinking=true.
+	fres, err := relay.Fork(sessA, sessB, "", profB, true)
+	if err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+	if fres.ParentSession != ready.SessionID || fres.ParentProfileFingerprint != ready.ProfileFingerprint || fres.ProfileFingerprint == ready.ProfileFingerprint {
+		t.Fatalf("unexpected ForkResult: %+v", fres)
+	}
+	engB, _, err := relay.Open(relay.OpenOptions{ProfileDir: profB, SessionDir: sessB})
+	if err != nil {
+		t.Fatalf("Open forked session: %v", err)
+	}
+	defer engB.Close()
+	if engB.Header().ProfileFingerprint == ready.ProfileFingerprint {
+		t.Fatalf("expected forked session to bind to profB fingerprint")
+	}
+	for _, e := range engB.ActivePath() {
+		for _, b := range e.Content {
+			if b.Type == "thinking" && b.Signature != "" {
+				t.Fatalf("expected thinking signature to be stripped on Fork, got %q", b.Signature)
+			}
+		}
+	}
+	if _, err := engB.ReadBlob(blobSHA); err != nil {
+		t.Fatalf("expected CAS blob to be accessible in forked session: %v", err)
+	}
+}
+
+func TestPkgRelayRetryAfterHeader(t *testing.T) {
+	var step int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		step++
+		switch step {
+		case 1:
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":"slow down"}`)
+		case 2:
+			w.Header().Set("Retry-After", time.Now().UTC().Add(10*time.Second).Format(http.TimeFormat))
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":"overloaded"}`)
+		default:
+			w.Header().Set("Retry-After", "9")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"context_length_exceeded"}`)
+		}
+	}))
+	defer srv.Close()
+
+	tmp := t.TempDir()
+	profDir := filepath.Join(tmp, "prof")
+	if err := os.MkdirAll(profDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := fmt.Sprintf(`{"version":3,"name":"ra","provider":{"protocol":"anthropic","base_url":%q,"api_key_env":"RELAY_TEST_KEY","model":"m"}}`, srv.URL)
+	if err := os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RELAY_TEST_KEY", "k")
+
+	var mu sync.Mutex
+	var errEvents []relay.Event
+	eng, _, err := relay.Open(relay.OpenOptions{
+		ProfileDir: profDir,
+		SessionDir: filepath.Join(tmp, "sess"),
+		Egress: relay.SinkFunc(func(ev relay.Event) {
+			if ev.Type == "error" {
+				mu.Lock()
+				errEvents = append(errEvents, ev)
+				mu.Unlock()
+			}
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	for i := 0; i < 3; i++ {
+		if _, err := eng.AppendObservation("user", false, []relay.Block{{Type: "text", Text: "hi"}}); err != nil {
+			t.Fatal(err)
+		}
+		eng.Run()
+		eng.WaitIdle()
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(errEvents) != 3 {
+		t.Fatalf("expected 3 error events, got %d", len(errEvents))
+	}
+	if errEvents[0].Code != "rate_limit" || !errEvents[0].Retryable || errEvents[0].RetryAfterMs != 7000 {
+		t.Fatalf("case 1 unexpected: %+v", errEvents[0])
+	}
+	if errEvents[1].Code != "upstream_error" || !errEvents[1].Retryable || errEvents[1].RetryAfterMs < 5000 || errEvents[1].RetryAfterMs > 12000 {
+		t.Fatalf("case 2 unexpected: %+v", errEvents[1])
+	}
+	if errEvents[2].Code != "invalid_request" || errEvents[2].Retryable || errEvents[2].RetryAfterMs != 0 || !strings.Contains(errEvents[2].Message, "context_length_exceeded") {
+		t.Fatalf("case 3 unexpected: %+v", errEvents[2])
 	}
 }

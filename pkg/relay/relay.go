@@ -21,6 +21,8 @@ type Block = kernel.Block
 type Usage = kernel.Usage
 type BlobRef = kernel.BlobRef
 type EgressSink = kernel.EgressSink
+type SessionHeader = trace.SessionHeader
+type ForkResult = trace.ForkResult
 
 // SinkFunc adapts a function to EgressSink.
 type SinkFunc func(event Event)
@@ -138,3 +140,18 @@ func (e *Engine) WaitIdle() { e.k.WaitIdle() }
 
 // Close waits for idle and closes the underlying trace log.
 func (e *Engine) Close() { e.k.Close() }
+
+// Header returns the immutable session manifest metadata.
+func (e *Engine) Header() SessionHeader { return e.k.Log.Header() }
+
+// ActivePath returns the ordered entries along the active branch from root to HEAD.
+func (e *Engine) ActivePath() []Entry { return e.k.Log.ActivePath() }
+
+// ReadBlob reads an externalized CAS blob by its sha256 hex digest.
+func (e *Engine) ReadBlob(sha256Hex string) ([]byte, error) { return e.k.Log.ReadBlob(sha256Hex) }
+
+// Fork creates a new immutable session directory from srcSessionDir (at targetID, or active leaf if empty)
+// bound to newProfileDir, optionally stripping provider thinking signatures.
+func Fork(srcSessionDir, dstSessionDir, targetID, newProfileDir string, stripThinking bool) (ForkResult, error) {
+	return trace.Fork(srcSessionDir, dstSessionDir, targetID, newProfileDir, stripThinking)
+}
