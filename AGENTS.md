@@ -26,6 +26,7 @@ Reuse these existing primitives instead of re-implementing local helpers (enforc
 | Compaction cut, ephemeral filtering, CAS blob hydration & replay | `trace.Log.Project` / `trace.ProjectWithBlobStrings` |
 | Atomic file write (`tmp -> Sync -> Close -> Rename`) in `trace` | `internal/trace.writeAtomicFile` |
 | Short random hex IDs | `trace.NewID()` |
+| Software version string (build-injected via `-ldflags`) | `ext/toolhost.Version` (`-X relay/ext/toolhost.Version=...`) |
 | Embedded Go turn loop, `Retry-After` backoff, `compact_retry`, reset fence, crash abort | `ext/driver` (`Driver`, `AbortPendingTools`, `RetryDelay`, `SleepContext`, `IsContextOverflow`) |
 | Read-only session/blob inspection, profile-drift sentinel & cross-model fork | `pkg/relay` (`Header`, `ActivePath`, `ReadBlob`, `Fork`, `ErrProfileMismatch`) |
 
@@ -76,3 +77,15 @@ make vet     # go vet ./...
 1. `make guard vet test`
 2. Build all binaries (`make build build-ext`) and verify cross-compilation (`make cross-check` for `linux/amd64`, `darwin/arm64`, `windows/amd64`) so OS-specific files (`*_linux.go`, `*_darwin.go`, `*_other.go`) never drift.
 3. Run subprocess end-to-end tests covering the modified extension (e.g. `session/load` + large `BlobRef` hydration for `relay-acp`, 20 KB ANSI flood for `relay-tool-pty`).
+
+## Version Control & Release Contract
+
+- **Single-Source Software Version**: Never hardcode release versions in commands or extensions; read `ext/toolhost.Version` (defaults to `3.0.0-dev`, overridden at build time via `make build VERSION=v3.x.y` or `release.yml` `-ldflags "-X relay/ext/toolhost.Version=..."`).
+- **Decoupled Versioning (Software vs. Data Schemas)**:
+  - **Software releases** follow SemVer (`v3.MINOR.PATCH`); `pkg/relay` and `relay rpc` remain backward-compatible within `v3.x`.
+  - **On-disk schemas** (`EffectiveProfile` `manifest.json` `version: 3` and AHS v4 session `manifest.json` `version: 3`) are strictly decoupled from software releases — NEVER bump schema `version` for `v3.MINOR.PATCH` releases; increment only on breaking on-disk/fingerprint changes.
+- **Commits, Branches & Tags**:
+  - Use Conventional Commits: `feat|fix|refactor|test|docs|chore(scope): <summary>`.
+  - Keep one active trunk (`v3` until merged into `main`); treat historical branches (`v2`, `develop`, `align-design-docs`) as read-only archives.
+  - Before tagging `v3.x.y`, update `CHANGELOG.md` and pass `make guard vet test fuzz cross-check`.
+- **Go Module Path**: `go.mod` currently uses `module relay` for local `replace` embedding (e.g. `tests/integration/external_pkg`, downstream hosts); if published for remote `go get`, the module path must adopt Go v2+ semantic import versioning (`.../relay/v3`).

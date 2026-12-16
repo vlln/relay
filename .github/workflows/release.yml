@@ -44,10 +44,12 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           set -euo pipefail
+          VERSION="${GITHUB_REF_NAME:-3.0.0-dev}"
+          LDFLAGS="-s -w -X relay/ext/toolhost.Version=${VERSION}"
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o "dist/relay${{ matrix.ext }}" ./cmd/relay
+          go build -trimpath -ldflags="${LDFLAGS}" -o "dist/relay${{ matrix.ext }}" ./cmd/relay
           for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do
-            go build -trimpath -ldflags="-s -w" -o "dist/${p}${{ matrix.ext }}" "./ext/${p}"
+            go build -trimpath -ldflags="${LDFLAGS}" -o "dist/${p}${{ matrix.ext }}" "./ext/${p}"
           done
           cp README.md dist/README.md
       - name: Package archive and checksum

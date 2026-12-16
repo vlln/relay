@@ -19,6 +19,7 @@ import (
 
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
+	"relay/ext/toolhost"
 	"relay/internal/profile"
 	"relay/internal/trace"
 )
@@ -230,7 +231,7 @@ func (s *acpServer) handleInitialize(id, params json.RawMessage) {
 	s.clientFSWrite = p.ClientCapabilities.FS.WriteTextFile
 	s.sendResult(id, map[string]any{
 		"protocolVersion":   1,
-		"agentInfo":         map[string]any{"name": "relay", "version": "3.0.0"},
+		"agentInfo":         map[string]any{"name": "relay", "version": toolhost.Version},
 		"agentCapabilities": map[string]any{"loadSession": true},
 	})
 }

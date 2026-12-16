@@ -14,13 +14,13 @@ import (
 
 	cli "relay/ext/chat"
 	"relay/ext/compiler"
+	"relay/ext/toolhost"
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"
 	"relay/internal/trace"
 )
 
-const relayVersion = "3.0.0"
 
 var errUsage = errors.New("usage error")
 
@@ -52,7 +52,7 @@ func main() {
 	case "chat":
 		err = cmdChat(os.Args[2:])
 	case "version", "--version", "-v":
-		fmt.Printf("relay %s\n", relayVersion)
+		fmt.Printf("relay %s\n", toolhost.Version)
 		return
 	case "help", "--help", "-h":
 		usage()

@@ -17,6 +17,11 @@ import (
 	"relay/ext/toolschema"
 )
 
+// Version is the canonical Relay software version, overridable at build time via
+// -ldflags "-X relay/ext/toolhost.Version=v3.x.y".
+var Version = "3.0.0-dev"
+
+
 type Request struct {
 	Type   string         `json:"type,omitempty"`
 	CallID string         `json:"call_id"`

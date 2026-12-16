@@ -3,6 +3,8 @@
 # Layer 0 Pareto complexity ratchet (raise only with explicit justification).
 L0_MAX_SLOC ?= 3420
 L0_MAX_API_CROSS ?= 118
+VERSION ?= 3.0.0-dev
+LDFLAGS ?= -X relay/ext/toolhost.Version=$(VERSION)
 
 guard:
 	@! grep -q '^require' go.mod || (echo "ERROR: go.mod must have zero third-party dependencies" && exit 1)
@@ -33,18 +35,18 @@ tlc:
 	cd docs/spec && java -XX:+UseParallelGC -cp "$(TLA2TOOLS)" tlc2.TLC -workers auto -cleanup kernel.tla
 
 build:
-	go build -o relay ./cmd/relay
+	go build -ldflags "$(LDFLAGS)" -o relay ./cmd/relay
 
 build-ext:
 	@mkdir -p bin
-	go build -o bin/relay-tool-shell ./ext/relay-tool-shell
-	go build -o bin/relay-tool-fs ./ext/relay-tool-fs
-	go build -o bin/relay-tool-pty ./ext/relay-tool-pty
-	go build -o bin/relay-tool-subagent ./ext/relay-tool-subagent
-	go build -o bin/relay-tool-web ./ext/relay-tool-web
-	go build -o bin/relay-compact ./ext/relay-compact
-	go build -o bin/relay-mcp ./ext/relay-mcp
-	go build -o bin/relay-acp ./ext/relay-acp
+	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-shell ./ext/relay-tool-shell
+	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-fs ./ext/relay-tool-fs
+	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-pty ./ext/relay-tool-pty
+	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-subagent ./ext/relay-tool-subagent
+	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-web ./ext/relay-tool-web
+	go build -ldflags "$(LDFLAGS)" -o bin/relay-compact ./ext/relay-compact
+	go build -ldflags "$(LDFLAGS)" -o bin/relay-mcp ./ext/relay-mcp
+	go build -ldflags "$(LDFLAGS)" -o bin/relay-acp ./ext/relay-acp
 
 cross-check:
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \

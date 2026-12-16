@@ -182,7 +182,7 @@ func (c *stdioMCP) handshake(ctx context.Context) error {
 	_, resp, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "relay-mcp", "version": "3.0.0"},
+		"clientInfo":      map[string]any{"name": "relay-mcp", "version": toolhost.Version},
 	})
 	if err != nil {
 		return fmt.Errorf("mcp initialize: %w", err)
@@ -318,7 +318,7 @@ func (h *httpMCP) handshake(ctx context.Context) error {
 	_, resp, err := h.call(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "relay-mcp", "version": "3.0.0"},
+		"clientInfo":      map[string]any{"name": "relay-mcp", "version": toolhost.Version},
 	})
 	if err != nil {
 		return fmt.Errorf("mcp initialize: %w", err)
