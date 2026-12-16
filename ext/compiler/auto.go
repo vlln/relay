@@ -242,12 +242,19 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	if err != nil {
 		return BuildResult{}, err
 	}
-	preset, _, model := splitModelSpec(modelSpec)
+	preset, hasAlias, model := splitModelSpec(modelSpec)
 	if model == "" {
 		return BuildResult{}, fmt.Errorf("model name is required")
 	}
 	prov := base.Manifest.Provider
-	if preset != nil && preset.protocol != prov.Protocol {
+	isKnownPresetURL := false
+	for i := range providerPresets {
+		if prov.BaseURL == providerPresets[i].baseURL {
+			isKnownPresetURL = true
+			break
+		}
+	}
+	if preset != nil && (preset.protocol != prov.Protocol || hasAlias || (isKnownPresetURL && preset.baseURL != prov.BaseURL)) {
 		if prov, err = DetectProvider(modelSpec, homeDir); err != nil {
 			return BuildResult{}, err
 		}
@@ -266,8 +273,19 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	return buildAndCacheProfile(m, sys, nil, BuildOptions{}, filepath.Join(base.Dir, "skills"), cacheRoot)
 }
 
+func ShortFingerprint(fp string) string {
+	s := strings.TrimPrefix(fp, "sha256:")
+	if len(s) > 16 {
+		s = s[:16]
+	}
+	return s
+}
+
 func buildAndCacheProfile(m profile.Manifest, sys map[string]string, toolSets []string, opts BuildOptions, extraSkillsDir, cacheRoot string) (BuildResult, error) {
-	tmpOut, err := os.MkdirTemp("", "relay-prof-*")
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		return BuildResult{}, err
+	}
+	tmpOut, err := os.MkdirTemp(cacheRoot, ".tmp-*")
 	if err != nil {
 		return BuildResult{}, err
 	}
@@ -282,19 +300,14 @@ func buildAndCacheProfile(m profile.Manifest, sys map[string]string, toolSets []
 			return BuildResult{}, err
 		}
 	}
-	short := strings.TrimPrefix(res.Fingerprint, "sha256:")
-	if len(short) > 16 {
-		short = short[:16]
-	}
-	target := filepath.Join(cacheRoot, short)
+	target := filepath.Join(cacheRoot, ShortFingerprint(res.Fingerprint))
 	if existing, err := profile.Load(target); err == nil && existing.Fingerprint == res.Fingerprint {
 		return BuildResult{OutDir: existing.Dir, Fingerprint: existing.Fingerprint}, nil
 	}
-	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
-		return BuildResult{}, err
-	}
-	_ = os.RemoveAll(target)
-	if err := os.CopyFS(target, os.DirFS(tmpOut)); err != nil {
+	if err := os.Rename(tmpOut, target); err != nil {
+		if existing, lerr := profile.Load(target); lerr == nil && existing.Fingerprint == res.Fingerprint {
+			return BuildResult{OutDir: existing.Dir, Fingerprint: existing.Fingerprint}, nil
+		}
 		return BuildResult{}, err
 	}
 	loaded, err := profile.Load(target)

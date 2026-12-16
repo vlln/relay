@@ -196,16 +196,6 @@ func cmdChat(args []string) error {
 	if baseDir == "" {
 		baseDir = "."
 	}
-	if *profileDir == "" {
-		res, err := compiler.BuildAuto(compiler.AutoConfig{
-			WorkDir:   baseDir,
-			ModelSpec: *modelSpec,
-		})
-		if err != nil {
-			return err
-		}
-		*profileDir = res.OutDir
-	}
 	if *sessionDir == "" {
 		sessionsRoot := filepath.Join(baseDir, ".relay", "sessions")
 		if cont {
@@ -217,6 +207,26 @@ func cmdChat(args []string) error {
 		} else {
 			*sessionDir = filepath.Join(sessionsRoot, time.Now().Format("20060102-150405"))
 		}
+	}
+	if *profileDir == "" && cont && *modelSpec == "" {
+		if log, err := trace.Open(*sessionDir); err == nil {
+			if fp := log.Header().ProfileFingerprint; fp != "" {
+				cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(fp))
+				if p, err := profile.Load(cand); err == nil && p.Fingerprint == fp {
+					*profileDir = p.Dir
+				}
+			}
+		}
+	}
+	if *profileDir == "" {
+		res, err := compiler.BuildAuto(compiler.AutoConfig{
+			WorkDir:   baseDir,
+			ModelSpec: *modelSpec,
+		})
+		if err != nil {
+			return err
+		}
+		*profileDir = res.OutDir
 	}
 	exe, err := os.Executable()
 	if err != nil {

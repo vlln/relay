@@ -170,6 +170,9 @@ func RunChat(cfg ChatConfig) error {
 
 	var approveFn runtime.ApprovalFunc
 	forkAndRestart := func(newProfile, newSession string) (trace.ForkResult, error) {
+		if _, err := profile.Load(newProfile); err != nil {
+			return trace.ForkResult{}, fmt.Errorf("invalid target profile %s: %w", newProfile, err)
+		}
 		getProc().Stop()
 		forkRes, err := trace.Fork(cfg.SessionDir, newSession, "", newProfile, true)
 		if err != nil {
@@ -863,6 +866,7 @@ func expandPromptRefs(line, workDir string) []trace.Block {
 	}
 	seen := make(map[string]bool)
 	for _, tok := range strings.Fields(line) {
+		tok = strings.TrimLeft(tok, `(["'`)
 		if !strings.HasPrefix(tok, "@") || len(tok) < 2 {
 			continue
 		}
@@ -870,13 +874,25 @@ func expandPromptRefs(line, workDir string) []trace.Block {
 		if cand == "" || seen[cand] {
 			continue
 		}
-		resolved := cand
-		if !filepath.IsAbs(resolved) {
-			resolved = filepath.Join(workDir, cand)
+		resolveRef := func(c string) (string, os.FileInfo, bool) {
+			r := c
+			if !filepath.IsAbs(r) {
+				r = filepath.Join(workDir, c)
+			}
+			inf, err := os.Stat(r)
+			return r, inf, err == nil && !inf.IsDir()
 		}
-		info, err := os.Stat(resolved)
-		if err != nil || info.IsDir() {
-			continue
+		resolved, info, ok := resolveRef(cand)
+		if !ok {
+			trimmed := strings.TrimRight(strings.TrimLeft(cand, "(["), ".,;:!?)]")
+			if trimmed == "" {
+				continue
+			}
+			resolved, info, ok = resolveRef(trimmed)
+			if !ok {
+				continue
+			}
+			cand = trimmed
 		}
 		seen[cand] = true
 		mime := imageMIMEByExt[strings.ToLower(filepath.Ext(resolved))]

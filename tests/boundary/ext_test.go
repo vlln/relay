@@ -1434,3 +1434,87 @@ func TestChatAtFileMediaSessionsAndModelSwitch(t *testing.T) {
 		t.Fatalf("expected CAS blob for @pixel.png in blobs/, err=%v entries=%v", err, blobEntries)
 	}
 }
+
+func TestEdgeCasesModelVendorSwitchCustomProxyAndPunctuatedRefs(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	cacheRoot := filepath.Join(tmp, "cache")
+	_ = os.MkdirAll(home, 0o755)
+	t.Setenv("DEEPSEEK_API_KEY", "ds-k")
+	t.Setenv("OPENAI_API_KEY", "oai-k")
+	t.Setenv("OPENAI_BASE_URL", "")
+
+	// 1. Same-protocol cross-vendor switch: deepseek-chat -> gpt-4o must update BaseURL, APIKeyEnv, Modalities.
+	dsRes, err := compiler.BuildAuto(compiler.AutoConfig{
+		WorkDir:   tmp,
+		HomeDir:   home,
+		ModelSpec: "deepseek/deepseek-chat",
+		CacheRoot: cacheRoot,
+	})
+	if err != nil {
+		t.Fatalf("BuildAuto deepseek failed: %v", err)
+	}
+	oaiRes, err := compiler.DeriveModelProfile(dsRes.OutDir, "gpt-4o", cacheRoot, home)
+	if err != nil {
+		t.Fatalf("DeriveModelProfile gpt-4o failed: %v", err)
+	}
+	oaiProf, err := profile.Load(oaiRes.OutDir)
+	if err != nil {
+		t.Fatalf("profile.Load oai: %v", err)
+	}
+	if oaiProf.Manifest.Provider.BaseURL != "https://api.openai.com/v1" || oaiProf.Manifest.Provider.APIKeyEnv != "OPENAI_API_KEY" || !oaiProf.Manifest.Provider.SupportsMedia("image/png") {
+		t.Fatalf("expected vendor switch to OpenAI, got %+v", oaiProf.Manifest.Provider)
+	}
+
+	// 2. Custom proxy model switch must preserve custom BaseURL and APIKeyEnv.
+	customSrc := filepath.Join(tmp, "custom-src")
+	customOut := filepath.Join(tmp, "custom-out")
+	_ = os.MkdirAll(customSrc, 0o755)
+	_ = os.WriteFile(filepath.Join(customSrc, "manifest.json"), []byte(`{
+  "version": 3,
+  "name": "local",
+  "provider": {"protocol":"openai_chat","base_url":"http://127.0.0.1:11434/v1","api_key_env":"LOCAL_KEY","model":"qwen2.5-coder"}
+}`), 0o644)
+	if _, err := compiler.Build(customSrc, customOut); err != nil {
+		t.Fatalf("Build custom: %v", err)
+	}
+	derivedCustom, err := compiler.DeriveModelProfile(customOut, "llama3.3", cacheRoot, home)
+	if err != nil {
+		t.Fatalf("DeriveModelProfile custom: %v", err)
+	}
+	customProf, _ := profile.Load(derivedCustom.OutDir)
+	if customProf.Manifest.Provider.BaseURL != "http://127.0.0.1:11434/v1" || customProf.Manifest.Provider.APIKeyEnv != "LOCAL_KEY" || customProf.Manifest.Provider.Model != "llama3.3" {
+		t.Fatalf("custom proxy should preserve BaseURL/APIKeyEnv, got %+v", customProf.Manifest.Provider)
+	}
+
+	// 3. Punctuated @file in prose: "check (@notes.txt), please."
+	bin := buildTestRelayBinary(t)
+	_ = os.WriteFile(filepath.Join(tmp, "notes.txt"), []byte("PUNCTUATED_NOTE_OK"), 0o644)
+	var seenNote atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "PUNCTUATED_NOTE_OK") {
+			seenNote.Store(true)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "c1",
+			"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "ok"}}},
+		})
+	}))
+	defer srv.Close()
+	profDir := writeCLITestProfile(t, srv.URL)
+	var out, errOut bytes.Buffer
+	err = cli.RunChat(cli.ChatConfig{
+		BinaryPath: bin,
+		ProfileDir: profDir,
+		SessionDir: filepath.Join(tmp, "sess-punct"),
+		WorkDir:    tmp,
+		Prompt:     "check (@notes.txt), please.",
+		Out:        &out,
+		ErrOut:     &errOut,
+	})
+	if err != nil || !seenNote.Load() {
+		t.Fatalf("expected punctuated @notes.txt to resolve, err=%v seen=%v stderr=%s", err, seenNote.Load(), errOut.String())
+	}
+}
