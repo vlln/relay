@@ -1,4 +1,4 @@
-package bridges_test
+package relay_acp_test
 
 import (
 	"bufio"
@@ -19,14 +19,8 @@ import (
 func TestRelayACPEndToEndPermissionAllowRejectBusyAndEOF(t *testing.T) {
 	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
 	tmp := t.TempDir()
-	relayBin := filepath.Join(tmp, "relay")
-	acpBin := filepath.Join(tmp, "relay-acp")
-	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
-		t.Fatalf("build relay: %v\n%s", err, string(out))
-	}
-	if out, err := exec.Command("go", "build", "-o", acpBin, "../../ext/relay-acp").CombinedOutput(); err != nil {
-		t.Fatalf("build relay-acp: %v\n%s", err, string(out))
-	}
+	relayBin := testutil.BuildRelay(t)
+	acpBin := testutil.BuildBinary(t, "ext/relay-acp")
 
 	// Workspace subdir to test Bug #4 (ACP session/new cwd propagation).
 	workDir := filepath.Join(tmp, "workspace")
@@ -216,14 +210,9 @@ func TestRelayACPEndToEndPermissionAllowRejectBusyAndEOF(t *testing.T) {
 
 func TestRelayACPSessionLoadFSDelegationAndMCPServers(t *testing.T) {
 	tmp := t.TempDir()
-	relayBin := filepath.Join(tmp, "relay")
-	mcpBin := filepath.Join(tmp, "relay-mcp")
-	acpBin := filepath.Join(tmp, "relay-acp")
-	for _, b := range [][2]string{{relayBin, "../../cmd/relay"}, {mcpBin, "../../ext/relay-mcp"}, {acpBin, "../../ext/relay-acp"}} {
-		if out, err := exec.Command("go", "build", "-o", b[0], b[1]).CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", b[1], err, string(out))
-		}
-	}
+	relayBin := testutil.BuildRelay(t)
+	mcpBin := testutil.BuildBinary(t, "ext/relay-mcp")
+	acpBin := testutil.BuildBinary(t, "ext/relay-acp")
 
 	// HTTP MCP server passed via ACP session/new mcpServers
 	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -439,14 +428,9 @@ doneTurn1:
 
 func TestRelayACPDynamicMCPToolsDeclaredToLLM(t *testing.T) {
 	tmp := t.TempDir()
-	relayBin := filepath.Join(tmp, "relay")
-	mcpBin := filepath.Join(tmp, "relay-mcp")
-	acpBin := filepath.Join(tmp, "relay-acp")
-	for _, b := range [][2]string{{relayBin, "../../cmd/relay"}, {mcpBin, "../../ext/relay-mcp"}, {acpBin, "../../ext/relay-acp"}} {
-		if out, err := exec.Command("go", "build", "-o", b[0], b[1]).CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", b[1], err, string(out))
-		}
-	}
+	relayBin := testutil.BuildRelay(t)
+	mcpBin := testutil.BuildBinary(t, "ext/relay-mcp")
+	acpBin := testutil.BuildBinary(t, "ext/relay-acp")
 
 	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

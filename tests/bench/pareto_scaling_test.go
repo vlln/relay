@@ -1,4 +1,4 @@
-package verification_test
+package bench_test
 
 import (
 	"bufio"

@@ -1,4 +1,4 @@
-package kernel_test
+package provider_test
 
 import (
 	"encoding/json"

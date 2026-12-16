@@ -1,4 +1,4 @@
-package bridges_test
+package relay_mcp_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/tests/testutil"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -23,11 +24,7 @@ func TestRelayMCPBridgeListCallAndSoftCancel(t *testing.T) {
 		t.Skip("python3 not available")
 	}
 	tmp := t.TempDir()
-	mcpBin := filepath.Join(tmp, "relay-mcp")
-	build := exec.Command("go", "build", "-o", mcpBin, "../../ext/relay-mcp")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build relay-mcp: %v\n%s", err, string(out))
-	}
+	mcpBin := testutil.BuildBinary(t, "ext/relay-mcp")
 
 	serverPy := filepath.Join(tmp, "mock_mcp.py")
 	pyCode := `import json, os, sys, threading, time
@@ -144,11 +141,7 @@ for line in sys.stdin:
 }
 
 func TestRelayMCPStreamableHTTPJSONAndSSE(t *testing.T) {
-	tmp := t.TempDir()
-	mcpBin := filepath.Join(tmp, "relay-mcp")
-	if out, err := exec.Command("go", "build", "-o", mcpBin, "../../ext/relay-mcp").CombinedOutput(); err != nil {
-		t.Fatalf("build relay-mcp: %v\n%s", err, string(out))
-	}
+	mcpBin := testutil.BuildBinary(t, "ext/relay-mcp")
 
 	var sawSessionHeader atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

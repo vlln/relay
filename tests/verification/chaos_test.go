@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/tests/testutil"
 	"runtime"
 	"strings"
 	"sync"
@@ -19,7 +20,6 @@ import (
 	"relay/internal/kernel"
 	"relay/internal/provider"
 	"relay/internal/trace"
-	"relay/tests/testutil"
 )
 
 // Probe 6: Multi-session randomized chaos (append/run/abort/checkout) + goroutine leak assertion.
@@ -173,14 +173,8 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 // active bash child process group (including background grandchild), and exits cleanly.
 func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	tmp := t.TempDir()
-	relayBin := filepath.Join(tmp, "relay")
-	toolBin := filepath.Join(tmp, "relay-tool-shell")
-	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
-		t.Fatalf("build relay: %v\n%s", err, out)
-	}
-	if out, err := exec.Command("go", "build", "-o", toolBin, "../../ext/relay-tool-shell").CombinedOutput(); err != nil {
-		t.Fatalf("build relay-tool-shell: %v\n%s", err, out)
-	}
+	relayBin := testutil.BuildRelay(t)
+	toolBin := testutil.BuildShell(t)
 
 	pidFile := filepath.Join(tmp, "grandchild.pid")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -269,10 +263,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 // succeeds concurrently, and SIGKILL of process 1 immediately frees the lock for process 2.
 func TestMultiProcessSessionLockAndSIGKILLRelease(t *testing.T) {
 	tmp := t.TempDir()
-	relayBin := filepath.Join(tmp, "relay")
-	if out, err := exec.Command("go", "build", "-o", relayBin, "../../cmd/relay").CombinedOutput(); err != nil {
-		t.Fatalf("build relay: %v\n%s", err, out)
-	}
+	relayBin := testutil.BuildRelay(t)
 
 	profDir := filepath.Join(tmp, "prof")
 	sessDir := filepath.Join(tmp, "sess")

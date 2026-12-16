@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -38,7 +39,8 @@ func BuildBinary(t *testing.T, relPkg string) string {
 		binDir = dir
 	}
 	outPath := filepath.Join(binDir, filepath.Base(relPkg))
-	cmd := exec.Command("go", "build", "-o", outPath, "../../"+relPkg)
+	cmd := exec.Command("go", "build", "-o", outPath, "./"+relPkg)
+	cmd.Dir = RepoRoot()
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s failed: %v\n%s", relPkg, err, string(out))
 	}
@@ -153,4 +155,10 @@ func (s *MemSink) WaitTurnEnd(t *testing.T, timeout time.Duration) kernel.Event 
 			t.Fatalf("timed out waiting for turn_end")
 		}
 	}
+}
+
+// RepoRoot returns the repository root directory regardless of the caller package's working directory.
+func RepoRoot() string {
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
 }

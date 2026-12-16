@@ -1,4 +1,4 @@
-package kernel_test
+package pkg_relay_test
 
 import (
 	"fmt"

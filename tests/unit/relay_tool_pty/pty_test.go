@@ -1,13 +1,13 @@
 //go:build linux || darwin
 
-package tools_test
+package relay_tool_pty_test
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
-	"path/filepath"
+	"relay/tests/testutil"
 	"strings"
 	"sync"
 	"testing"
@@ -18,11 +18,7 @@ import (
 )
 
 func TestRelayToolPTYInteractiveREPLCtrlCAndCleanup(t *testing.T) {
-	tmp := t.TempDir()
-	ptyBin := filepath.Join(tmp, "relay-tool-pty")
-	if out, err := exec.Command("go", "build", "-o", ptyBin, "../../ext/relay-tool-pty").CombinedOutput(); err != nil {
-		t.Fatalf("build relay-tool-pty: %v\n%s", err, string(out))
-	}
+	ptyBin := testutil.BuildBinary(t, "ext/relay-tool-pty")
 
 	// 1. --list-tools exports valid ToolDeclarations for all 4 primitives.
 	listOut, err := exec.Command(ptyBin, "--list-tools").Output()
@@ -136,11 +132,7 @@ func TestRelayToolPTYInteractiveREPLCtrlCAndCleanup(t *testing.T) {
 }
 
 func TestRelayToolPTYANSICleanupEchoOffRingBufferAndOrphanReap(t *testing.T) {
-	tmp := t.TempDir()
-	ptyBin := filepath.Join(tmp, "relay-tool-pty")
-	if out, err := exec.Command("go", "build", "-o", ptyBin, "../../ext/relay-tool-pty").CombinedOutput(); err != nil {
-		t.Fatalf("build relay-tool-pty: %v\n%s", err, string(out))
-	}
+	ptyBin := testutil.BuildBinary(t, "ext/relay-tool-pty")
 
 	reg := runtime.NewRegistry()
 	reg.RegisterExternal("", runtime.ExternalToolConfig{
