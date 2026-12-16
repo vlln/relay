@@ -213,41 +213,41 @@ func (r *Registry) RegisterSkills(dirs ...string) {
 // Execute runs all pending tool_use blocks (concurrently when len > 1 and approve == nil,
 // serially when approve != nil) with optional approval gating and live progress.
 // If ctx is cancelled mid-batch, remaining tool_use blocks receive synthetic aborted control envelopes.
+func controlResult(call trace.Block, event, body string) trace.Block {
+	return trace.Block{Type: trace.BlockToolResult, ToolUseID: call.ID, Content: FormatControlEvent(event, call.Name, body), IsError: true}
+}
+
+func abortedResult(call trace.Block) trace.Block {
+	return controlResult(call, "aborted", "Execution was interrupted before completion.")
+}
+
+func (r *Registry) execOne(ctx context.Context, call trace.Block, cb func(string)) (trace.Block, bool) {
+	if ctx.Err() != nil {
+		return abortedResult(call), true
+	}
+	r.mu.RLock()
+	h, ok := r.handlers[call.Name]
+	r.mu.RUnlock()
+	if !ok {
+		return controlResult(call, "unknown_tool", fmt.Sprintf("No handler registered for tool %q.", call.Name)), false
+	}
+	content, isErr, callErr := h(ctx, call.ID, call.Input, cb)
+	if callErr != nil || ctx.Err() != nil {
+		return abortedResult(call), true
+	}
+	return trace.Block{Type: trace.BlockToolResult, ToolUseID: call.ID, Content: content, IsError: isErr}, false
+}
+
 func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve ApprovalFunc, onProgress func(callID, name, chunk string)) ([]trace.Block, bool) {
 	if approve == nil && len(toolUses) > 1 {
 		results := make([]trace.Block, len(toolUses))
-		var progMu sync.Mutex
-		var abortMu sync.Mutex
+		var progMu, abortMu sync.Mutex
 		aborted := false
 		var wg sync.WaitGroup
 		for i, tc := range toolUses {
 			wg.Add(1)
 			go func(idx int, call trace.Block) {
 				defer wg.Done()
-				if ctx.Err() != nil {
-					abortMu.Lock()
-					aborted = true
-					abortMu.Unlock()
-					results[idx] = trace.Block{
-						Type:      trace.BlockToolResult,
-						ToolUseID: call.ID,
-						Content:   FormatControlEvent("aborted", call.Name, "Execution was interrupted before completion."),
-						IsError:   true,
-					}
-					return
-				}
-				r.mu.RLock()
-				h, ok := r.handlers[call.Name]
-				r.mu.RUnlock()
-				if !ok {
-					results[idx] = trace.Block{
-						Type:      trace.BlockToolResult,
-						ToolUseID: call.ID,
-						Content:   FormatControlEvent("unknown_tool", call.Name, fmt.Sprintf("No handler registered for tool %q.", call.Name)),
-						IsError:   true,
-					}
-					return
-				}
 				var cb func(string)
 				if onProgress != nil {
 					cb = func(chunk string) {
@@ -256,20 +256,13 @@ func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve 
 						progMu.Unlock()
 					}
 				}
-				content, isErr, callErr := h(ctx, call.ID, call.Input, cb)
-				if callErr != nil || ctx.Err() != nil {
+				res, ab := r.execOne(ctx, call, cb)
+				results[idx] = res
+				if ab {
 					abortMu.Lock()
 					aborted = true
 					abortMu.Unlock()
-					results[idx] = trace.Block{
-						Type:      trace.BlockToolResult,
-						ToolUseID: call.ID,
-						Content:   FormatControlEvent("aborted", call.Name, "Execution was interrupted before completion."),
-						IsError:   true,
-					}
-					return
 				}
-				results[idx] = trace.Block{Type: trace.BlockToolResult, ToolUseID: call.ID, Content: content, IsError: isErr}
 			}(i, tc)
 		}
 		wg.Wait()
@@ -279,12 +272,7 @@ func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve 
 	aborted := false
 	appendAborted := func(rem []trace.Block) {
 		for _, tc := range rem {
-			results = append(results, trace.Block{
-				Type:      trace.BlockToolResult,
-				ToolUseID: tc.ID,
-				Content:   FormatControlEvent("aborted", tc.Name, "Execution was interrupted before completion."),
-				IsError:   true,
-			})
+			results = append(results, abortedResult(tc))
 		}
 	}
 	for i, tc := range toolUses {
@@ -305,39 +293,22 @@ func (r *Registry) Execute(ctx context.Context, toolUses []trace.Block, approve 
 				if strings.TrimSpace(reason) != "" {
 					body = fmt.Sprintf("Tool call rejected by user. Reason: %s", strings.TrimSpace(reason))
 				}
-				results = append(results, trace.Block{
-					Type:      trace.BlockToolResult,
-					ToolUseID: tc.ID,
-					Content:   FormatControlEvent("permission_denied", tc.Name, body),
-					IsError:   true,
-				})
+				results = append(results, controlResult(tc, "permission_denied", body))
 				continue
 			}
-		}
-		r.mu.RLock()
-		h, ok := r.handlers[tc.Name]
-		r.mu.RUnlock()
-		if !ok {
-			results = append(results, trace.Block{
-				Type:      trace.BlockToolResult,
-				ToolUseID: tc.ID,
-				Content:   FormatControlEvent("unknown_tool", tc.Name, fmt.Sprintf("No handler registered for tool %q.", tc.Name)),
-				IsError:   true,
-			})
-			continue
 		}
 		var cb func(string)
 		if onProgress != nil {
 			id, name := tc.ID, tc.Name
 			cb = func(chunk string) { onProgress(id, name, chunk) }
 		}
-		content, isErr, callErr := h(ctx, tc.ID, tc.Input, cb)
-		if callErr != nil || ctx.Err() != nil {
+		res, ab := r.execOne(ctx, tc, cb)
+		if ab {
 			aborted = true
 			appendAborted(toolUses[i:])
 			break
 		}
-		results = append(results, trace.Block{Type: trace.BlockToolResult, ToolUseID: tc.ID, Content: content, IsError: isErr})
+		results = append(results, res)
 	}
 	return results, aborted
 }

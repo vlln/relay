@@ -34,7 +34,8 @@ func (d *traceDigest) addUser(entry map[string]any) {
 	}
 }
 
-func (d *traceDigest) addAction(entry map[string]any) {
+func (d *traceDigest) addAction(entry map[string]any) bool {
+	hasToolUse := false
 	blocks, _ := entry["content"].([]any)
 	for _, raw := range blocks {
 		blk, _ := raw.(map[string]any)
@@ -43,6 +44,7 @@ func (d *traceDigest) addAction(entry map[string]any) {
 		}
 		switch blk["type"] {
 		case "tool_use":
+			hasToolUse = true
 			name, _ := blk["name"].(string)
 			op := name
 			if in, ok := blk["input"].(map[string]any); ok {
@@ -68,6 +70,7 @@ func (d *traceDigest) addAction(entry map[string]any) {
 			}
 		}
 	}
+	return hasToolUse
 }
 
 func (d *traceDigest) format(header string) string {
@@ -118,6 +121,16 @@ func trimFromID(ids []string, target string) []string {
 		}
 	}
 	return ids
+}
+
+func popCut(ids *[]string, keep int) (string, int, bool) {
+	if len(*ids) <= keep {
+		return "", 0, false
+	}
+	cutIdx := len(*ids) - keep
+	firstKept := (*ids)[cutIdx]
+	*ids = append([]string(nil), (*ids)[cutIdx:]...)
+	return firstKept, cutIdx, true
 }
 
 func main() {
@@ -185,17 +198,8 @@ func main() {
 				turnStartIDs = trimFromID(turnStartIDs, fkid)
 			}
 		case "action":
-			digest.addAction(entry)
+			hasToolUse := digest.addAction(entry)
 			id, _ := entry["id"].(string)
-			hasToolUse := false
-			if content, ok := entry["content"].([]any); ok {
-				for _, raw := range content {
-					if blk, ok := raw.(map[string]any); ok && blk["type"] == "tool_use" {
-						hasToolUse = true
-						break
-					}
-				}
-			}
 			if id != "" {
 				if hasToolUse {
 					toolStepIDs = append(toolStepIDs, id)
@@ -224,25 +228,14 @@ func main() {
 			compactedSteps := 0
 			keptSteps := 0
 			if *keepSteps > 0 {
-				if len(turnStartIDs) > *keepSteps {
-					cutIdx := len(turnStartIDs) - *keepSteps
-					firstKeptID = turnStartIDs[cutIdx]
-					turnStartIDs = append([]string(nil), turnStartIDs[cutIdx:]...)
-					compactedSteps = cutIdx
-					keptSteps = *keepSteps
-				} else if len(actionIDs) > *keepSteps {
-					cutIdx := len(actionIDs) - *keepSteps
-					firstKeptID = actionIDs[cutIdx]
-					actionIDs = append([]string(nil), actionIDs[cutIdx:]...)
-					compactedSteps = cutIdx
-					keptSteps = *keepSteps
-				} else if len(toolStepIDs) > *keepSteps {
-					cutIdx := len(toolStepIDs) - *keepSteps
-					firstKeptID = toolStepIDs[cutIdx]
-					toolStepIDs = append([]string(nil), toolStepIDs[cutIdx:]...)
-					compactedSteps = cutIdx
-					keptSteps = *keepSteps
-				} else {
+				var ok bool
+				for _, list := range []*[]string{&turnStartIDs, &actionIDs, &toolStepIDs} {
+					if firstKeptID, compactedSteps, ok = popCut(list, *keepSteps); ok {
+						keptSteps = *keepSteps
+						break
+					}
+				}
+				if !ok {
 					continue
 				}
 			} else {

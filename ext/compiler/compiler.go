@@ -239,26 +239,17 @@ func finalizeProfile(merged profile.Manifest, systemParts map[string]string, ski
 		sb.WriteString("</available_skills>")
 		systemParts["99-skills.md"] = sb.String()
 
-		hasReadSkill := false
-		for _, td := range merged.Tools {
-			if td.Name == "read_skill" {
-				hasReadSkill = true
-				break
-			}
-		}
-		if !hasReadSkill {
-			merged.Tools = append(merged.Tools, profile.ToolDeclaration{
-				Name:        "read_skill",
-				Description: "Load full instructions for an available skill by name.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"name": map[string]any{"type": "string", "description": "Skill name from <available_skills>"},
-					},
-					"required": []string{"name"},
+		merged.Tools = appendUniqueTools(merged.Tools, []profile.ToolDeclaration{{
+			Name:        "read_skill",
+			Description: "Load full instructions for an available skill by name.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "description": "Skill name from <available_skills>"},
 				},
-			})
-		}
+				"required": []string{"name"},
+			},
+		}})
 	}
 
 	keys := make([]string, 0, len(systemParts))
