@@ -142,9 +142,21 @@ func (s *acpServer) callClient(ctx context.Context, method string, params any) (
 }
 
 func (s *acpServer) sendUpdate(sessionID string, update map[string]any) {
-	s.notify("session/update", map[string]any{
-		"sessionId": sessionID,
-		"update":    update,
+	s.notify("session/update", map[string]any{"sessionId": sessionID, "update": update})
+}
+
+func (s *acpServer) sendChunk(sessionID, kind, text string) {
+	if text != "" {
+		s.sendUpdate(sessionID, map[string]any{"sessionUpdate": kind, "content": map[string]any{"type": "text", "text": text}})
+	}
+}
+
+func (s *acpServer) sendToolText(sessionID, callID, status, text string) {
+	s.sendUpdate(sessionID, map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    callID,
+		"status":        status,
+		"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": text}}},
 	})
 }
 
@@ -593,12 +605,7 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 			if e.Source == "user" {
 				for _, b := range e.Content {
 					if b.Type == trace.BlockText {
-						if txt := resolveBlob(b); txt != "" {
-							s.sendUpdate(p.SessionID, map[string]any{
-								"sessionUpdate": "user_message_chunk",
-								"content":       map[string]any{"type": "text", "text": txt},
-							})
-						}
+						s.sendChunk(p.SessionID, "user_message_chunk", resolveBlob(b))
 					}
 				}
 			} else if e.Source == "tool" {
@@ -608,14 +615,7 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 						if b.IsError {
 							st = "failed"
 						}
-						s.sendUpdate(p.SessionID, map[string]any{
-							"sessionUpdate": "tool_call_update",
-							"toolCallId":    b.ToolUseID,
-							"status":        st,
-							"content": []map[string]any{
-								{"type": "content", "content": map[string]any{"type": "text", "text": resolveBlob(b)}},
-							},
-						})
+						s.sendToolText(p.SessionID, b.ToolUseID, st, resolveBlob(b))
 					}
 				}
 			}
@@ -623,19 +623,9 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 			for _, b := range e.Content {
 				switch b.Type {
 				case trace.BlockThinking:
-					if b.Text != "" {
-						s.sendUpdate(p.SessionID, map[string]any{
-							"sessionUpdate": "agent_thought_chunk",
-							"content":       map[string]any{"type": "text", "text": b.Text},
-						})
-					}
+					s.sendChunk(p.SessionID, "agent_thought_chunk", b.Text)
 				case trace.BlockText:
-					if b.Text != "" {
-						s.sendUpdate(p.SessionID, map[string]any{
-							"sessionUpdate": "agent_message_chunk",
-							"content":       map[string]any{"type": "text", "text": b.Text},
-						})
-					}
+					s.sendChunk(p.SessionID, "agent_message_chunk", b.Text)
 				case trace.BlockToolUse:
 					s.sendUpdate(p.SessionID, map[string]any{
 						"sessionUpdate": "tool_call",
@@ -749,17 +739,9 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 			}
 			return allowed, reason
 		}
-		sendToolText := func(callID, status, txt string) {
-			s.sendUpdate(sess.id, map[string]any{
-				"sessionUpdate": "tool_call_update",
-				"toolCallId":    callID,
-				"status":        status,
-				"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": txt}}},
-			})
-		}
 		onProgress := func(callID, name, chunk string) {
 			if chunk != "" {
-				sendToolText(callID, "in_progress", chunk)
+				s.sendToolText(sess.id, callID, "in_progress", chunk)
 			}
 		}
 		results, aborted := sess.reg.Execute(tctx, end.PendingToolUses, approve, onProgress)
@@ -768,7 +750,7 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 			if r.IsError {
 				st = "failed"
 			}
-			sendToolText(r.ToolUseID, st, r.Content)
+			s.sendToolText(sess.id, r.ToolUseID, st, r.Content)
 		}
 		if err := sess.rpc.AppendTool(results); err != nil {
 			s.sendError(id, -32000, err.Error())

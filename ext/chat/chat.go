@@ -739,43 +739,31 @@ func reportStatus(out io.Writer, state string) {
 	if os.Getenv("RELAY_OSC_STATUS") == "1" && isTTYWriter(out) {
 		fmt.Fprintf(out, "\x1b]7501;state=%s:app=relay\x1b\\", state)
 	}
-	sendHerdrRPC("pane.report_agent", map[string]any{
-		"source": "relay",
-		"agent":  "relay",
-		"state":  state,
-	})
+	sendHerdrRPC("pane.report_agent", state)
 }
 
-func releaseHerdrAgent() {
-	sendHerdrRPC("pane.release_agent", map[string]any{
-		"source": "relay",
-		"agent":  "relay",
-	})
-}
+func releaseHerdrAgent() { sendHerdrRPC("pane.release_agent", "") }
 
-func sendHerdrRPC(method string, params map[string]any) {
-	sock := os.Getenv("HERDR_SOCKET_PATH")
-	paneID := os.Getenv("HERDR_PANE_ID")
+func sendHerdrRPC(method, state string) {
+	sock, paneID := os.Getenv("HERDR_SOCKET_PATH"), os.Getenv("HERDR_PANE_ID")
 	if sock == "" || paneID == "" {
 		return
 	}
-	params["pane_id"] = paneID
-	payload, err := json.Marshal(map[string]any{
-		"id":     "relay",
-		"method": method,
-		"params": params,
-	})
+	params := map[string]any{"pane_id": paneID, "source": "relay", "agent": "relay"}
+	if state != "" {
+		params["state"] = state
+	}
+	payload, err := json.Marshal(map[string]any{"id": "relay", "method": method, "params": params})
 	if err != nil {
 		return
 	}
-	payload = append(payload, '\n')
 	conn, err := net.DialTimeout("unix", sock, 500*time.Millisecond)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
-	_, _ = conn.Write(payload)
+	_, _ = conn.Write(append(payload, '\n'))
 	var buf [256]byte
 	_, _ = conn.Read(buf[:])
 }
