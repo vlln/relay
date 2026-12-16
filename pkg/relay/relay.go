@@ -32,6 +32,9 @@ func (f SinkFunc) Emit(event Event) { f(event) }
 // ErrBusy is returned by Checkout when the kernel is actively running a turn.
 var ErrBusy = kernel.ErrBusy
 
+// ErrProfileMismatch is returned by Open when a session's immutable profile_fingerprint differs from ProfileDir.
+var ErrProfileMismatch = trace.ErrProfileMismatch
+
 // ReadyInfo summarizes the opened session state (matching the RPC `ready` frame).
 type ReadyInfo struct {
 	SessionID          string  `json:"session_id"`

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -134,6 +135,8 @@ var encodeBufPool = sync.Pool{
 	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
 }
 
+var ErrProfileMismatch = errors.New("profile fingerprint mismatch")
+
 type Log struct {
 	mu                 sync.RWMutex
 	dir                string
@@ -241,7 +244,7 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 	}
 	if l.header.ProfileFingerprint != profileFingerprint {
 		_ = releaseSessionLock(lockFile)
-		return nil, fmt.Errorf("profile fingerprint mismatch: session has %s, loaded profile has %s",
+		return nil, fmt.Errorf("%w: session has %s, loaded profile has %s", ErrProfileMismatch,
 			l.header.ProfileFingerprint, profileFingerprint)
 	}
 	l.lockFile = lockFile
