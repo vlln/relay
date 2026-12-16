@@ -46,33 +46,15 @@ func (l *Log) activeProjectWindow() ([]Entry, string) {
 		return sg.base + lloc.idx, true
 	}
 
-	startIdx, lastCutIdx := 0, -1
-	var lastCutEntry Entry
+	startIdx := 0
+	var summary string
 	for _, sg := range segs {
 		for _, idx := range l.branchCompactions[sg.branch] {
 			if idx >= len(sg.entries) {
 				break
 			}
-			e := sg.entries[idx]
-			gIdx := sg.base + idx
-			if e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "" {
-				lastCutIdx = gIdx
-				lastCutEntry = e
-				candStart := gIdx + 1
-				if e.FirstKeptID != "" {
-					if kIdx, ok := resolveGlobal(e.FirstKeptID); ok {
-						candStart = kIdx
-					}
-				}
-				if candStart > startIdx {
-					startIdx = candStart
-				}
-			}
+			applyCompactionCut(sg.entries[idx], sg.base+idx, &startIdx, &summary, resolveGlobal)
 		}
-	}
-	var summary string
-	if lastCutIdx >= 0 {
-		summary = lastCutEntry.Summary
 	}
 	windowLen := total - startIdx
 	if windowLen <= 0 {
@@ -113,35 +95,41 @@ func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBl
 	return ProjectWithBlobStrings(prof, activePath, readStr)
 }
 
-func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
-	startIdx, lastCutIdx := 0, -1
-	var idIndex map[string]int
-	for i, e := range activePath {
-		if e.Type == TypeCompaction {
-			if idIndex == nil && e.FirstKeptID != "" {
-				idIndex = make(map[string]int, len(activePath))
-				for j, ae := range activePath {
-					idIndex[ae.ID] = j
-				}
-			}
-			if e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "" {
-				lastCutIdx = i
-				candStart := i + 1
-				if e.FirstKeptID != "" {
-					if kIdx, ok := idIndex[e.FirstKeptID]; ok {
-						candStart = kIdx
-					}
-				}
-				// Monotonicity guard: a later compaction cannot resurrect already-truncated entries.
-				if candStart > startIdx {
-					startIdx = candStart
-				}
-			}
+func applyCompactionCut(e Entry, gIdx int, startIdx *int, summary *string, resolve func(string) (int, bool)) {
+	if e.FirstKeptID == "" && strings.TrimSpace(e.Summary) == "" {
+		return
+	}
+	*summary = e.Summary
+	candStart := gIdx + 1
+	if e.FirstKeptID != "" {
+		if kIdx, ok := resolve(e.FirstKeptID); ok {
+			candStart = kIdx
 		}
 	}
+	// Monotonicity guard: a later compaction cannot resurrect already-truncated entries.
+	if candStart > *startIdx {
+		*startIdx = candStart
+	}
+}
+
+func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
+	startIdx := 0
 	var summary string
-	if lastCutIdx >= 0 {
-		summary = activePath[lastCutIdx].Summary
+	var idIndex map[string]int
+	resolve := func(id string) (int, bool) {
+		if idIndex == nil {
+			idIndex = make(map[string]int, len(activePath))
+			for j, ae := range activePath {
+				idIndex[ae.ID] = j
+			}
+		}
+		idx, ok := idIndex[id]
+		return idx, ok
+	}
+	for i, e := range activePath {
+		if e.Type == TypeCompaction {
+			applyCompactionCut(e, i, &startIdx, &summary, resolve)
+		}
 	}
 	return projectWindowWithBlobStrings(prof, activePath[startIdx:], summary, readBlob)
 }

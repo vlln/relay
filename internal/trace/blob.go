@@ -159,36 +159,45 @@ func (l *Log) ReadBlobStringCached(sha256Hex string) (string, error) {
 
 // Project projects the active causal path using the bounded immutable CAS blob string cache.
 
+func writeAtomicFile(dst string, writeFn func(io.Writer) error) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".tmp." + NewID()
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := writeFn(f); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 func writeBlobAtomic(sessionDir string, data []byte, mediaType string) (BlobRef, error) {
 	sum := sha256.Sum256(data)
 	hexHash := hex.EncodeToString(sum[:])
-	blobsDir := filepath.Join(sessionDir, "blobs")
-	dst := filepath.Join(blobsDir, "sha256-"+hexHash)
+	dst := filepath.Join(sessionDir, "blobs", "sha256-"+hexHash)
 	if _, err := os.Stat(dst); os.IsNotExist(err) {
-		if err := os.MkdirAll(blobsDir, 0o755); err != nil {
-			return BlobRef{}, err
-		}
-		tmp := dst + ".tmp." + NewID()
-		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err != nil {
-			return BlobRef{}, err
-		}
-		if _, err := f.Write(data); err != nil {
-			_ = f.Close()
-			_ = os.Remove(tmp)
-			return BlobRef{}, err
-		}
-		if err := f.Sync(); err != nil {
-			_ = f.Close()
-			_ = os.Remove(tmp)
-			return BlobRef{}, err
-		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(tmp)
-			return BlobRef{}, err
-		}
-		if err := os.Rename(tmp, dst); err != nil {
-			_ = os.Remove(tmp)
+		if err := writeAtomicFile(dst, func(w io.Writer) error {
+			_, err := w.Write(data)
+			return err
+		}); err != nil {
 			// If another writer won a race on the exact same content hash, verify dst exists.
 			if _, serr := os.Stat(dst); serr != nil {
 				return BlobRef{}, err
@@ -231,24 +240,8 @@ func linkOrCopyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	tmp := dst + ".tmp." + NewID()
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
+	return writeAtomicFile(dst, func(w io.Writer) error {
+		_, err := io.Copy(w, in)
 		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Sync(); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dst)
+	})
 }

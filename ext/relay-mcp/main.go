@@ -24,8 +24,10 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"relay/ext/procutil"
 	"time"
+
+	"relay/ext/procutil"
+	"relay/ext/toolhost"
 )
 
 var errMCPClosed = errors.New("mcp server closed stdout")
@@ -336,19 +338,6 @@ func (h *httpMCP) close()                {}
 
 // --- Relay resident-jsonl Bridge ---
 
-type relayReq struct {
-	Type   string         `json:"type,omitempty"`
-	CallID string         `json:"call_id"`
-	Name   string         `json:"name,omitempty"`
-	Input  map[string]any `json:"input,omitempty"`
-}
-
-type relayResp struct {
-	CallID  string `json:"call_id"`
-	Content string `json:"content"`
-	IsError bool   `json:"is_error"`
-}
-
 func main() {
 	urlFlag := flag.String("url", "", "Streamable HTTP MCP server URL (alternative to stdio command)")
 	var headers headerList
@@ -424,102 +413,46 @@ func main() {
 		os.Exit(1)
 	}()
 
-	var outMu sync.Mutex
-	emit := func(r relayResp) {
-		b, _ := json.Marshal(r)
-		outMu.Lock()
-		_, _ = os.Stdout.Write(append(b, '\n'))
-		outMu.Unlock()
-	}
-
-	var activeMu sync.Mutex
-	activeCancels := make(map[string]context.CancelFunc)
-	var wg sync.WaitGroup
-
-	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
-			continue
+	toolhost.Serve(true, func(ctx context.Context, name string, input map[string]any, _ func(string)) (string, bool) {
+		if input == nil {
+			input = map[string]any{}
 		}
-		var req relayReq
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
-			continue
+		_, resp, err := mcp.call(ctx, "tools/call", map[string]any{
+			"name":      strings.TrimPrefix(name, *prefix),
+			"arguments": input,
+		})
+		if err != nil {
+			if errors.Is(err, errMCPClosed) {
+				mcp.close()
+				os.Exit(1)
+			}
+			if ctx.Err() != nil {
+				return "aborted", true
+			}
+			return err.Error(), true
 		}
-		if req.Type == "cancel" {
-			activeMu.Lock()
-			if cancel, ok := activeCancels[req.CallID]; ok {
-				cancel()
-			}
-			activeMu.Unlock()
-			continue
+		if resp.Error != nil {
+			return fmt.Sprintf("mcp error %d: %s", resp.Error.Code, resp.Error.Message), true
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		activeMu.Lock()
-		activeCancels[req.CallID] = cancel
-		activeMu.Unlock()
-
-		wg.Add(1)
-		go func(r relayReq, cctx context.Context, ccancel context.CancelFunc) {
-			defer wg.Done()
-			defer func() {
-				ccancel()
-				activeMu.Lock()
-				delete(activeCancels, r.CallID)
-				activeMu.Unlock()
-			}()
-			toolName := strings.TrimPrefix(r.Name, *prefix)
-			callArgs := r.Input
-			if callArgs == nil {
-				callArgs = map[string]any{}
+		var callRes struct {
+			Content []json.RawMessage `json:"content"`
+			IsError bool              `json:"isError"`
+		}
+		if err := json.Unmarshal(resp.Result, &callRes); err != nil {
+			return string(resp.Result), false
+		}
+		var parts []string
+		for _, rawItem := range callRes.Content {
+			var item struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
 			}
-			_, resp, err := mcp.call(cctx, "tools/call", map[string]any{
-				"name":      toolName,
-				"arguments": callArgs,
-			})
-			if err != nil {
-				if errors.Is(err, errMCPClosed) {
-					return
-				}
-				if cctx.Err() != nil {
-					emit(relayResp{CallID: r.CallID, Content: "aborted", IsError: true})
-					return
-				}
-				emit(relayResp{CallID: r.CallID, Content: err.Error(), IsError: true})
-				return
+			if json.Unmarshal(rawItem, &item) == nil && item.Type == "text" && item.Text != "" {
+				parts = append(parts, item.Text)
+			} else if trimmed := strings.TrimSpace(string(rawItem)); trimmed != "" {
+				parts = append(parts, trimmed)
 			}
-			if resp.Error != nil {
-				emit(relayResp{CallID: r.CallID, Content: fmt.Sprintf("mcp error %d: %s", resp.Error.Code, resp.Error.Message), IsError: true})
-				return
-			}
-			var callRes struct {
-				Content []json.RawMessage `json:"content"`
-				IsError bool              `json:"isError"`
-			}
-			if err := json.Unmarshal(resp.Result, &callRes); err != nil {
-				emit(relayResp{CallID: r.CallID, Content: string(resp.Result), IsError: false})
-				return
-			}
-			var parts []string
-			for _, rawItem := range callRes.Content {
-				var item struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				}
-				if json.Unmarshal(rawItem, &item) == nil && item.Type == "text" && item.Text != "" {
-					parts = append(parts, item.Text)
-				} else if trimmed := strings.TrimSpace(string(rawItem)); trimmed != "" {
-					parts = append(parts, trimmed)
-				}
-			}
-			emit(relayResp{CallID: r.CallID, Content: strings.Join(parts, "\n"), IsError: callRes.IsError})
-		}(req, ctx, cancel)
-	}
-	activeMu.Lock()
-	for _, cancel := range activeCancels {
-		cancel()
-	}
-	activeMu.Unlock()
-	wg.Wait()
+		}
+		return strings.Join(parts, "\n"), callRes.IsError
+	})
 }
