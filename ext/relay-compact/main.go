@@ -11,13 +11,119 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 )
+
+const defaultSummary = "Compacted prior conversation history."
+
+type traceDigest struct {
+	userPrompts []string
+	toolOps     []string
+	seenToolOp  map[string]bool
+	lastAction  string
+}
+
+func (d *traceDigest) reset() {
+	d.userPrompts = nil
+	d.toolOps = nil
+	d.seenToolOp = nil
+	d.lastAction = ""
+}
+
+func (d *traceDigest) addUser(entry map[string]any) {
+	txt := firstText(entry["content"])
+	if txt == "" {
+		return
+	}
+	txt = clipOneLine(txt, 120)
+	d.userPrompts = append(d.userPrompts, txt)
+	if len(d.userPrompts) > 3 {
+		d.userPrompts = d.userPrompts[len(d.userPrompts)-3:]
+	}
+}
+
+func (d *traceDigest) addAction(entry map[string]any) {
+	content, _ := entry["content"].([]any)
+	for _, raw := range content {
+		blk, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch blk["type"] {
+		case "tool_use":
+			name, _ := blk["name"].(string)
+			op := name
+			if inp, ok := blk["input"].(map[string]any); ok {
+				for _, k := range []string{"path", "pattern", "command", "prompt", "pty_id"} {
+					if v, _ := inp[k].(string); strings.TrimSpace(v) != "" {
+						op = fmt.Sprintf("%s(%s)", name, clipOneLine(v, 48))
+						break
+					}
+				}
+			}
+			if op != "" {
+				if d.seenToolOp == nil {
+					d.seenToolOp = make(map[string]bool)
+				}
+				if !d.seenToolOp[op] && len(d.toolOps) < 12 {
+					d.seenToolOp[op] = true
+					d.toolOps = append(d.toolOps, op)
+				}
+			}
+		case "text":
+			if txt, _ := blk["text"].(string); strings.TrimSpace(txt) != "" {
+				d.lastAction = clipOneLine(txt, 160)
+			}
+		}
+	}
+}
+
+func (d *traceDigest) format(header string) string {
+	var sb strings.Builder
+	sb.WriteString("<runtime kind=\"compaction\">\n")
+	sb.WriteString(header)
+	if len(d.userPrompts) > 0 {
+		sb.WriteString("\nUser requests: ")
+		sb.WriteString(strings.Join(d.userPrompts, " | "))
+	}
+	if len(d.toolOps) > 0 {
+		sb.WriteString("\nTools/targets: ")
+		sb.WriteString(strings.Join(d.toolOps, ", "))
+	}
+	if d.lastAction != "" {
+		sb.WriteString("\nLast outcome: ")
+		sb.WriteString(d.lastAction)
+	}
+	sb.WriteString("\n</runtime>")
+	return sb.String()
+}
+
+func firstText(raw any) string {
+	blocks, _ := raw.([]any)
+	for _, item := range blocks {
+		if blk, ok := item.(map[string]any); ok && blk["type"] == "text" {
+			if txt, _ := blk["text"].(string); strings.TrimSpace(txt) != "" {
+				return txt
+			}
+		}
+	}
+	return ""
+}
+
+func clipOneLine(s string, max int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	s = strings.ReplaceAll(s, "</runtime>", "&lt;/runtime&gt;")
+	if len(s) > max {
+		return s[:max] + "..."
+	}
+	return s
+}
 
 func main() {
 	threshold := flag.Int("threshold", 100000, "input token threshold to trigger compaction")
 	keepSteps := flag.Int("keep-steps", 0, "recent turns/steps to keep after compaction (0 = compact prior turns keeping latest turn)")
 	cooldown := flag.Int("cooldown", 1, "minimum completed non-tool turns between compactions")
-	summary := flag.String("summary", "Compacted prior conversation history.", "summary text to emit")
+	summary := flag.String("summary", defaultSummary, "summary text to emit")
 	flag.Parse()
 
 	if *cooldown < 1 {
@@ -36,6 +142,7 @@ func main() {
 		lastCompactedID   string
 		hasCompacted      bool
 		turnsSinceCompact int
+		digest            traceDigest
 	)
 
 	for sc.Scan() {
@@ -53,6 +160,7 @@ func main() {
 		switch entry["type"] {
 		case "observation":
 			if src, _ := entry["source"].(string); src == "user" {
+				digest.addUser(entry)
 				if id, _ := entry["id"].(string); id != "" {
 					lastUserObsID = id
 					turnStartIDs = append(turnStartIDs, id)
@@ -63,6 +171,7 @@ func main() {
 			hasCompacted = true
 			turnsSinceCompact = 0
 			userTurnsSinceCut = 0
+			digest.reset()
 			if fkid, _ := entry["first_kept_id"].(string); fkid != "" {
 				lastCompactedID = fkid
 				for i, aid := range actionIDs {
@@ -79,6 +188,7 @@ func main() {
 				}
 			}
 		case "action":
+			digest.addAction(entry)
 			id, _ := entry["id"].(string)
 			hasToolUse := false
 			if content, ok := entry["content"].([]any); ok {
@@ -148,7 +258,13 @@ func main() {
 			if firstKeptID == lastCompactedID {
 				continue
 			}
-			msg := fmt.Sprintf("<runtime kind=\"compaction\">\n%s (compacted %d step(s) at %d input tokens; kept recent %d step(s))\n</runtime>", *summary, compactedSteps, int(inTok), keptSteps)
+			var msg string
+			if *summary == defaultSummary {
+				header := fmt.Sprintf("Compacted %d step(s) at %d input tokens (kept recent %d step(s)).", compactedSteps, int(inTok), keptSteps)
+				msg = digest.format(header)
+			} else {
+				msg = fmt.Sprintf("<runtime kind=\"compaction\">\n%s (compacted %d step(s) at %d input tokens; kept recent %d step(s))\n</runtime>", *summary, compactedSteps, int(inTok), keptSteps)
+			}
 			_ = enc.Encode(map[string]any{
 				"type":          "append",
 				"kind":          "compaction",
@@ -158,6 +274,7 @@ func main() {
 			hasCompacted = true
 			turnsSinceCompact = 0
 			lastCompactedID = firstKeptID
+			digest.reset()
 		}
 	}
 }
