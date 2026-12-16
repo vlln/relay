@@ -2,8 +2,11 @@
 
 guard:
 	@! grep -q '^require' go.mod || (echo "ERROR: go.mod must have zero third-party dependencies" && exit 1)
-	@test -z "$$(find internal -name '*_test.go')" || (echo "ERROR: internal/*_test.go is forbidden; use tests/" && exit 1)
+	@test -z "$$(find cmd ext internal pkg -name '*_test.go' 2>/dev/null)" || (echo "ERROR: *_test.go must live under tests/" && exit 1)
 	@! grep -rn '"os/exec"' internal/ || (echo "ERROR: os/exec is forbidden in Layer 0 Core" && exit 1)
+	@! grep -rnE '"\.\./\.\./' tests/ --include='*.go' || (echo "ERROR: hardcoded ../../ paths forbidden in tests/; use testutil.BuildBinary or testutil.RepoRoot()" && exit 1)
+	@for d in tests/*/; do base=$$(basename "$$d"); case "$$base" in unit|integration|conformance|verification|bench|testutil) ;; *) echo "ERROR: invalid tests/ subdir: $$base" && exit 1;; esac; done
+	@for d in tests/unit/*/; do b=$$(basename "$$d"); m=$$(echo "$$b" | tr '_' '-'); [ "$$b" = "pkg_relay" ] && m="pkg/relay"; [ -d "internal/$$m" ] || [ -d "ext/$$m" ] || [ -d "$$m" ] || (echo "ERROR: tests/unit/$$b has no matching module" && exit 1); done
 
 vet:
 	go vet ./...

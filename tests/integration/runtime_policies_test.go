@@ -254,34 +254,18 @@ func TestRealToolExecutionEditFileBashAndAbortRecovery(t *testing.T) {
 			sawEditErr.Store(true)
 		}
 		n := step.Add(1)
-		w.Header().Set("Content-Type", "text/event-stream")
 		switch n {
 		case 1:
-			// Parallel: edit_file ambiguous on dup.py + valid edit on crlf.py
-			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":10}}}\n\n")
-			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"e_dup\",\"name\":\"edit_file\",\"input\":{}}}\n\n")
-			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"dup.py\\\",\\\"old_string\\\":\\\"x = 1\\\",\\\"new_string\\\":\\\"x = 9\\\"}\"}}\n\n")
-			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"e_crlf\",\"name\":\"edit_file\",\"input\":{}}}\n\n")
-			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"crlf.py\\\",\\\"old_string\\\":\\\"return 1\\\",\\\"new_string\\\":\\\"return 42\\\"}\"}}\n\n")
-			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n")
-			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":10}}\n\n")
-			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			testutil.WriteAnthropicToolUseSSE(w, "m1", 10, 10,
+				testutil.SSEToolCall{ID: "e_dup", Name: "edit_file", Input: map[string]any{"path": "dup.py", "old_string": "x = 1", "new_string": "x = 9"}},
+				testutil.SSEToolCall{ID: "e_crlf", Name: "edit_file", Input: map[string]any{"path": "crlf.py", "old_string": "return 1", "new_string": "return 42"}},
+			)
 		case 2:
-			// Trigger long bash sleep to be aborted mid-execution.
-			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m2\",\"usage\":{\"input_tokens\":10}}}\n\n")
-			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"b_hang\",\"name\":\"bash\",\"input\":{}}}\n\n")
-			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"sleep 20\\\"}\"}}\n\n")
-			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":10}}\n\n")
-			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			testutil.WriteAnthropicToolUseSSE(w, "m2", 10, 10,
+				testutil.SSEToolCall{ID: "b_hang", Name: "bash", Input: map[string]any{"cmd": "sleep 20"}},
+			)
 		default:
-			// Post-abort recovery turn: verify crlf.py via bash.
-			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m3\",\"usage\":{\"input_tokens\":10}}}\n\n")
-			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"recovered-ok\"}}\n\n")
-			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
-			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			testutil.WriteAnthropicTextSSE(w, "m3", 10, 5, "recovered-ok")
 		}
 	}))
 	defer srv.Close()

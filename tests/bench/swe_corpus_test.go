@@ -295,29 +295,15 @@ func TestSWECorpusFullStackInteractiveReplay(t *testing.T) {
 			lastMsgs = len(req.Messages)
 			mu.Unlock()
 
-			w.Header().Set("Content-Type", "text/event-stream")
 			inTok := 500 + idx*300
-			fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_%d\",\"usage\":{\"input_tokens\":%d}}}\n\n", idx, inTok)
+			msgID := fmt.Sprintf("m_%d", idx)
 			if idx < len(aiSteps)-1 {
-				callID := fmt.Sprintf("swe_c_%d_%d", i, idx)
-				argsJSON, _ := json.Marshal(map[string]any{"cmd": aiSteps[idx]})
-				fmt.Fprintf(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":%q,\"name\":\"bash\",\"input\":{}}}\n\n", callID)
-				mid := len(argsJSON) / 2
-				for _, part := range []string{string(argsJSON[:mid]), string(argsJSON[mid:])} {
-					pj, _ := json.Marshal(part)
-					fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":%s}}\n\n", pj)
-				}
-				fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-				fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":12}}\n\n")
-				fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+				testutil.WriteAnthropicToolUseSSE(w, msgID, inTok, 12, testutil.SSEToolCall{
+					ID: fmt.Sprintf("swe_c_%d_%d", i, idx), Name: "bash", Input: map[string]any{"cmd": aiSteps[idx]},
+				})
 				return
 			}
-			tj, _ := json.Marshal(aiSteps[len(aiSteps)-1])
-			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
-			fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\n", tj)
-			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
-			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":15}}\n\n")
-			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			testutil.WriteAnthropicTextSSE(w, msgID, inTok, 15, aiSteps[len(aiSteps)-1])
 		}))
 		defer srv.Close()
 
