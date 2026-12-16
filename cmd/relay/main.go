@@ -187,8 +187,11 @@ func cmdChat(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
-	if *profileDir == "" || *sessionDir == "" {
-		return fmt.Errorf("%w: chat requires --profile and --session", errUsage)
+	if *profileDir == "" {
+		return fmt.Errorf("%w: chat requires --profile", errUsage)
+	}
+	if *sessionDir == "" {
+		*sessionDir = filepath.Join(".relay", "sessions", time.Now().Format("20060102-150405"))
 	}
 	exe, err := os.Executable()
 	if err != nil {

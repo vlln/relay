@@ -2,6 +2,7 @@ package boundary_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	cli "relay/ext/chat"
 	"relay/ext/compiler"
 	"relay/internal/profile"
 	"relay/ext/runtime"
@@ -1058,5 +1060,98 @@ func TestCompilerToolSetsExpansion(t *testing.T) {
 		if !got[want] {
 			t.Fatalf("missing expanded tool %q in compiled manifest: %#v", want, compiled.Tools)
 		}
+	}
+}
+
+func TestChatTreeAndFork(t *testing.T) {
+	bin := buildTestRelayBinary(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "c1",
+			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13},
+			"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "pong"}}},
+		})
+	}))
+	defer srv.Close()
+
+	profDir := writeCLITestProfile(t, srv.URL)
+	sessDir := filepath.Join(t.TempDir(), "s1")
+	forkedDir := filepath.Join(t.TempDir(), "s2-forked")
+
+	var out, errOut bytes.Buffer
+	in := strings.NewReader("ping\n/tree\n/fork " + profDir + " " + forkedDir + "\n/quit\n")
+	err := cli.RunChat(cli.ChatConfig{
+		BinaryPath: bin,
+		ProfileDir: profDir,
+		SessionDir: sessDir,
+		In:         in,
+		Out:        &out,
+		ErrOut:     &errOut,
+	})
+	if err != nil {
+		t.Fatalf("RunChat failed: %v\nstderr=%s", err, errOut.String())
+	}
+	got := out.String()
+	if !strings.Contains(got, "[tree] session=") || !strings.Contains(got, "<- HEAD") {
+		t.Fatalf("expected /tree output, got: %s", got)
+	}
+	if !strings.Contains(got, "[forked] session=") {
+		t.Fatalf("expected /fork output, got: %s", got)
+	}
+	if _, err := os.Stat(filepath.Join(forkedDir, "manifest.json")); err != nil {
+		t.Fatalf("expected forked session manifest.json: %v", err)
+	}
+}
+
+func TestRelayToolSubagent(t *testing.T) {
+	tmp := t.TempDir()
+	relayBin := buildTestRelayBinary(t)
+	subBin := filepath.Join(tmp, "relay-tool-subagent")
+	if out, err := exec.Command("go", "build", "-o", subBin, "../../ext/relay-tool-subagent").CombinedOutput(); err != nil {
+		t.Fatalf("build relay-tool-subagent: %v\n%s", err, string(out))
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "sub1",
+			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+			"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "subagent-ok"}}},
+		})
+	}))
+	defer srv.Close()
+
+	profDir := writeCLITestProfile(t, srv.URL)
+	t.Setenv("RELAY_TOOL_SUBAGENT", subBin)
+
+	reg := runtime.NewRegistry()
+	reg.RegisterDefaultSubagent(15*time.Second, profDir, tmp, relayBin)
+	defer reg.Close()
+
+	res, aborted := reg.Execute(context.Background(), []trace.Block{{
+		Type:  trace.BlockToolUse,
+		ID:    "s1",
+		Name:  "subagent",
+		Input: map[string]any{"prompt": "do child work"},
+	}}, nil, nil)
+	if aborted || len(res) != 1 || res[0].IsError || !strings.Contains(res[0].Content, "subagent-ok") {
+		t.Fatalf("subagent failed: aborted=%v res=%#v", aborted, res)
+	}
+
+	// Verify recursion guard at RELAY_SUBAGENT_DEPTH=2
+	t.Setenv("RELAY_SUBAGENT_DEPTH", "2")
+	reg2 := runtime.NewRegistry()
+	reg2.RegisterDefaultSubagent(5*time.Second, profDir, tmp, relayBin)
+	defer reg2.Close()
+
+	res2, _ := reg2.Execute(context.Background(), []trace.Block{{
+		Type:  trace.BlockToolUse,
+		ID:    "s2",
+		Name:  "subagent",
+		Input: map[string]any{"prompt": "too deep"},
+	}}, nil, nil)
+	if len(res2) != 1 || !res2[0].IsError || !strings.Contains(res2[0].Content, "recursion limit") {
+		t.Fatalf("expected recursion limit error, got %#v", res2)
 	}
 }

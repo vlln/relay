@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,7 @@ func RunChat(cfg ChatConfig) error {
 	reg.RegisterDefaultShell(toolTimeout, cfg.WorkDir)
 	reg.RegisterDefaultFS(toolTimeout, cfg.WorkDir)
 	reg.RegisterDefaultPTY(toolTimeout)
+	reg.RegisterDefaultSubagent(toolTimeout, cfg.ProfileDir, cfg.WorkDir, cfg.BinaryPath)
 	reg.RegisterSkills(filepath.Join(cfg.ProfileDir, "skills"))
 	if cfg.ToolsConfigPath != "" {
 		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {
@@ -280,6 +282,18 @@ func RunChat(cfg ChatConfig) error {
 		return runPrompt(cfg.Prompt)
 	}
 
+	isTTY := false
+	if isStdin {
+		if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) != 0 {
+			isTTY = true
+		}
+	}
+
+	var activeWG sync.WaitGroup
+	var activeMu sync.Mutex
+	active := false
+	var activeErr error
+
 	scanner := bufio.NewScanner(cfg.In)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
@@ -290,17 +304,62 @@ func RunChat(cfg ChatConfig) error {
 		if line == "" {
 			continue
 		}
+		activeMu.Lock()
+		isActive := active
+		errSoFar := activeErr
+		activeMu.Unlock()
+		if errSoFar != nil {
+			return errSoFar
+		}
 		if line == "/quit" || line == "/exit" {
+			if isActive {
+				turnMu.Lock()
+				tc := turnCancel
+				turnMu.Unlock()
+				if tc != nil {
+					tc()
+				}
+				_ = getProc().send(map[string]any{"type": "abort"})
+				activeWG.Wait()
+			}
 			break
 		}
+		if line == "/abort" {
+			if isActive {
+				turnMu.Lock()
+				tc := turnCancel
+				turnMu.Unlock()
+				if tc != nil {
+					tc()
+				}
+				_ = getProc().send(map[string]any{"type": "abort"})
+			} else {
+				fmt.Fprintln(cfg.Out, "[chat] no active turn")
+			}
+			continue
+		}
+		if isActive {
+			// Mid-turn steering: queue directly into Layer 0's Mailbox.
+			p := getProc()
+			if err := p.send(map[string]any{"type": "append", "source": "user", "content": line}); err != nil {
+				return err
+			}
+			_ = p.send(map[string]any{"type": "run"})
+			fmt.Fprintln(cfg.ErrOut, "[steered]")
+			continue
+		}
 		if line == "/help" {
-			fmt.Fprintln(cfg.Out, "[chat] commands: /help, /status, /compact [summary], /checkout <id|root>, /fork <profile-dir> <session-dir>, /quit")
+			fmt.Fprintln(cfg.Out, "[chat] commands: /help, /status, /tree, /compact [summary], /checkout <id|root>, /fork <profile-dir> <session-dir>, /abort, /quit")
 			continue
 		}
 		if line == "/status" {
 			sid, leaf := getProc().status()
 			fmt.Fprintf(cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d\n",
 				sid, leaf, cfg.ProfileDir, cfg.CompactAtInputTokens, keepLast)
+			continue
+		}
+		if line == "/tree" {
+			printSessionTree(cfg.Out, cfg.SessionDir)
 			continue
 		}
 		if line == "/compact" || strings.HasPrefix(line, "/compact ") {
@@ -341,9 +400,8 @@ func RunChat(cfg ChatConfig) error {
 				continue
 			}
 			newProfile, newSession := fields[0], fields[1]
-			srcEvents := filepath.Join(cfg.SessionDir, "events.jsonl")
 			getProc().stop()
-			res, err := trace.Fork(srcEvents, newSession, "", newProfile, true)
+			res, err := trace.Fork(cfg.SessionDir, newSession, "", newProfile, true)
 			if err != nil {
 				return fmt.Errorf("fork failed: %w", err)
 			}
@@ -360,6 +418,24 @@ func RunChat(cfg ChatConfig) error {
 			continue
 		}
 
+		if isTTY {
+			activeMu.Lock()
+			active = true
+			activeMu.Unlock()
+			activeWG.Add(1)
+			go func(promptLine string) {
+				defer activeWG.Done()
+				err := runPrompt(promptLine)
+				activeMu.Lock()
+				active = false
+				if err != nil && runCtx.Err() == nil {
+					activeErr = err
+				}
+				activeMu.Unlock()
+			}(line)
+			continue
+		}
+
 		if err := runPrompt(line); err != nil {
 			if runCtx.Err() != nil {
 				break
@@ -369,6 +445,13 @@ func RunChat(cfg ChatConfig) error {
 		if runCtx.Err() != nil {
 			break
 		}
+	}
+	activeWG.Wait()
+	activeMu.Lock()
+	turnResultErr := activeErr
+	activeMu.Unlock()
+	if turnResultErr != nil {
+		return turnResultErr
 	}
 	return scanner.Err()
 }
@@ -755,4 +838,73 @@ func sendHerdrRPC(method string, params map[string]any) {
 	_, _ = conn.Write(payload)
 	var buf [256]byte
 	_, _ = conn.Read(buf[:])
+}
+
+func printSessionTree(out io.Writer, sessionDir string) {
+	l, err := trace.Open(sessionDir)
+	if err != nil {
+		fmt.Fprintf(out, "[tree] error: %v\n", err)
+		return
+	}
+	hdr := l.Header()
+	activeBranch := l.ActiveBranch()
+	activeLeaf := l.ActiveLeafID()
+	fmt.Fprintf(out, "[tree] session=%s active_branch=%s active_leaf=%s\n", hdr.ID, activeBranch, activeLeaf)
+
+	branches := make([]string, 0, len(hdr.Branches))
+	for b := range hdr.Branches {
+		branches = append(branches, b)
+	}
+	sort.Strings(branches)
+	for _, b := range branches {
+		meta := hdr.Branches[b]
+		mark := " "
+		if b == activeBranch {
+			mark = "*"
+		}
+		parent := "root"
+		if meta.ParentBranch != nil {
+			parent = *meta.ParentBranch
+			if meta.ParentRecordID != nil {
+				parent += "@" + *meta.ParentRecordID
+			}
+		}
+		fmt.Fprintf(out, "  %s branch %s (from %s)\n", mark, b, parent)
+	}
+
+	path := l.PathToRoot(activeLeaf)
+	start := 0
+	if len(path) > 12 {
+		start = len(path) - 12
+		fmt.Fprintf(out, "  ... (%d earlier entries)\n", start)
+	}
+	for _, e := range path[start:] {
+		head := ""
+		if e.ID == activeLeaf {
+			head = " <- HEAD"
+		}
+		preview := ""
+		if e.Type == trace.TypeCompaction {
+			preview = strings.ReplaceAll(strings.TrimSpace(e.Summary), "\n", " ")
+		} else {
+			for _, blk := range e.Content {
+				if blk.Type == trace.BlockText && strings.TrimSpace(blk.Text) != "" {
+					preview = strings.ReplaceAll(strings.TrimSpace(blk.Text), "\n", " ")
+					break
+				}
+				if blk.Type == trace.BlockToolUse {
+					preview = fmt.Sprintf("tool_use(%s)", blk.Name)
+					break
+				}
+			}
+		}
+		if len(preview) > 60 {
+			preview = preview[:60] + "..."
+		}
+		srcTag := e.Type
+		if e.Source != "" {
+			srcTag += ":" + e.Source
+		}
+		fmt.Fprintf(out, "  [%s] (%s) %s%s\n", e.ID, srcTag, preview, head)
+	}
 }

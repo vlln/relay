@@ -148,8 +148,24 @@ func builtinToolSet(name string) ([]profile.ToolDeclaration, error) {
 				},
 			},
 		}, nil
+	case "subagent":
+		return []profile.ToolDeclaration{
+			{
+				Name:        "subagent",
+				Description: "Delegate a focused sub-task to an isolated child agent session with its own fresh context window.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"prompt":   map[string]any{"type": "string", "description": "Self-contained task prompt for the subagent"},
+						"profile":  map[string]any{"type": "string", "description": "Optional frozen EffectiveProfile directory"},
+						"work_dir": map[string]any{"type": "string", "description": "Optional working directory"},
+					},
+					"required": []string{"prompt"},
+				},
+			},
+		}, nil
 	default:
-		return nil, fmt.Errorf("unknown tool_set %q (supported: fs, shell, pty)", name)
+		return nil, fmt.Errorf("unknown tool_set %q (supported: fs, shell, pty, subagent)", name)
 	}
 }
 

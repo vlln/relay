@@ -159,6 +159,31 @@ func (r *Registry) RegisterDefaultPTY(defaultTimeout time.Duration) {
 	})
 }
 
+// RegisterDefaultSubagent locates ext/relay-tool-subagent and registers the `subagent` tool.
+func (r *Registry) RegisterDefaultSubagent(defaultTimeout time.Duration, profileDir, workDir, relayBin string) {
+	if defaultTimeout <= 0 {
+		defaultTimeout = 120 * time.Second
+	}
+	bin := findExtBinary("RELAY_TOOL_SUBAGENT", "relay-tool-subagent")
+	if bin == "" || strings.TrimSpace(profileDir) == "" {
+		return
+	}
+	args := []string{"--profile", profileDir, "--timeout-ms", fmt.Sprintf("%d", defaultTimeout.Milliseconds())}
+	if workDir != "" {
+		args = append(args, "--work-dir", workDir)
+	}
+	if relayBin != "" {
+		args = append(args, "--relay", relayBin)
+	}
+	r.RegisterExternal("", ExternalToolConfig{
+		Name:      "subagent",
+		Command:   bin,
+		Args:      args,
+		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
+		Tools:     []string{"subagent"},
+	})
+}
+
 func findExtBinary(envKey, name string) string {
 	if bin := os.Getenv(envKey); bin != "" {
 		return bin

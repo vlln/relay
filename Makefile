@@ -28,6 +28,7 @@ build-ext:
 	go build -o bin/relay-tool-shell ./ext/relay-tool-shell
 	go build -o bin/relay-tool-fs ./ext/relay-tool-fs
 	go build -o bin/relay-tool-pty ./ext/relay-tool-pty
+	go build -o bin/relay-tool-subagent ./ext/relay-tool-subagent
 	go build -o bin/relay-compact ./ext/relay-compact
 	go build -o bin/relay-mcp ./ext/relay-mcp
 	go build -o bin/relay-acp ./ext/relay-acp
@@ -38,11 +39,11 @@ cross-check:
 		goos=$${osarch%/*}; goarch=$${osarch#*/}; ext=""; \
 		[ "$$goos" = "windows" ] && ext=".exe"; \
 		CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -o "$$tmp/relay-$$goos$$ext" ./cmd/relay; \
-		for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-compact relay-mcp relay-acp; do \
+		for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-compact relay-mcp relay-acp; do \
 			CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -o "$$tmp/$$p-$$goos$$ext" "./ext/$$p"; \
 		done; \
 	done; \
-	echo "Cross-check passed (21 binaries across linux/darwin/windows)."
+	echo "Cross-check passed (24 binaries across linux/darwin/windows)."
 
 test-lock:
 	@test -z "$$(git diff --name-only -- tests/)" || (echo "ERROR: tests/ modified during optimization loop (reward-hacking gate)" && git diff --name-only -- tests/ && exit 1)
