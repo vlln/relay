@@ -17,10 +17,10 @@ import (
 	"time"
 
 	"context"
+	"relay/ext/runtime"
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/internal/provider"
-	"relay/ext/runtime"
 	"relay/internal/trace"
 )
 

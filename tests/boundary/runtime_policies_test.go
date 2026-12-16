@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -33,7 +31,7 @@ func extractAttr(s, key string) string {
 func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
 	reg := runtime.NewRegistry()
-	reg.RegisterDefaultShell(5 * time.Second, "")
+	reg.RegisterDefaultShell(5*time.Second, "")
 	defer reg.Close()
 
 	// 1. Soft timeout -> auto-backgrounded without killing child
@@ -85,7 +83,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
 	t.Setenv("RELAY_TOOL_SHELL", buildTestShellBinary(t))
 	reg := runtime.NewRegistry()
-	reg.RegisterDefaultShell(5 * time.Second, "")
+	reg.RegisterDefaultShell(5*time.Second, "")
 	defer reg.Close()
 
 	// Emit ~40 KiB of deterministic text with distinct head & tail markers
@@ -114,59 +112,6 @@ func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
 	if len(full) < 40000 {
 		t.Fatalf("expected full log >= 40000 bytes, got %d", len(full))
 	}
-}
-
-func buildTestCompactBinary(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "relay-compact")
-	cmd := exec.Command("go", "build", "-o", bin, "../../ext/relay-compact")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build relay-compact: %v\n%s", err, string(out))
-	}
-	return bin
-}
-
-func buildTestShellBinary(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "relay-tool-shell")
-	cmd := exec.Command("go", "build", "-o", bin, "../../ext/relay-tool-shell")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build relay-tool-shell: %v\n%s", err, string(out))
-	}
-	return bin
-}
-
-func buildTestRelayBinary(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "relay")
-	cmd := exec.Command("go", "build", "-o", bin, "../../cmd/relay")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build relay: %v\n%s", err, string(out))
-	}
-	return bin
-}
-
-func writeCLITestProfile(t *testing.T, baseURL string) string {
-	t.Helper()
-	dir := t.TempDir()
-	manifest := map[string]any{
-		"version": 3,
-		"name":    "cli-policy-test",
-		"provider": map[string]any{
-			"protocol": "openai_chat",
-			"base_url": baseURL,
-			"model":    "gpt-test",
-		},
-		"options": map[string]any{"max_tokens": 128},
-	}
-	b, _ := json.Marshal(manifest)
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "SYSTEM.md"), []byte("sys"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 func TestCLI_RetryableBackoffAndNonRetryableStop(t *testing.T) {
