@@ -894,7 +894,14 @@ func expandPromptRefs(line, workDir string) []trace.Block {
 			}
 			cand = trimmed
 		}
-		seen[cand] = true
+		absRes, err := filepath.Abs(resolved)
+		if err != nil {
+			absRes = filepath.Clean(resolved)
+		}
+		if seen[absRes] {
+			continue
+		}
+		seen[absRes] = true
 		mime := imageMIMEByExt[strings.ToLower(filepath.Ext(resolved))]
 		const maxImageBytes, maxInlineTextBytes = 10 * 1024 * 1024, 64 * 1024
 		if mime != "" && info.Size() > maxImageBytes {
