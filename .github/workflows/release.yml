@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -11,10 +12,15 @@ permissions:
 jobs:
   release:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - goos: linux
             goarch: amd64
+            ext: ""
+            archive: tar.gz
+          - goos: linux
+            goarch: arm64
             ext: ""
             archive: tar.gz
           - goos: darwin
@@ -37,23 +43,32 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
         run: |
+          set -euo pipefail
           mkdir -p dist
           go build -trimpath -ldflags="-s -w" -o "dist/relay${{ matrix.ext }}" ./cmd/relay
-          go build -trimpath -ldflags="-s -w" -o "dist/relay-mcp${{ matrix.ext }}" ./ext/relay-mcp
-          go build -trimpath -ldflags="-s -w" -o "dist/relay-acp${{ matrix.ext }}" ./ext/relay-acp
-          go build -trimpath -ldflags="-s -w" -o "dist/relay-compact${{ matrix.ext }}" ./ext/relay-compact
-          go build -trimpath -ldflags="-s -w" -o "dist/relay-tool-shell${{ matrix.ext }}" ./ext/relay-tool-shell
-          go build -trimpath -ldflags="-s -w" -o "dist/relay-tool-pty${{ matrix.ext }}" ./ext/relay-tool-pty
-      - name: Package archive
+          for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do
+            go build -trimpath -ldflags="-s -w" -o "dist/${p}${{ matrix.ext }}" "./ext/${p}"
+          done
+          cp README.md dist/README.md
+      - name: Package archive and checksum
         run: |
-          NAME="relay-${GITHUB_REF_NAME}-${{ matrix.goos }}-${{ matrix.goarch }}"
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          NAME="relay-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}"
           if [ "${{ matrix.archive }}" = "zip" ]; then
-            (cd dist && zip -r "../${NAME}.zip" .)
+            ARCHIVE="${NAME}.zip"
+            (cd dist && zip -qr "../${ARCHIVE}" .)
           else
-            tar -czf "${NAME}.tar.gz" -C dist .
+            ARCHIVE="${NAME}.tar.gz"
+            tar -czf "${ARCHIVE}" -C dist .
           fi
+          sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: |
             relay-*.tar.gz
+            relay-*.tar.gz.sha256
             relay-*.zip
+            relay-*.zip.sha256
+          generate_release_notes: true

@@ -17,44 +17,41 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
-      - name: Verify architectural boundaries (zero deps, zero internal tests, zero L0 os/exec)
+      - name: Run architectural guards and L0 Pareto ratchet
+        if: runner.os != 'Windows'
+        run: make guard
+      - name: Verify core boundaries (Windows)
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           if grep -q '^require' go.mod; then
             echo "go.mod must have zero third-party dependencies"
             exit 1
           fi
-          if [ -n "$(find internal -name '*_test.go')" ]; then
-            echo "internal/*_test.go is forbidden; use tests/"
+          if [ -n "$(find cmd ext internal pkg -name '*_test.go')" ]; then
+            echo "*_test.go must live under tests/"
             exit 1
           fi
-          if grep -rn '"os/exec"' internal/kernel internal/trace internal/provider internal/profile; then
+          if grep -rn '"os/exec"' internal/; then
             echo "os/exec is forbidden in Layer 0 Core"
             exit 1
           fi
       - name: Vet
         run: go vet ./...
-      - name: Build relay and ext binaries
+      - name: Build relay and all 8 outer-kit binaries
         shell: bash
         run: |
           EXT=""
           if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
           mkdir -p bin
           go build -o "relay${EXT}" ./cmd/relay
-          go build -o "bin/relay-tool-shell${EXT}" ./ext/relay-tool-shell
-          go build -o "bin/relay-tool-pty${EXT}" ./ext/relay-tool-pty
-          go build -o "bin/relay-compact${EXT}" ./ext/relay-compact
-          go build -o "bin/relay-mcp${EXT}" ./ext/relay-mcp
-          go build -o "bin/relay-acp${EXT}" ./ext/relay-acp
-      - name: Run conformance and boundary suite with race detector
+          for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do
+            go build -o "bin/${p}${EXT}" "./ext/${p}"
+          done
+      - name: Run full test suite with race detector
         run: go test -count=1 -race ./tests/...
       - name: Run external pkg/relay module contract tests
         run: cd tests/integration/external_pkg && go test -count=1 -race ./...
       - name: Run fuzz smoke tests (Linux)
         if: runner.os == 'Linux'
-        run: |
-          go test -run=^$ -fuzz=FuzzProviderAllProtocolsSSE -fuzztime=3s ./tests/unit/provider/...
-          go test -run=^$ -fuzz=FuzzProviderRetryAfterHeader -fuzztime=3s ./tests/unit/provider/...
-          go test -run=^$ -fuzz=FuzzDriverRetryDelay -fuzztime=3s ./tests/unit/driver/...
-          go test -run=^$ -fuzz=FuzzDriverEventQueueCoalescing -fuzztime=3s ./tests/unit/driver/...
-          go test -run=^$ -fuzz=FuzzRelayForkOnArbitrarySessionJSONL -fuzztime=3s ./tests/unit/pkg_relay/...
+        run: make fuzz FUZZTIME=3s

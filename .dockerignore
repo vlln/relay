@@ -1,6 +1,8 @@
 .git
 .github
-relay-kernel
+bin
+dist
+docs/spec/states
 *.test
 *.out
 coverage.out
