@@ -1,5 +1,5 @@
-// Package cli implements a ready-to-run interactive CLI Agent composing Layer 0 (`relay rpc`)
-// with Layer 1 (`internal/runtime`) over the public RPC JSONL contract (never importing internal/kernel).
+// Package chat implements a ready-to-run interactive CLI Agent composing Layer 0 (`relay rpc`)
+// with Layer 1 (`ext/runtime`) over the public RPC JSONL contract (never importing internal/kernel).
 package chat
 
 import (
@@ -29,11 +29,11 @@ import (
 )
 
 type ChatConfig struct {
-	BinaryPath      string
-	ProfileDir      string
-	SessionDir      string
-	ToolsConfigPath string
-	WorkDir         string
+	BinaryPath           string
+	ProfileDir           string
+	SessionDir           string
+	ToolsConfigPath      string
+	WorkDir              string
 	ToolTimeout          time.Duration
 	MaxRetries           int           // default 3; <0 disables retry
 	RetryBaseDelay       time.Duration // default 500ms
@@ -46,8 +46,50 @@ type ChatConfig struct {
 	ErrOut               io.Writer
 }
 
+type chatSession struct {
+	cfg       ChatConfig
+	keepLast  int
+	reg       *runtime.Registry
+	compOp    *compactOperator
+	approveFn runtime.ApprovalFunc
+	runCtx    context.Context
+	cancelRun context.CancelFunc
+
+	procMu sync.Mutex
+	proc   *rpcclient.Client
+
+	turnMu      sync.Mutex
+	turnCancel  context.CancelFunc
+	lastAbortAt time.Time
+	toolWG      sync.WaitGroup
+}
+
+func (s *chatSession) getProc() *rpcclient.Client {
+	s.procMu.Lock()
+	defer s.procMu.Unlock()
+	return s.proc
+}
+
+func (s *chatSession) setProc(p *rpcclient.Client) {
+	s.procMu.Lock()
+	s.proc = p
+	s.procMu.Unlock()
+}
+
+func (s *chatSession) abortTurn() {
+	s.turnMu.Lock()
+	tc := s.turnCancel
+	s.turnMu.Unlock()
+	if tc != nil {
+		tc()
+	}
+	if p := s.getProc(); p != nil {
+		_ = p.Abort()
+	}
+}
+
 // RunChat runs an interactive REPL (or single-shot `-p` prompt) driving `relay rpc` (Layer 0)
-// + `internal/runtime` (Layer 1). Supports `/checkout <id>` and `/fork <new-profile-dir> <new-session-dir>`.
+// + `ext/runtime` (Layer 1). Supports `/checkout <id>` and `/fork <new-profile-dir> <new-session-dir>`.
 func RunChat(cfg ChatConfig) error {
 	isStdin := cfg.Prompt == "" && (cfg.In == nil || cfg.In == os.Stdin)
 	if cfg.In == nil {
@@ -62,14 +104,15 @@ func RunChat(cfg ChatConfig) error {
 	cfg.Out = &syncWriter{w: cfg.Out}
 	cfg.ErrOut = &syncWriter{w: cfg.ErrOut}
 
-	reg := runtime.NewRegistry()
 	toolTimeout := cfg.ToolTimeout
 	if toolTimeout <= 0 {
 		toolTimeout = 60 * time.Second
 	}
+	reg := runtime.NewRegistry()
 	reg.RegisterDefaults(toolTimeout, cfg.ProfileDir, cfg.WorkDir, cfg.BinaryPath)
 	if cfg.ToolsConfigPath != "" {
 		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {
+			reg.Close()
 			return err
 		}
 	}
@@ -83,252 +126,33 @@ func RunChat(cfg ChatConfig) error {
 	if compOp != nil {
 		defer compOp.stop()
 	}
+
 	proc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut, compOp)
 	if err != nil {
 		return err
 	}
-	var procMu sync.Mutex
-	getProc := func() *rpcclient.Client {
-		procMu.Lock()
-		defer procMu.Unlock()
-		return proc
-	}
-	setProc := func(p *rpcclient.Client) {
-		procMu.Lock()
-		proc = p
-		procMu.Unlock()
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+
+	s := &chatSession{
+		cfg: cfg, keepLast: keepLast, reg: reg, compOp: compOp,
+		runCtx: runCtx, cancelRun: cancelRun, proc: proc,
 	}
 	defer func() {
-		if p := getProc(); p != nil {
+		if p := s.getProc(); p != nil {
 			p.Stop()
 		}
 		releaseHerdrAgent()
 	}()
 	reportStatus(cfg.Out, "idle")
 
-	runCtx, cancelRun := context.WithCancel(context.Background())
-	defer cancelRun()
-
-	var turnMu sync.Mutex
-	var turnCancel context.CancelFunc
-	var lastAbortAt time.Time
-	var toolWG sync.WaitGroup
-
-	abortActiveTurn := func() {
-		turnMu.Lock()
-		tc := turnCancel
-		turnMu.Unlock()
-		if tc != nil {
-			tc()
-		}
-		if p := getProc(); p != nil {
-			_ = p.Abort()
-		}
-	}
-
 	if isStdin || cfg.Prompt != "" {
-		sigCh := make(chan os.Signal, 2)
-		sigs := append([]os.Signal{os.Interrupt}, shutdownSignals...)
-		signal.Notify(sigCh, sigs...)
-		defer signal.Stop(sigCh)
-		go func() {
-			for sig := range sigCh {
-				if sig == os.Interrupt && cfg.Prompt == "" {
-					turnMu.Lock()
-					tc := turnCancel
-					if tc != nil {
-						lastAbortAt = time.Now()
-					}
-					recentAbort := time.Since(lastAbortAt) < time.Second
-					turnMu.Unlock()
-					if tc != nil {
-						// Cancel active turn/tool (LSP soft cancel or bash process group kill) without exiting REPL.
-						tc()
-						if p := getProc(); p != nil {
-							_ = p.Abort()
-						}
-						continue
-					}
-					if recentAbort {
-						// Absorb panic double-tap Ctrl-C immediately after cancelling a turn.
-						continue
-					}
-				}
-				// Fatal shutdown signal (SIGHUP from PTY close / SIGTERM / idle or -p SIGINT):
-				// cancel all active tool executions, wait for process-group cleanup, then exit cleanly.
-				cancelRun()
-				toolWG.Wait()
-				reg.Close()
-				if p := getProc(); p != nil {
-					p.Stop()
-				}
-				releaseHerdrAgent()
-				os.Exit(0)
-			}
-		}()
-	}
-
-	var approveFn runtime.ApprovalFunc
-	forkAndRestart := func(newProfile, newSession string) (trace.ForkResult, error) {
-		if _, err := profile.Load(newProfile); err != nil {
-			return trace.ForkResult{}, fmt.Errorf("invalid target profile %s: %w", newProfile, err)
-		}
-		getProc().Stop()
-		forkRes, err := trace.Fork(cfg.SessionDir, newSession, "", newProfile, true)
-		if err != nil {
-			return trace.ForkResult{}, fmt.Errorf("fork failed: %w", err)
-		}
-		cfg.ProfileDir, cfg.SessionDir = newProfile, newSession
-		nextProc, err := startRPC(cfg.BinaryPath, cfg.ProfileDir, cfg.SessionDir, cfg.Out, cfg.ErrOut, compOp)
-		if err != nil {
-			return trace.ForkResult{}, err
-		}
-		setProc(nextProc)
-		reportStatus(cfg.Out, "idle")
-		return forkRes, nil
-	}
-
-	appendUserPrompt := func(p *rpcclient.Client, line string) error {
-		blocks := expandPromptRefs(line, cfg.WorkDir)
-		if len(blocks) > 1 {
-			return p.AppendBlocks(blocks)
-		}
-		return p.AppendUser(line)
-	}
-
-	runPrompt := func(line string) error {
-		p := getProc()
-		if err := appendUserPrompt(p, line); err != nil {
-			return err
-		}
-		reportStatus(cfg.Out, "working")
-		tctx, tcancel := context.WithCancel(runCtx)
-		turnMu.Lock()
-		turnCancel = tcancel
-		turnMu.Unlock()
-
-		maxRetries := cfg.MaxRetries
-		if maxRetries == 0 {
-			maxRetries = 3
-		} else if maxRetries < 0 {
-			maxRetries = 0
-		}
-		retryBase := cfg.RetryBaseDelay
-		if retryBase <= 0 {
-			retryBase = 500 * time.Millisecond
-		}
-
-		var turnErr error
-		retries := 0
-		for {
-			p.ClearLastError()
-			if err := p.Run(); err != nil {
-				turnErr = err
-				break
-			}
-			end := p.WaitTurnEnd()
-			if end.Status == "closed" {
-				turnErr = fmt.Errorf("relay rpc exited unexpectedly")
-				break
-			}
-			if end.Status == "error" {
-				code, retryable := p.LastError()
-				if retryable && retries < maxRetries {
-					delay := retryBase << retries
-					if delay > 30*time.Second {
-						delay = 30 * time.Second
-					}
-					delay += time.Duration(time.Now().UnixNano() % int64(delay/4+1))
-					retries++
-					fmt.Fprintf(cfg.ErrOut, "[retry] code=%s attempt=%d/%d wait=%s\n", code, retries, maxRetries, delay.Round(time.Millisecond))
-					timer := time.NewTimer(delay)
-					select {
-					case <-timer.C:
-						continue
-					case <-tctx.Done():
-						timer.Stop()
-						break
-					}
-				}
-				if end.Error != nil && *end.Error != "" {
-					turnErr = fmt.Errorf("%s", *end.Error)
-				}
-				break
-			}
-			retries = 0
-			if end.Status != "awaiting_tool" {
-				fmt.Fprintln(cfg.Out)
-				if end.Status == "aborted" {
-					fmt.Fprintln(cfg.ErrOut, "[aborted]")
-				}
-			}
-			if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
-				if end.Status == "completed" && compOp != nil {
-					for _, frame := range compOp.drainFrames(25 * time.Millisecond) {
-						if err := p.Send(frame); err == nil {
-							fmt.Fprintf(cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
-						}
-					}
-				}
-				break
-			}
-			var progMu sync.Mutex
-			lastCallID := ""
-			endsWithNL := true
-			if len(end.PendingToolUses) > 0 {
-				first := end.PendingToolUses[0]
-				fmt.Fprintf(cfg.ErrOut, "[tool:%s]\n", first.Name)
-				lastCallID = first.ID
-			}
-			onProgress := func(callID, name, chunk string) {
-				if chunk == "" {
-					return
-				}
-				progMu.Lock()
-				defer progMu.Unlock()
-				if callID != lastCallID {
-					if !endsWithNL {
-						fmt.Fprintln(cfg.ErrOut)
-					}
-					fmt.Fprintf(cfg.ErrOut, "[tool:%s]\n", name)
-					lastCallID = callID
-				}
-				fmt.Fprint(cfg.ErrOut, chunk)
-				endsWithNL = strings.HasSuffix(chunk, "\n")
-			}
-			toolWG.Add(1)
-			results, aborted := reg.Execute(tctx, end.PendingToolUses, approveFn, onProgress)
-			toolWG.Done()
-			progMu.Lock()
-			if !endsWithNL {
-				fmt.Fprintln(cfg.ErrOut)
-			}
-			progMu.Unlock()
-			if runCtx.Err() != nil {
-				break
-			}
-			if err := p.AppendTool(results); err != nil {
-				break
-			}
-			if aborted {
-				fmt.Fprintln(cfg.ErrOut, "[aborted]")
-				break
-			}
-		}
-
-		turnMu.Lock()
-		turnCancel = nil
-		turnMu.Unlock()
-		tcancel()
-		if inTok, outTok := p.TakeUsage(); inTok > 0 || outTok > 0 {
-			fmt.Fprintf(cfg.ErrOut, "[usage] in=%d out=%d\n", inTok, outTok)
-		}
-		reportStatus(cfg.Out, "idle")
-		return turnErr
+		stopSig := s.watchSignals()
+		defer stopSig()
 	}
 
 	if cfg.Prompt != "" {
-		return runPrompt(cfg.Prompt)
+		return s.runPrompt(cfg.Prompt)
 	}
 
 	isTTY := false
@@ -337,8 +161,202 @@ func RunChat(cfg ChatConfig) error {
 			isTTY = true
 		}
 	}
+	return s.runREPL(isTTY)
+}
 
-	scanner := bufio.NewScanner(cfg.In)
+func (s *chatSession) watchSignals() func() {
+	sigCh := make(chan os.Signal, 2)
+	sigs := append([]os.Signal{os.Interrupt}, shutdownSignals...)
+	signal.Notify(sigCh, sigs...)
+	go func() {
+		for sig := range sigCh {
+			if sig == os.Interrupt && s.cfg.Prompt == "" {
+				s.turnMu.Lock()
+				tc := s.turnCancel
+				if tc != nil {
+					s.lastAbortAt = time.Now()
+				}
+				recentAbort := time.Since(s.lastAbortAt) < time.Second
+				s.turnMu.Unlock()
+				if tc != nil {
+					tc()
+					if p := s.getProc(); p != nil {
+						_ = p.Abort()
+					}
+					continue
+				}
+				if recentAbort {
+					continue
+				}
+			}
+			s.cancelRun()
+			s.toolWG.Wait()
+			s.reg.Close()
+			if p := s.getProc(); p != nil {
+				p.Stop()
+			}
+			releaseHerdrAgent()
+			os.Exit(0)
+		}
+	}()
+	return func() { signal.Stop(sigCh) }
+}
+
+func (s *chatSession) forkAndRestart(newProfile, newSession string) (trace.ForkResult, error) {
+	if _, err := profile.Load(newProfile); err != nil {
+		return trace.ForkResult{}, fmt.Errorf("invalid target profile %s: %w", newProfile, err)
+	}
+	s.getProc().Stop()
+	forkRes, err := trace.Fork(s.cfg.SessionDir, newSession, "", newProfile, true)
+	if err != nil {
+		return trace.ForkResult{}, fmt.Errorf("fork failed: %w", err)
+	}
+	s.cfg.ProfileDir, s.cfg.SessionDir = newProfile, newSession
+	nextProc, err := startRPC(s.cfg.BinaryPath, s.cfg.ProfileDir, s.cfg.SessionDir, s.cfg.Out, s.cfg.ErrOut, s.compOp)
+	if err != nil {
+		return trace.ForkResult{}, err
+	}
+	s.setProc(nextProc)
+	reportStatus(s.cfg.Out, "idle")
+	return forkRes, nil
+}
+
+func (s *chatSession) appendUserPrompt(p *rpcclient.Client, line string) error {
+	if blocks := expandPromptRefs(line, s.cfg.WorkDir); len(blocks) > 1 {
+		return p.AppendBlocks(blocks)
+	}
+	return p.AppendUser(line)
+}
+
+func (s *chatSession) runPrompt(line string) error {
+	p := s.getProc()
+	if err := s.appendUserPrompt(p, line); err != nil {
+		return err
+	}
+	reportStatus(s.cfg.Out, "working")
+	tctx, tcancel := context.WithCancel(s.runCtx)
+	s.turnMu.Lock()
+	s.turnCancel = tcancel
+	s.turnMu.Unlock()
+
+	maxRetries := s.cfg.MaxRetries
+	if maxRetries == 0 {
+		maxRetries = 3
+	} else if maxRetries < 0 {
+		maxRetries = 0
+	}
+	retryBase := s.cfg.RetryBaseDelay
+	if retryBase <= 0 {
+		retryBase = 500 * time.Millisecond
+	}
+
+	var turnErr error
+	retries := 0
+	for {
+		p.ClearLastError()
+		if err := p.Run(); err != nil {
+			turnErr = err
+			break
+		}
+		end := p.WaitTurnEnd()
+		if end.Status == "closed" {
+			turnErr = fmt.Errorf("relay rpc exited unexpectedly")
+			break
+		}
+		if end.Status == "error" {
+			code, retryable := p.LastError()
+			if retryable && retries < maxRetries {
+				delay := min(retryBase<<retries, 30*time.Second)
+				delay += time.Duration(time.Now().UnixNano() % int64(delay/4+1))
+				retries++
+				fmt.Fprintf(s.cfg.ErrOut, "[retry] code=%s attempt=%d/%d wait=%s\n", code, retries, maxRetries, delay.Round(time.Millisecond))
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+					continue
+				case <-tctx.Done():
+					timer.Stop()
+				}
+			}
+			if end.Error != nil && *end.Error != "" {
+				turnErr = fmt.Errorf("%s", *end.Error)
+			}
+			break
+		}
+		retries = 0
+		if end.Status != "awaiting_tool" {
+			fmt.Fprintln(s.cfg.Out)
+			if end.Status == "aborted" {
+				fmt.Fprintln(s.cfg.ErrOut, "[aborted]")
+			}
+		}
+		if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
+			if end.Status == "completed" && s.compOp != nil {
+				for _, frame := range s.compOp.drainFrames(25 * time.Millisecond) {
+					if err := p.Send(frame); err == nil {
+						fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
+					}
+				}
+			}
+			break
+		}
+		aborted, err := s.executeTools(tctx, p, end.PendingToolUses)
+		if err != nil || s.runCtx.Err() != nil {
+			break
+		}
+		if aborted {
+			fmt.Fprintln(s.cfg.ErrOut, "[aborted]")
+			break
+		}
+	}
+
+	s.turnMu.Lock()
+	s.turnCancel = nil
+	s.turnMu.Unlock()
+	tcancel()
+	if inTok, outTok := p.TakeUsage(); inTok > 0 || outTok > 0 {
+		fmt.Fprintf(s.cfg.ErrOut, "[usage] in=%d out=%d\n", inTok, outTok)
+	}
+	reportStatus(s.cfg.Out, "idle")
+	return turnErr
+}
+
+func (s *chatSession) executeTools(tctx context.Context, p *rpcclient.Client, calls []trace.Block) (bool, error) {
+	var progMu sync.Mutex
+	lastCallID, endsWithNL := calls[0].ID, true
+	fmt.Fprintf(s.cfg.ErrOut, "[tool:%s]\n", calls[0].Name)
+	onProgress := func(callID, name, chunk string) {
+		if chunk == "" {
+			return
+		}
+		progMu.Lock()
+		defer progMu.Unlock()
+		if callID != lastCallID {
+			if !endsWithNL {
+				fmt.Fprintln(s.cfg.ErrOut)
+			}
+			fmt.Fprintf(s.cfg.ErrOut, "[tool:%s]\n", name)
+			lastCallID = callID
+		}
+		fmt.Fprint(s.cfg.ErrOut, chunk)
+		endsWithNL = strings.HasSuffix(chunk, "\n")
+	}
+	s.toolWG.Add(1)
+	results, aborted := s.reg.Execute(tctx, calls, s.approveFn, onProgress)
+	s.toolWG.Done()
+	progMu.Lock()
+	if !endsWithNL {
+		fmt.Fprintln(s.cfg.ErrOut)
+	}
+	progMu.Unlock()
+	if s.runCtx.Err() != nil {
+		return aborted, nil
+	}
+	return aborted, p.AppendTool(results)
+}
+
+func (s *chatSession) runREPL(isTTY bool) error {
+	scanner := bufio.NewScanner(s.cfg.In)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 
 	var replIn chan string
@@ -359,7 +377,7 @@ func RunChat(cfg ChatConfig) error {
 				default:
 					select {
 					case replIn <- line:
-					case <-runCtx.Done():
+					case <-s.runCtx.Done():
 						return
 					}
 				}
@@ -370,52 +388,8 @@ func RunChat(cfg ChatConfig) error {
 		}()
 	}
 
-	var allowAlwaysMu sync.Mutex
-	allowAlways := make(map[string]bool)
-	if strings.EqualFold(strings.TrimSpace(cfg.ApproveMode), "ask") {
-		approveFn = func(ctx context.Context, call trace.Block) (bool, string) {
-			switch call.Name {
-			case "read_file", "glob", "grep", "read_skill", "web_fetch", "pty_read":
-				return true, ""
-			}
-			allowAlwaysMu.Lock()
-			already := allowAlways[call.Name]
-			allowAlwaysMu.Unlock()
-			if already {
-				return true, ""
-			}
-			fmt.Fprintf(cfg.ErrOut, "[approve] allow %s? [y/n/always]: ", call.Name)
-			var ans string
-			if isTTY {
-				replyCh := make(chan string, 1)
-				select {
-				case approvalReqCh <- replyCh:
-				case <-ctx.Done():
-					return false, "cancelled"
-				}
-				select {
-				case ans = <-replyCh:
-				case <-ctx.Done():
-					return false, "cancelled"
-				}
-			} else {
-				if !scanner.Scan() {
-					return false, "eof"
-				}
-				ans = scanner.Text()
-			}
-			switch strings.ToLower(strings.TrimSpace(ans)) {
-			case "y", "yes":
-				return true, ""
-			case "a", "always":
-				allowAlwaysMu.Lock()
-				allowAlways[call.Name] = true
-				allowAlwaysMu.Unlock()
-				return true, ""
-			default:
-				return false, "denied by user"
-			}
-		}
+	if strings.EqualFold(strings.TrimSpace(s.cfg.ApproveMode), "ask") {
+		s.approveFn = s.makeApprover(isTTY, scanner, approvalReqCh)
 	}
 
 	var activeWG sync.WaitGroup
@@ -433,12 +407,10 @@ func RunChat(cfg ChatConfig) error {
 		}
 		return "", false
 	}
+
 	for {
 		rawLine, ok := nextLine()
-		if !ok {
-			break
-		}
-		if runCtx.Err() != nil {
+		if !ok || s.runCtx.Err() != nil {
 			break
 		}
 		line := strings.TrimSpace(rawLine)
@@ -446,117 +418,38 @@ func RunChat(cfg ChatConfig) error {
 			continue
 		}
 		activeMu.Lock()
-		isActive := active
-		errSoFar := activeErr
+		isActive, errSoFar := active, activeErr
 		activeMu.Unlock()
 		if errSoFar != nil {
 			return errSoFar
 		}
 		if line == "/quit" || line == "/exit" {
 			if isActive {
-				abortActiveTurn()
+				s.abortTurn()
 				activeWG.Wait()
 			}
 			break
 		}
 		if line == "/abort" {
 			if isActive {
-				abortActiveTurn()
+				s.abortTurn()
 			} else {
-				fmt.Fprintln(cfg.Out, "[chat] no active turn")
+				fmt.Fprintln(s.cfg.Out, "[chat] no active turn")
 			}
 			continue
 		}
 		if isActive {
-			// Mid-turn steering: queue directly into Layer 0's Mailbox.
-			p := getProc()
-			if err := appendUserPrompt(p, line); err != nil {
+			p := s.getProc()
+			if err := s.appendUserPrompt(p, line); err != nil {
 				return err
 			}
 			_ = p.Run()
-			fmt.Fprintln(cfg.ErrOut, "[steered]")
+			fmt.Fprintln(s.cfg.ErrOut, "[steered]")
 			continue
 		}
-		if line == "/help" {
-			fmt.Fprintln(cfg.Out, "[chat] commands: /help, /status, /sessions, /model [protocol/]model, /tree, /compact [summary], /checkout <id|root>, /fork <profile-dir> <session-dir>, /abort, /quit")
-			continue
-		}
-		if line == "/sessions" {
-			printSessions(cfg.Out, cfg.SessionDir)
-			continue
-		}
-		if line == "/model" || strings.HasPrefix(line, "/model ") {
-			spec := strings.TrimSpace(strings.TrimPrefix(line, "/model"))
-			if spec == "" {
-				if curProf, err := profile.Load(cfg.ProfileDir); err == nil {
-					fmt.Fprintf(cfg.Out, "[model] current=%s/%s\n", curProf.Manifest.Provider.Protocol, curProf.Manifest.Provider.Model)
-				} else {
-					fmt.Fprintf(cfg.Out, "[model] error: %v\n", err)
-				}
-				continue
-			}
-			baseDir := cfg.WorkDir
-			if baseDir == "" {
-				baseDir = "."
-			}
-			res, err := compiler.DeriveModelProfile(cfg.ProfileDir, spec, filepath.Join(baseDir, ".relay", "profiles"), "")
-			if err != nil {
-				fmt.Fprintf(cfg.Out, "[model] error: %v\n", err)
-				continue
-			}
-			newSession := filepath.Join(filepath.Dir(cfg.SessionDir), time.Now().Format("20060102-150405.000")+"-model")
-			forkRes, err := forkAndRestart(res.OutDir, newSession)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", spec, forkRes.SessionID, forkRes.ProfileFingerprint)
-			continue
-		}
-		if line == "/status" {
-			sid, leaf := getProc().Status()
-			fmt.Fprintf(cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d\n",
-				sid, leaf, cfg.ProfileDir, cfg.CompactAtInputTokens, keepLast)
-			continue
-		}
-		if line == "/tree" {
-			printSessionTree(cfg.Out, cfg.SessionDir)
-			continue
-		}
-		if line == "/compact" || strings.HasPrefix(line, "/compact ") {
-			sum := strings.TrimSpace(strings.TrimPrefix(line, "/compact"))
-			if sum == "" {
-				sum = "Manual compaction requested by user."
-			}
-			_, leaf := getProc().Status()
-			if err := getProc().AppendCompaction(fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", sum), leaf); err != nil {
-				return err
-			}
-			fmt.Fprintf(cfg.ErrOut, "[compact] first_kept_id=%s\n", leaf)
-			continue
-		}
-		if strings.HasPrefix(line, "/checkout ") {
-			target := strings.TrimSpace(strings.TrimPrefix(line, "/checkout "))
-			var targetPtr *string
-			if target != "" && target != "root" {
-				targetPtr = &target
-			}
-			if err := getProc().Checkout(targetPtr); err != nil {
-				return err
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "/fork ") {
-			fields := strings.Fields(strings.TrimPrefix(line, "/fork "))
-			if len(fields) < 2 {
-				fmt.Fprintln(cfg.Out, "[chat] usage: /fork <new-profile-dir> <new-session-dir>")
-				continue
-			}
-			forkRes, err := forkAndRestart(fields[0], fields[1])
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(cfg.Out, "[forked] session=%s fingerprint=%s boundary=%s\n",
-				forkRes.SessionID, forkRes.ProfileFingerprint, forkRes.ForkBoundary)
+		if handled, err := s.handleSlash(line); err != nil {
+			return err
+		} else if handled {
 			continue
 		}
 
@@ -567,27 +460,27 @@ func RunChat(cfg ChatConfig) error {
 			activeWG.Add(1)
 			go func(promptLine string) {
 				defer activeWG.Done()
-				err := runPrompt(promptLine)
+				err := s.runPrompt(promptLine)
 				activeMu.Lock()
 				active = false
-				if err != nil && runCtx.Err() == nil {
+				if err != nil && s.runCtx.Err() == nil {
 					activeErr = err
 				}
 				activeMu.Unlock()
 			}(line)
 			continue
 		}
-
-		if err := runPrompt(line); err != nil {
-			if runCtx.Err() != nil {
+		if err := s.runPrompt(line); err != nil {
+			if s.runCtx.Err() != nil {
 				break
 			}
 			return err
 		}
-		if runCtx.Err() != nil {
+		if s.runCtx.Err() != nil {
 			break
 		}
 	}
+
 	activeWG.Wait()
 	activeMu.Lock()
 	turnResultErr := activeErr
@@ -596,9 +489,136 @@ func RunChat(cfg ChatConfig) error {
 		return turnResultErr
 	}
 	if isTTY {
-		return <-scanErrCh
+		select {
+		case err := <-scanErrCh:
+			return err
+		default:
+			return nil
+		}
 	}
 	return scanner.Err()
+}
+
+func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, approvalReqCh chan chan string) runtime.ApprovalFunc {
+	var mu sync.Mutex
+	allowAlways := make(map[string]bool)
+	return func(ctx context.Context, call trace.Block) (bool, string) {
+		switch call.Name {
+		case "read_file", "glob", "grep", "read_skill", "web_fetch", "pty_read":
+			return true, ""
+		}
+		mu.Lock()
+		already := allowAlways[call.Name]
+		mu.Unlock()
+		if already {
+			return true, ""
+		}
+		fmt.Fprintf(s.cfg.ErrOut, "[approve] allow %s? [y/n/always]: ", call.Name)
+		var ans string
+		if isTTY {
+			replyCh := make(chan string, 1)
+			select {
+			case approvalReqCh <- replyCh:
+			case <-ctx.Done():
+				return false, "cancelled"
+			}
+			select {
+			case ans = <-replyCh:
+			case <-ctx.Done():
+				return false, "cancelled"
+			}
+		} else {
+			if !scanner.Scan() {
+				return false, "eof"
+			}
+			ans = scanner.Text()
+		}
+		switch strings.ToLower(strings.TrimSpace(ans)) {
+		case "y", "yes":
+			return true, ""
+		case "a", "always":
+			mu.Lock()
+			allowAlways[call.Name] = true
+			mu.Unlock()
+			return true, ""
+		default:
+			return false, "denied by user"
+		}
+	}
+}
+
+func (s *chatSession) handleSlash(line string) (bool, error) {
+	switch {
+	case line == "/help":
+		fmt.Fprintln(s.cfg.Out, "[chat] commands: /help, /status, /sessions, /model [protocol/]model, /tree, /compact [summary], /checkout <id|root>, /fork <profile-dir> <session-dir>, /abort, /quit")
+	case line == "/sessions":
+		printSessions(s.cfg.Out, s.cfg.SessionDir)
+	case line == "/model" || strings.HasPrefix(line, "/model "):
+		spec := strings.TrimSpace(strings.TrimPrefix(line, "/model"))
+		if spec == "" {
+			if curProf, err := profile.Load(s.cfg.ProfileDir); err == nil {
+				fmt.Fprintf(s.cfg.Out, "[model] current=%s/%s\n", curProf.Manifest.Provider.Protocol, curProf.Manifest.Provider.Model)
+			} else {
+				fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
+			}
+			return true, nil
+		}
+		baseDir := s.cfg.WorkDir
+		if baseDir == "" {
+			baseDir = "."
+		}
+		res, err := compiler.DeriveModelProfile(s.cfg.ProfileDir, spec, filepath.Join(baseDir, ".relay", "profiles"), "")
+		if err != nil {
+			fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
+			return true, nil
+		}
+		newSession := filepath.Join(filepath.Dir(s.cfg.SessionDir), time.Now().Format("20060102-150405.000")+"-model")
+		forkRes, err := s.forkAndRestart(res.OutDir, newSession)
+		if err != nil {
+			return true, err
+		}
+		fmt.Fprintf(s.cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", spec, forkRes.SessionID, forkRes.ProfileFingerprint)
+	case line == "/status":
+		sid, leaf := s.getProc().Status()
+		fmt.Fprintf(s.cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d\n",
+			sid, leaf, s.cfg.ProfileDir, s.cfg.CompactAtInputTokens, s.keepLast)
+	case line == "/tree":
+		printSessionTree(s.cfg.Out, s.cfg.SessionDir)
+	case line == "/compact" || strings.HasPrefix(line, "/compact "):
+		sum := strings.TrimSpace(strings.TrimPrefix(line, "/compact"))
+		if sum == "" {
+			sum = "Manual compaction requested by user."
+		}
+		_, leaf := s.getProc().Status()
+		if err := s.getProc().AppendCompaction(fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", sum), leaf); err != nil {
+			return true, err
+		}
+		fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%s\n", leaf)
+	case strings.HasPrefix(line, "/checkout "):
+		target := strings.TrimSpace(strings.TrimPrefix(line, "/checkout "))
+		var targetPtr *string
+		if target != "" && target != "root" {
+			targetPtr = &target
+		}
+		if err := s.getProc().Checkout(targetPtr); err != nil {
+			return true, err
+		}
+	case strings.HasPrefix(line, "/fork "):
+		fields := strings.Fields(strings.TrimPrefix(line, "/fork "))
+		if len(fields) < 2 {
+			fmt.Fprintln(s.cfg.Out, "[chat] usage: /fork <new-profile-dir> <new-session-dir>")
+			return true, nil
+		}
+		forkRes, err := s.forkAndRestart(fields[0], fields[1])
+		if err != nil {
+			return true, err
+		}
+		fmt.Fprintf(s.cfg.Out, "[forked] session=%s fingerprint=%s boundary=%s\n",
+			forkRes.SessionID, forkRes.ProfileFingerprint, forkRes.ForkBoundary)
+	default:
+		return false, nil
+	}
+	return true, nil
 }
 
 func startRPC(binPath, profileDir, sessionDir string, out, errOut io.Writer, compOp *compactOperator) (*rpcclient.Client, error) {
@@ -871,7 +891,7 @@ func expandPromptRefs(line, workDir string) []trace.Block {
 			continue
 		}
 		cand := strings.Trim(tok[1:], `"'`)
-		if cand == "" || seen[cand] {
+		if cand == "" {
 			continue
 		}
 		resolveRef := func(c string) (string, os.FileInfo, bool) {
