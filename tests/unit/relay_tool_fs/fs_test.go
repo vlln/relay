@@ -118,3 +118,31 @@ func TestPropertyFSAndShellInvariants(t *testing.T) {
 		t.Fatalf("edit_file with empty old_string must fail, got %#v", res[3])
 	}
 }
+
+func TestEditFileMultilineLFOnCRLFFile(t *testing.T) {
+	workDir := t.TempDir()
+	crlfPath := filepath.Join(workDir, "win.py")
+	if err := os.WriteFile(crlfPath, []byte("def a():\r\n    x = 1\r\n    return x\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RELAY_TOOL_FS", testutil.BuildBinary(t, "ext/relay-tool-fs"))
+	reg := runtime.NewRegistry()
+	reg.RegisterDefaultFS(5*time.Second, workDir)
+	defer reg.Close()
+
+	res, aborted := reg.Execute(context.Background(), []trace.Block{{
+		Type: trace.BlockToolUse, ID: "crlf_ml", Name: "edit_file",
+		Input: map[string]any{
+			"path":       "win.py",
+			"old_string": "def a():\n    x = 1",
+			"new_string": "def a():\n    x = 2",
+		},
+	}}, nil, nil)
+	if aborted || len(res) != 1 || res[0].IsError {
+		t.Fatalf("multiline CRLF edit failed: aborted=%v res=%#v", aborted, res)
+	}
+	got, _ := os.ReadFile(crlfPath)
+	if string(got) != "def a():\r\n    x = 2\r\n    return x\r\n" {
+		t.Fatalf("expected CRLF preserved, got %q", string(got))
+	}
+}

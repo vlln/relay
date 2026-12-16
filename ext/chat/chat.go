@@ -292,7 +292,7 @@ func (s *chatSession) runPrompt(line string) error {
 		}
 		if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
 			if end.Status == "completed" {
-				s.applyCompactions(p, 25*time.Millisecond)
+				s.applyCompactions(p, 200*time.Millisecond)
 			}
 			break
 		}
@@ -304,7 +304,7 @@ func (s *chatSession) runPrompt(line string) error {
 			fmt.Fprintln(s.cfg.ErrOut, "[aborted]")
 			break
 		}
-		s.applyCompactions(p, 10*time.Millisecond)
+		s.applyCompactions(p, 200*time.Millisecond)
 	}
 
 	s.turnMu.Lock()
@@ -662,6 +662,7 @@ type compactOperator struct {
 	mu     sync.Mutex
 	stdin  io.WriteCloser
 	frames chan map[string]any
+	pong   chan struct{}
 	done   chan struct{}
 }
 
@@ -690,6 +691,7 @@ func startCompactOperator(threshold, keepSteps int) *compactOperator {
 		cmd:    cmd,
 		stdin:  stdin,
 		frames: make(chan map[string]any, 16),
+		pong:   make(chan struct{}, 4),
 		done:   make(chan struct{}),
 	}
 	go func() {
@@ -699,6 +701,13 @@ func startCompactOperator(threshold, keepSteps int) *compactOperator {
 		for sc.Scan() {
 			var frame map[string]any
 			if json.Unmarshal(sc.Bytes(), &frame) == nil {
+				if frame["type"] == "pong" {
+					select {
+					case op.pong <- struct{}{}:
+					default:
+					}
+					continue
+				}
 				op.frames <- frame
 			}
 		}
@@ -719,6 +728,7 @@ func (o *compactOperator) feedLine(raw []byte) {
 }
 
 func (o *compactOperator) drainFrames(wait time.Duration) []map[string]any {
+	o.feedLine([]byte(`{"type":"ping"}`))
 	var out []map[string]any
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
@@ -726,6 +736,15 @@ func (o *compactOperator) drainFrames(wait time.Duration) []map[string]any {
 		select {
 		case f := <-o.frames:
 			out = append(out, f)
+		case <-o.pong:
+			for {
+				select {
+				case f := <-o.frames:
+					out = append(out, f)
+				default:
+					return out
+				}
+			}
 		case <-timer.C:
 			return out
 		}

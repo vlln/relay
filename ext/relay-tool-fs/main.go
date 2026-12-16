@@ -217,6 +217,13 @@ func handleEditFile(workDir string, input map[string]any) (string, bool) {
 	}
 	src := string(raw)
 	count := strings.Count(src, oldStr)
+	if count == 0 && strings.Contains(src, "\r\n") && !strings.Contains(oldStr, "\r\n") {
+		if oldCRLF := strings.ReplaceAll(oldStr, "\n", "\r\n"); strings.Count(src, oldCRLF) > 0 {
+			oldStr = oldCRLF
+			newStr = strings.ReplaceAll(strings.ReplaceAll(newStr, "\r\n", "\n"), "\n", "\r\n")
+			count = strings.Count(src, oldStr)
+		}
+	}
 	if count == 0 {
 		return fmt.Sprintf("old_string not found in %s", target), true
 	}

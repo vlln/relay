@@ -1,4 +1,4 @@
-// Command relay-acp exposes Relay v3 (Layer 0 `relay rpc` + Layer 1 `internal/runtime`)
+// Command relay-acp exposes Relay v3 (Layer 0 `relay rpc` + Layer 1 `ext/runtime`)
 // as a standard Agent Client Protocol (ACP v1) JSON-RPC 2.0 server over stdio NDJSON,
 // allowing editors (Zed, JetBrains, etc.) to act as the Layer 2 UI and permission host.
 package main
@@ -19,9 +19,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"relay/internal/profile"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
+	"relay/internal/profile"
 	"relay/internal/trace"
 )
 
@@ -39,32 +39,30 @@ type jsonRPCErr struct {
 	Message string `json:"message"`
 }
 
+type acpKV struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 type acpMCPServer struct {
-	Name    string `json:"name"`
-	Command string `json:"command,omitempty"`
+	Name    string   `json:"name"`
+	Command string   `json:"command,omitempty"`
 	Args    []string `json:"args,omitempty"`
-	URL     string `json:"url,omitempty"`
-	Env     []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	} `json:"env,omitempty"`
-	Headers []struct {
-		Name  string `json:"name"`
-		Value string `json:"value"`
-	} `json:"headers,omitempty"`
+	URL     string   `json:"url,omitempty"`
+	Env     []acpKV  `json:"env,omitempty"`
+	Headers []acpKV  `json:"headers,omitempty"`
 }
 
 type acpServer struct {
-	ctx         context.Context
-	relayBin    string
-	mcpBin      string
-	profileDir  string
-	sessionsDir string
-	toolsCfg    string
-	autoApprove bool
-	toolTimeout time.Duration
-	cancelGrace time.Duration
-
+	ctx           context.Context
+	relayBin      string
+	mcpBin        string
+	profileDir    string
+	sessionsDir   string
+	toolsCfg      string
+	autoApprove   bool
+	toolTimeout   time.Duration
+	cancelGrace   time.Duration
 	clientFSRead  bool
 	clientFSWrite bool
 
@@ -89,15 +87,24 @@ type acpSession struct {
 	allowMu     sync.Mutex
 }
 
+func (sess *acpSession) abort() {
+	sess.turnMu.Lock()
+	tc := sess.turnCancel
+	sess.turnMu.Unlock()
+	if tc != nil {
+		tc()
+	}
+	_ = sess.rpc.Abort()
+}
+
 func (s *acpServer) writeMsg(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
-	_, err = os.Stdout.Write(b)
+	_, err = os.Stdout.Write(append(b, '\n'))
 	return err
 }
 
@@ -109,14 +116,34 @@ func (s *acpServer) sendError(id json.RawMessage, code int, msg string) {
 	_ = s.writeMsg(jsonRPCMsg{JSONRPC: "2.0", ID: id, Error: &jsonRPCErr{Code: code, Message: msg}})
 }
 
-func (s *acpServer) notify(method string, params any) {
-	raw, _ := json.Marshal(params)
-	_ = s.writeMsg(jsonRPCMsg{JSONRPC: "2.0", Method: method, Params: raw})
+func (s *acpServer) sendUpdate(sessionID string, update map[string]any) {
+	raw, _ := json.Marshal(map[string]any{"sessionId": sessionID, "update": update})
+	_ = s.writeMsg(jsonRPCMsg{JSONRPC: "2.0", Method: "session/update", Params: raw})
+}
+
+func (s *acpServer) sendChunk(sessionID, kind, text string) {
+	if text != "" {
+		s.sendUpdate(sessionID, map[string]any{"sessionUpdate": kind, "content": map[string]any{"type": "text", "text": text}})
+	}
+}
+
+func (s *acpServer) sendToolCall(sessionID, callID, title, status string, input any) {
+	s.sendUpdate(sessionID, map[string]any{
+		"sessionUpdate": "tool_call", "toolCallId": callID, "title": title, "status": status, "rawInput": input,
+	})
+}
+
+func (s *acpServer) sendToolText(sessionID, callID, status, text string) {
+	s.sendUpdate(sessionID, map[string]any{
+		"sessionUpdate": "tool_call_update",
+		"toolCallId":    callID,
+		"status":        status,
+		"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": text}}},
+	})
 }
 
 func (s *acpServer) callClient(ctx context.Context, method string, params any) (jsonRPCMsg, error) {
-	idNum := s.nextID.Add(1)
-	idKey := fmt.Sprintf("agent-%d", idNum)
+	idKey := fmt.Sprintf("agent-%d", s.nextID.Add(1))
 	idRaw, _ := json.Marshal(idKey)
 	ch := make(chan jsonRPCMsg, 1)
 	s.pendMu.Lock()
@@ -141,48 +168,20 @@ func (s *acpServer) callClient(ctx context.Context, method string, params any) (
 	}
 }
 
-func (s *acpServer) sendUpdate(sessionID string, update map[string]any) {
-	s.notify("session/update", map[string]any{"sessionId": sessionID, "update": update})
-}
-
-func (s *acpServer) sendChunk(sessionID, kind, text string) {
-	if text != "" {
-		s.sendUpdate(sessionID, map[string]any{"sessionUpdate": kind, "content": map[string]any{"type": "text", "text": text}})
-	}
-}
-
-func (s *acpServer) sendToolText(sessionID, callID, status, text string) {
-	s.sendUpdate(sessionID, map[string]any{
-		"sessionUpdate": "tool_call_update",
-		"toolCallId":    callID,
-		"status":        status,
-		"content":       []map[string]any{{"type": "content", "content": map[string]any{"type": "text", "text": text}}},
-	})
-}
-
 func (s *acpServer) requestPermission(ctx context.Context, sess *acpSession, call trace.Block) (bool, string) {
-	if s.autoApprove {
-		return true, ""
-	}
-	// Read-only built-ins do not require interactive approval.
-	if call.Name == "read_file" || call.Name == "read_skill" {
+	if s.autoApprove || call.Name == "read_file" || call.Name == "read_skill" {
 		return true, ""
 	}
 	sess.allowMu.Lock()
-	if sess.allowAlways[call.Name] {
-		sess.allowMu.Unlock()
+	allowed := sess.allowAlways[call.Name]
+	sess.allowMu.Unlock()
+	if allowed {
 		return true, ""
 	}
-	sess.allowMu.Unlock()
 
 	resp, err := s.callClient(ctx, "session/request_permission", map[string]any{
 		"sessionId": sess.id,
-		"toolCall": map[string]any{
-			"toolCallId": call.ID,
-			"title":      call.Name,
-			"status":     "pending",
-			"rawInput":   call.Input,
-		},
+		"toolCall":  map[string]any{"toolCallId": call.ID, "title": call.Name, "status": "pending", "rawInput": call.Input},
 		"options": []map[string]any{
 			{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
 			{"optionId": "allow-always", "name": fmt.Sprintf("Always allow %s in this session", call.Name), "kind": "allow_always"},
@@ -199,7 +198,7 @@ func (s *acpServer) requestPermission(ctx context.Context, sess *acpSession, cal
 			OptionID string `json:"optionId"`
 		} `json:"outcome"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
+	if json.Unmarshal(raw, &parsed) != nil {
 		return false, "invalid permission response"
 	}
 	if parsed.Outcome.Outcome != "selected" {
@@ -218,7 +217,7 @@ func (s *acpServer) requestPermission(ctx context.Context, sess *acpSession, cal
 	}
 }
 
-func (s *acpServer) handleInitialize(id json.RawMessage, params json.RawMessage) {
+func (s *acpServer) handleInitialize(id, params json.RawMessage) {
 	var p struct {
 		ClientCapabilities struct {
 			FS struct {
@@ -232,17 +231,61 @@ func (s *acpServer) handleInitialize(id json.RawMessage, params json.RawMessage)
 	}
 	s.clientFSRead = p.ClientCapabilities.FS.ReadTextFile
 	s.clientFSWrite = p.ClientCapabilities.FS.WriteTextFile
-
 	s.sendResult(id, map[string]any{
-		"protocolVersion": 1,
-		"agentInfo": map[string]any{
-			"name":    "relay",
-			"version": "3.0.0",
-		},
-		"agentCapabilities": map[string]any{
-			"loadSession": true,
-		},
+		"protocolVersion":   1,
+		"agentInfo":         map[string]any{"name": "relay", "version": "3.0.0"},
+		"agentCapabilities": map[string]any{"loadSession": true},
 	})
+}
+
+func (s *acpServer) attachMCPServers(reg *runtime.Registry, cwd string, mcpServers []acpMCPServer) []profile.ToolDeclaration {
+	if s.mcpBin == "" {
+		return nil
+	}
+	var discovered []profile.ToolDeclaration
+	for _, ms := range mcpServers {
+		var bridgeArgs []string
+		if ms.URL != "" {
+			bridgeArgs = append(bridgeArgs, "--url", ms.URL)
+			for _, h := range ms.Headers {
+				bridgeArgs = append(bridgeArgs, "--header", h.Name+": "+h.Value)
+			}
+		} else if ms.Command != "" {
+			if cwd != "" {
+				bridgeArgs = append(bridgeArgs, "--cwd", cwd)
+			}
+			bridgeArgs = append(append(bridgeArgs, "--", ms.Command), ms.Args...)
+		} else {
+			continue
+		}
+		listCmd := exec.Command(s.mcpBin, append([]string{"--list-tools"}, bridgeArgs...)...)
+		envMap := make(map[string]string)
+		if len(ms.Env) > 0 {
+			listCmd.Env = os.Environ()
+			for _, e := range ms.Env {
+				listCmd.Env = append(listCmd.Env, e.Name+"="+e.Value)
+				envMap[e.Name] = e.Value
+			}
+		}
+		out, err := listCmd.Output()
+		if err != nil {
+			continue
+		}
+		var decls []profile.ToolDeclaration
+		if json.Unmarshal(out, &decls) != nil || len(decls) == 0 {
+			continue
+		}
+		toolNames := make([]string, 0, len(decls))
+		for _, d := range decls {
+			toolNames = append(toolNames, d.Name)
+			discovered = append(discovered, d)
+		}
+		reg.RegisterExternal("", runtime.ExternalToolConfig{
+			Name: ms.Name, Command: s.mcpBin, Args: bridgeArgs, Env: envMap,
+			TimeoutMs: int(s.toolTimeout.Milliseconds()), CancelGraceMs: int(s.cancelGrace.Milliseconds()), Tools: toolNames,
+		})
+	}
+	return discovered
 }
 
 func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMCPServer) (*acpSession, error) {
@@ -262,15 +305,10 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		}
 		return p
 	}
-
-	// Delegate file read/write to ACP client when advertised so IDEs can provide native buffers & diff views.
 	if s.clientFSRead {
-		reg.Register("read_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
+		reg.Register("read_file", func(ctx context.Context, _ string, input map[string]any, _ func(string)) (string, bool, error) {
 			path, _ := input["path"].(string)
-			resp, err := s.callClient(ctx, "fs/read_text_file", map[string]any{
-				"sessionId": sessID,
-				"path":      resolveAbs(path),
-			})
+			resp, err := s.callClient(ctx, "fs/read_text_file", map[string]any{"sessionId": sessID, "path": resolveAbs(path)})
 			if err != nil {
 				return "", true, err
 			}
@@ -281,21 +319,17 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 			var out struct {
 				Content string `json:"content"`
 			}
-			if err := json.Unmarshal(raw, &out); err != nil {
+			if json.Unmarshal(raw, &out) != nil {
 				return string(raw), false, nil
 			}
 			return out.Content, false, nil
 		})
 	}
 	if s.clientFSWrite {
-		reg.Register("write_file", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
+		reg.Register("write_file", func(ctx context.Context, _ string, input map[string]any, _ func(string)) (string, bool, error) {
 			path, _ := input["path"].(string)
 			content, _ := input["content"].(string)
-			resp, err := s.callClient(ctx, "fs/write_text_file", map[string]any{
-				"sessionId": sessID,
-				"path":      resolveAbs(path),
-				"content":   content,
-			})
+			resp, err := s.callClient(ctx, "fs/write_text_file", map[string]any{"sessionId": sessID, "path": resolveAbs(path), "content": content})
 			if err != nil {
 				return "", true, err
 			}
@@ -305,7 +339,6 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 			return "ok", false, nil
 		})
 	}
-
 	if s.toolsCfg != "" {
 		if err := reg.LoadExternalFile(s.toolsCfg); err != nil {
 			reg.Close()
@@ -313,60 +346,7 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		}
 	}
 
-	// Auto-attach ACP session mcpServers via relay-mcp bridge when available.
-	var discoveredTools []profile.ToolDeclaration
-	if len(mcpServers) > 0 && s.mcpBin != "" {
-		for _, ms := range mcpServers {
-			var bridgeArgs []string
-			if ms.URL != "" {
-				bridgeArgs = append(bridgeArgs, "--url", ms.URL)
-				for _, h := range ms.Headers {
-					bridgeArgs = append(bridgeArgs, "--header", h.Name+": "+h.Value)
-				}
-			} else if ms.Command != "" {
-				if cwd != "" {
-					bridgeArgs = append(bridgeArgs, "--cwd", cwd)
-				}
-				bridgeArgs = append(bridgeArgs, "--", ms.Command)
-				bridgeArgs = append(bridgeArgs, ms.Args...)
-			} else {
-				continue
-			}
-			listArgs := append([]string{"--list-tools"}, bridgeArgs...)
-			listCmd := exec.Command(s.mcpBin, listArgs...)
-			envMap := make(map[string]string)
-			if len(ms.Env) > 0 {
-				listCmd.Env = os.Environ()
-				for _, e := range ms.Env {
-					listCmd.Env = append(listCmd.Env, e.Name+"="+e.Value)
-					envMap[e.Name] = e.Value
-				}
-			}
-			out, err := listCmd.Output()
-			if err != nil {
-				continue
-			}
-			var decls []profile.ToolDeclaration
-			if json.Unmarshal(out, &decls) != nil || len(decls) == 0 {
-				continue
-			}
-			toolNames := make([]string, 0, len(decls))
-			for _, d := range decls {
-				toolNames = append(toolNames, d.Name)
-				discoveredTools = append(discoveredTools, d)
-			}
-			reg.RegisterExternal("", runtime.ExternalToolConfig{
-				Name:          ms.Name,
-				Command:       s.mcpBin,
-				Args:          bridgeArgs,
-				Env:           envMap,
-				TimeoutMs:     int(s.toolTimeout.Milliseconds()),
-				CancelGraceMs: int(s.cancelGrace.Milliseconds()),
-				Tools:         toolNames,
-			})
-		}
-	}
-
+	discoveredTools := s.attachMCPServers(reg, cwd, mcpServers)
 	effectiveProfileDir, err := prepareSessionProfile(s.profileDir, sessDir, discoveredTools)
 	if err != nil {
 		reg.Close()
@@ -377,18 +357,10 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 	// so the OS-level exclusive <sessDir>/.lock is never contested on re-entrant session/load.
 	s.sessMu.Lock()
 	prev, hadPrev := s.sessions[sessID]
-	if hadPrev {
-		delete(s.sessions, sessID)
-	}
+	delete(s.sessions, sessID)
 	s.sessMu.Unlock()
 	if hadPrev {
-		prev.turnMu.Lock()
-		tc := prev.turnCancel
-		prev.turnMu.Unlock()
-		if tc != nil {
-			tc()
-		}
-		_ = prev.rpc.Send(map[string]any{"type": "abort"})
+		prev.abort()
 		prev.promptMu.Lock()
 		prev.promptMu.Unlock()
 		prev.reg.Close()
@@ -402,15 +374,9 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		OnDelta: func(blockType, text string) {
 			switch blockType {
 			case "text":
-				s.sendUpdate(sessID, map[string]any{
-					"sessionUpdate": "agent_message_chunk",
-					"content":       map[string]any{"type": "text", "text": text},
-				})
+				s.sendChunk(sessID, "agent_message_chunk", text)
 			case "thinking":
-				s.sendUpdate(sessID, map[string]any{
-					"sessionUpdate": "agent_thought_chunk",
-					"content":       map[string]any{"type": "text", "text": text},
-				})
+				s.sendChunk(sessID, "agent_thought_chunk", text)
 			}
 		},
 	})
@@ -418,21 +384,14 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		reg.Close()
 		return nil, fmt.Errorf("start relay rpc: %w", err)
 	}
-	sess := &acpSession{
-		id:          sessID,
-		dir:         sessDir,
-		cwd:         cwd,
-		rpc:         rpc,
-		reg:         reg,
-		allowAlways: make(map[string]bool),
-	}
+	sess := &acpSession{id: sessID, dir: sessDir, cwd: cwd, rpc: rpc, reg: reg, allowAlways: make(map[string]bool)}
 	s.sessMu.Lock()
 	s.sessions[sessID] = sess
 	s.sessMu.Unlock()
 	return sess, nil
 }
 
-func (s *acpServer) handleSessionNew(id json.RawMessage, params json.RawMessage) {
+func (s *acpServer) handleSessionNew(id, params json.RawMessage) {
 	var p struct {
 		CWD        string         `json:"cwd"`
 		MCPServers []acpMCPServer `json:"mcpServers"`
@@ -453,27 +412,24 @@ func (s *acpServer) handleSessionNew(id json.RawMessage, params json.RawMessage)
 	s.sendResult(id, map[string]any{"sessionId": sessID})
 }
 
-// prepareSessionProfile preserves Layer 0 Axiom 1 (frozen EffectiveProfile + deterministic
-// profile_fingerprint) while allowing ACP session/new mcpServers tool declarations to be
-// materialized into a session-scoped frozen EffectiveProfile at <sessDir>/.profile.
 func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.ToolDeclaration) (string, error) {
 	sessProfileDir := filepath.Join(sessDir, ".profile")
 	_, hasSessProfile := os.Stat(filepath.Join(sessProfileDir, "manifest.json"))
-
-	// On session/load of an existing session, reuse its frozen <sessDir>/.profile if it already exists
-	// and matches the trace header's profile_fingerprint.
 	if hasSessProfile == nil {
 		if log, err := trace.Open(sessDir); err == nil {
-			if sp, err := profile.Load(sessProfileDir); err == nil && sp.Fingerprint == log.Header().ProfileFingerprint {
+			fp := log.Header().ProfileFingerprint
+			_ = log.Close()
+			if sp, err := profile.Load(sessProfileDir); err == nil && sp.Fingerprint == fp {
 				return sessProfileDir, nil
 			}
 		}
 	}
+	fallback := baseProfileDir
+	if hasSessProfile == nil {
+		fallback = sessProfileDir
+	}
 	if len(extraTools) == 0 {
-		if hasSessProfile == nil {
-			return sessProfileDir, nil
-		}
-		return baseProfileDir, nil
+		return fallback, nil
 	}
 
 	baseProf, err := profile.Load(baseProfileDir)
@@ -488,20 +444,15 @@ func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 	merged.Tools = append([]profile.ToolDeclaration(nil), baseProf.Manifest.Tools...)
 	added := 0
 	for _, t := range extraTools {
-		if strings.TrimSpace(t.Name) == "" || seen[t.Name] {
-			continue
+		if strings.TrimSpace(t.Name) != "" && !seen[t.Name] {
+			seen[t.Name] = true
+			merged.Tools = append(merged.Tools, t)
+			added++
 		}
-		seen[t.Name] = true
-		merged.Tools = append(merged.Tools, t)
-		added++
 	}
 	if added == 0 {
-		if hasSessProfile == nil {
-			return sessProfileDir, nil
-		}
-		return baseProfileDir, nil
+		return fallback, nil
 	}
-
 	if err := os.MkdirAll(sessProfileDir, 0o755); err != nil {
 		return "", err
 	}
@@ -509,8 +460,7 @@ func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 	if err != nil {
 		return "", err
 	}
-	manifestBytes = append(manifestBytes, '\n')
-	if err := os.WriteFile(filepath.Join(sessProfileDir, "manifest.json"), manifestBytes, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(sessProfileDir, "manifest.json"), append(manifestBytes, '\n'), 0o644); err != nil {
 		return "", err
 	}
 	if sysBytes, err := os.ReadFile(filepath.Join(baseProfileDir, "system.md")); err == nil {
@@ -521,7 +471,7 @@ func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 	return sessProfileDir, nil
 }
 
-func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage) {
+func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 	var p struct {
 		SessionID  string         `json:"sessionId"`
 		CWD        string         `json:"cwd"`
@@ -541,48 +491,8 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
 		return
 	}
-	if _, err := s.setupSession(p.SessionID, sessDir, p.CWD, p.MCPServers); err != nil {
-		s.sendError(id, -32000, err.Error())
-		return
-	}
-
 	path := log.PathToRoot(log.ActiveLeafID())
-
-	// Mirror trace.Project semantics: respect latest Level-2 compaction cut (ignore Level-1 fold-only entries)
-	// and omit stale ephemeral observations.
-	startIdx, lastCompactIdx := 0, -1
-	for i, e := range path {
-		if e.Type == trace.TypeCompaction && (e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "") {
-			lastCompactIdx = i
-		}
-	}
-	if lastCompactIdx >= 0 {
-		comp := path[lastCompactIdx]
-		if strings.TrimSpace(comp.Summary) != "" {
-			s.sendUpdate(p.SessionID, map[string]any{
-				"sessionUpdate": "user_message_chunk",
-				"content":       map[string]any{"type": "text", "text": comp.Summary},
-			})
-		}
-		startIdx = lastCompactIdx + 1
-		if comp.FirstKeptID != "" {
-			for i, e := range path {
-				if e.ID == comp.FirstKeptID {
-					startIdx = i
-					break
-				}
-			}
-		}
-	}
-	window := path[startIdx:]
-	lastActionIdx := -1
-	for i, e := range window {
-		if e.Type == trace.TypeAction {
-			lastActionIdx = i
-		}
-	}
-
-	resolveBlob := func(b trace.Block) string {
+	readBlob := func(b trace.Block) string {
 		if b.BlobRef != nil {
 			if raw, err := log.ReadBlob(b.BlobRef.SHA256); err == nil {
 				return string(raw)
@@ -594,55 +504,74 @@ func (s *acpServer) handleSessionLoad(id json.RawMessage, params json.RawMessage
 		}
 		return b.Text
 	}
+	s.replayTimeline(p.SessionID, path, readBlob)
+	_ = log.Close()
 
-	// Replay projected active timeline back to client as ACP session/update notifications before responding.
+	if _, err := s.setupSession(p.SessionID, sessDir, p.CWD, p.MCPServers); err != nil {
+		s.sendError(id, -32000, err.Error())
+		return
+	}
+	s.sendResult(id, map[string]any{})
+}
+
+func (s *acpServer) replayTimeline(sessionID string, path []trace.Entry, resolveBlob func(trace.Block) string) {
+	startIdx, lastCompactIdx := 0, -1
+	for i, e := range path {
+		if e.Type == trace.TypeCompaction && (e.FirstKeptID != "" || strings.TrimSpace(e.Summary) != "") {
+			lastCompactIdx = i
+		}
+	}
+	if lastCompactIdx >= 0 {
+		comp := path[lastCompactIdx]
+		s.sendChunk(sessionID, "user_message_chunk", comp.Summary)
+		startIdx = lastCompactIdx + 1
+		for i, e := range path {
+			if comp.FirstKeptID != "" && e.ID == comp.FirstKeptID {
+				startIdx = i
+				break
+			}
+		}
+	}
+	window := path[startIdx:]
+	lastActionIdx := -1
+	for i, e := range window {
+		if e.Type == trace.TypeAction {
+			lastActionIdx = i
+		}
+	}
 	for i, e := range window {
 		switch e.Type {
 		case trace.TypeObservation:
 			if e.IsEphemeral() && i < lastActionIdx {
 				continue
 			}
-			if e.Source == "user" {
-				for _, b := range e.Content {
-					if b.Type == trace.BlockText {
-						s.sendChunk(p.SessionID, "user_message_chunk", resolveBlob(b))
+			for _, b := range e.Content {
+				if e.Source == "user" && b.Type == trace.BlockText {
+					s.sendChunk(sessionID, "user_message_chunk", resolveBlob(b))
+				} else if e.Source == "tool" && b.Type == trace.BlockToolResult {
+					st := "completed"
+					if b.IsError {
+						st = "failed"
 					}
-				}
-			} else if e.Source == "tool" {
-				for _, b := range e.Content {
-					if b.Type == trace.BlockToolResult {
-						st := "completed"
-						if b.IsError {
-							st = "failed"
-						}
-						s.sendToolText(p.SessionID, b.ToolUseID, st, resolveBlob(b))
-					}
+					s.sendToolText(sessionID, b.ToolUseID, st, resolveBlob(b))
 				}
 			}
 		case trace.TypeAction:
 			for _, b := range e.Content {
 				switch b.Type {
 				case trace.BlockThinking:
-					s.sendChunk(p.SessionID, "agent_thought_chunk", b.Text)
+					s.sendChunk(sessionID, "agent_thought_chunk", b.Text)
 				case trace.BlockText:
-					s.sendChunk(p.SessionID, "agent_message_chunk", b.Text)
+					s.sendChunk(sessionID, "agent_message_chunk", b.Text)
 				case trace.BlockToolUse:
-					s.sendUpdate(p.SessionID, map[string]any{
-						"sessionUpdate": "tool_call",
-						"toolCallId":    b.ID,
-						"title":         b.Name,
-						"status":        "pending",
-						"rawInput":      b.Input,
-					})
+					s.sendToolCall(sessionID, b.ID, b.Name, "pending", b.Input)
 				}
 			}
 		}
 	}
-
-	s.sendResult(id, map[string]any{})
 }
 
-func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessage) {
+func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 	var p struct {
 		SessionID string `json:"sessionId"`
 		Prompt    []struct {
@@ -696,7 +625,7 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 		tcancel()
 	}()
 
-	if err := sess.rpc.Send(map[string]any{"type": "append", "source": "user", "content": userText}); err != nil {
+	if err := sess.rpc.AppendUser(userText); err != nil {
 		s.sendError(id, -32000, err.Error())
 		return
 	}
@@ -720,26 +649,16 @@ func (s *acpServer) handleSessionPrompt(id json.RawMessage, params json.RawMessa
 			break
 		}
 		for _, tc := range end.PendingToolUses {
-			s.sendUpdate(sess.id, map[string]any{
-				"sessionUpdate": "tool_call",
-				"toolCallId":    tc.ID,
-				"title":         tc.Name,
-				"status":        "pending",
-				"rawInput":      tc.Input,
-			})
+			s.sendToolCall(sess.id, tc.ID, tc.Name, "pending", tc.Input)
 		}
 		approve := func(ctx context.Context, call trace.Block) (bool, string) {
 			allowed, reason := s.requestPermission(ctx, sess, call)
 			if allowed {
-				s.sendUpdate(sess.id, map[string]any{
-					"sessionUpdate": "tool_call_update",
-					"toolCallId":    call.ID,
-					"status":        "in_progress",
-				})
+				s.sendUpdate(sess.id, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": call.ID, "status": "in_progress"})
 			}
 			return allowed, reason
 		}
-		onProgress := func(callID, name, chunk string) {
+		onProgress := func(callID, _, chunk string) {
 			if chunk != "" {
 				s.sendToolText(sess.id, callID, "in_progress", chunk)
 			}
@@ -768,22 +687,15 @@ func (s *acpServer) handleSessionCancel(params json.RawMessage) {
 	var p struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := json.Unmarshal(params, &p); err != nil {
+	if json.Unmarshal(params, &p) != nil {
 		return
 	}
 	s.sessMu.Lock()
 	sess, ok := s.sessions[p.SessionID]
 	s.sessMu.Unlock()
-	if !ok {
-		return
+	if ok {
+		sess.abort()
 	}
-	sess.turnMu.Lock()
-	tc := sess.turnCancel
-	sess.turnMu.Unlock()
-	if tc != nil {
-		tc()
-	}
-	_ = sess.rpc.Abort()
 }
 
 func (s *acpServer) cancelAllActive() {
@@ -794,13 +706,7 @@ func (s *acpServer) cancelAllActive() {
 	}
 	s.sessMu.Unlock()
 	for _, sess := range all {
-		sess.turnMu.Lock()
-		tc := sess.turnCancel
-		sess.turnMu.Unlock()
-		if tc != nil {
-			tc()
-		}
-		_ = sess.rpc.Abort()
+		sess.abort()
 	}
 }
 
@@ -839,17 +745,9 @@ func main() {
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 	srv := &acpServer{
-		ctx:         srvCtx,
-		relayBin:    *relayBin,
-		mcpBin:      *mcpBin,
-		profileDir:  *profileDir,
-		sessionsDir: *sessionsDir,
-		toolsCfg:    *toolsCfg,
-		autoApprove: *autoApprove,
-		toolTimeout: *toolTimeout,
-		cancelGrace: *cancelGrace,
-		pending:     make(map[string]chan jsonRPCMsg),
-		sessions:    make(map[string]*acpSession),
+		ctx: srvCtx, relayBin: *relayBin, mcpBin: *mcpBin, profileDir: *profileDir, sessionsDir: *sessionsDir,
+		toolsCfg: *toolsCfg, autoApprove: *autoApprove, toolTimeout: *toolTimeout, cancelGrace: *cancelGrace,
+		pending: make(map[string]chan jsonRPCMsg), sessions: make(map[string]*acpSession),
 	}
 	defer srv.closeAll()
 
@@ -862,18 +760,15 @@ func main() {
 			continue
 		}
 		var msg jsonRPCMsg
-		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+		if json.Unmarshal([]byte(line), &msg) != nil {
 			continue
 		}
-		// Response to an Agent-initiated request (e.g., session/request_permission, fs/read_text_file).
 		if msg.Method == "" && len(msg.ID) > 0 {
 			var idStr string
-			if err := json.Unmarshal(msg.ID, &idStr); err == nil {
+			if json.Unmarshal(msg.ID, &idStr) == nil {
 				srv.pendMu.Lock()
 				ch, ok := srv.pending[idStr]
-				if ok {
-					delete(srv.pending, idStr)
-				}
+				delete(srv.pending, idStr)
 				srv.pendMu.Unlock()
 				if ok {
 					ch <- msg
@@ -902,7 +797,6 @@ func main() {
 			}
 		}
 	}
-	// Cancel all active turns/permission waiters on stdin EOF so wg.Wait() never deadlocks.
 	srvCancel()
 	srv.cancelAllActive()
 	wg.Wait()

@@ -152,6 +152,10 @@ func main() {
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
 			continue
 		}
+		if ev["type"] == "ping" {
+			_ = enc.Encode(map[string]any{"type": "pong"})
+			continue
+		}
 		if ev["type"] != "trace" {
 			continue
 		}
