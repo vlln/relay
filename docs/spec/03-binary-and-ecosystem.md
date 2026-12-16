@@ -8,7 +8,7 @@
 `relay` ships as a **single static, zero-dependency core binary** (`./relay`) plus 8 optional outer-kit binaries (`make build-ext` → `./bin/relay-*`). Internally, packages enforce a strict one-way layered DAG with zero global mutable state:
 
 ```
-cmd/relay (CLI dispatcher: rpc | chat | build | fork | project | version)
+cmd/relay (CLI dispatcher: rpc | chat | build | fork | project | verify | version)
   ├── Layer 0 Core (PURE — zero os/exec, zero callbacks, Pareto-ratcheted)
   │     ├── pkg/relay           # Embeddable Go narrow waist (Engine, Open, Fork, ErrBusy, ErrProfileMismatch)
   │     └── internal/kernel     # Effect-yielding state machine: Mailbox, 4 verbs, awaiting_tool yield

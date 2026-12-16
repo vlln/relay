@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"relay/ext/runtime"
+	"relay/internal/profile"
 	"relay/internal/trace"
 )
 
@@ -617,4 +618,53 @@ func TestPiMinedProductionRegressions(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRelayVerifyDetectsCleanAndCorruptedSession(t *testing.T) {
+	bin := relayBin
+	tmp := t.TempDir()
+	profDir := filepath.Join(tmp, "prof")
+	writeFrozenProfile(t, profDir, "openai_chat", "http://127.0.0.1:1", "gpt-test", "sys", false)
+	sessDir := filepath.Join(tmp, "sess")
+
+	prof, err := profile.Load(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lg, err := trace.OpenOrCreate(sessDir, "verify-sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lg.SetBlobThreshold(32)
+	if _, err := lg.Append(trace.Entry{Type: trace.TypeObservation, Source: "user", Content: []trace.Block{{Type: trace.BlockText, Text: strings.Repeat("A", 128)}}}); err != nil {
+		t.Fatal(err)
+	}
+	lg.Close()
+
+	// 1. Clean session + matching profile passes.
+	out, err := exec.Command(bin, "verify", "--session", sessDir, "--profile", profDir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("verify clean session failed: %v\n%s", err, string(out))
+	}
+	var report map[string]any
+	if err := json.Unmarshal(out, &report); err != nil {
+		t.Fatalf("parse verify output: %v\n%s", err, string(out))
+	}
+	if report["ok"] != true || report["profile_verified"] != true || report["blobs"].(float64) < 1 {
+		t.Fatalf("unexpected verify report: %#v", report)
+	}
+
+	// 2. Corrupt CAS blob on disk -> verify must fail with bit-rot error.
+	blobs, err := os.ReadDir(filepath.Join(sessDir, "blobs"))
+	if err != nil || len(blobs) == 0 {
+		t.Fatalf("expected CAS blob on disk, err=%v", err)
+	}
+	blobPath := filepath.Join(sessDir, "blobs", blobs[0].Name())
+	if err := os.WriteFile(blobPath, []byte(strings.Repeat("B", 128)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badOut, badErr := exec.Command(bin, "verify", "--session", sessDir).CombinedOutput()
+	if badErr == nil || !strings.Contains(string(badOut), "corrupted") {
+		t.Fatalf("expected verify to reject corrupted blob, err=%v out=%s", badErr, string(badOut))
+	}
 }

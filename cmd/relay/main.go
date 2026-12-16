@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -49,6 +53,8 @@ func main() {
 		err = cmdFork(os.Args[2:])
 	case "project":
 		err = cmdProject(os.Args[2:])
+	case "verify":
+		err = cmdVerify(os.Args[2:])
 	case "chat":
 		err = cmdChat(os.Args[2:])
 	case "version", "--version", "-v":
@@ -82,6 +88,7 @@ Commands:
   build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills, --tool-sets)
   fork     Fork a session trace to a new profile (--from, --to, --profile, --at)
   project  Project a trace to ModelRequest or dataset JSONL (--profile, --session, --mode)
+  verify   Verify offline integrity of a session trace and CAS blobs (--session, [--profile])
   version  Print relay version`)
 }
 
@@ -337,4 +344,137 @@ func cmdProject(args []string) error {
 	default:
 		return fmt.Errorf("%w: unsupported mode %q (want request or dataset)", errUsage, *mode)
 	}
+}
+
+func cmdVerify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	sessionDir := fs.String("session", "", "session directory")
+	profileDir := fs.String("profile", "", "optional EffectiveProfile directory to verify fingerprint")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if *sessionDir == "" {
+		return fmt.Errorf("%w: verify requires --session", errUsage)
+	}
+
+	rawManifest, err := os.ReadFile(filepath.Join(*sessionDir, "manifest.json"))
+	if err != nil {
+		return fmt.Errorf("read manifest.json: %w", err)
+	}
+	var hdr trace.SessionHeader
+	if err := json.Unmarshal(rawManifest, &hdr); err != nil {
+		return fmt.Errorf("parse manifest.json: %w", err)
+	}
+	if hdr.Type != trace.TypeSession || hdr.Version != 3 {
+		return fmt.Errorf("invalid session header: type=%q version=%d", hdr.Type, hdr.Version)
+	}
+	if _, ok := hdr.Branches[hdr.HEAD.Branch]; !ok {
+		return fmt.Errorf("HEAD branch %q missing from manifest branches", hdr.HEAD.Branch)
+	}
+
+	profileVerified := false
+	if *profileDir != "" {
+		prof, err := profile.Load(*profileDir)
+		if err != nil {
+			return fmt.Errorf("load profile: %w", err)
+		}
+		if prof.Fingerprint != hdr.ProfileFingerprint {
+			return fmt.Errorf("%w: session=%s profile=%s", trace.ErrProfileMismatch, hdr.ProfileFingerprint, prof.Fingerprint)
+		}
+		profileVerified = true
+	}
+
+	seenIDs := make(map[string]string)
+	referencedBlobs := make(map[string]int)
+	totalEntries := 0
+	for branch := range hdr.Branches {
+		recPath := filepath.Join(*sessionDir, "records", branch+".jsonl")
+		f, err := os.Open(recPath)
+		if err != nil {
+			return fmt.Errorf("open branch %q: %w", branch, err)
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+		lineNo := 0
+		for sc.Scan() {
+			lineNo++
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var ent trace.Entry
+			if err := json.Unmarshal(line, &ent); err != nil {
+				f.Close()
+				return fmt.Errorf("branch %s line %d: corrupt JSON: %w", branch, lineNo, err)
+			}
+			if ent.ID == "" || ent.Type == "" {
+				f.Close()
+				return fmt.Errorf("branch %s line %d: missing id or type", branch, lineNo)
+			}
+			if prev, dup := seenIDs[ent.ID]; dup {
+				f.Close()
+				return fmt.Errorf("duplicate entry id %q in branches %q and %q", ent.ID, prev, branch)
+			}
+			seenIDs[ent.ID] = branch
+			totalEntries++
+			for _, blk := range ent.Content {
+				if blk.BlobRef != nil {
+					referencedBlobs[blk.BlobRef.SHA256] = blk.BlobRef.ByteLength
+				}
+			}
+		}
+		if err := sc.Err(); err != nil {
+			f.Close()
+			return fmt.Errorf("scan branch %q: %w", branch, err)
+		}
+		f.Close()
+	}
+
+	// Verify all referenced blobs exist with matching size and SHA-256.
+	blobsDir := filepath.Join(*sessionDir, "blobs")
+	verifiedBlobs := make(map[string]bool)
+	verifyBlob := func(expectedHex string, expectedLen int) error {
+		if verifiedBlobs[expectedHex] {
+			return nil
+		}
+		raw, err := os.ReadFile(filepath.Join(blobsDir, "sha256-"+expectedHex))
+		if err != nil {
+			return fmt.Errorf("missing blob sha256-%s: %w", expectedHex, err)
+		}
+		if expectedLen >= 0 && len(raw) != expectedLen {
+			return fmt.Errorf("blob sha256-%s length mismatch: got %d want %d", expectedHex, len(raw), expectedLen)
+		}
+		sum := sha256.Sum256(raw)
+		if got := hex.EncodeToString(sum[:]); got != expectedHex {
+			return fmt.Errorf("blob sha256-%s corrupted: actual sha256=%s", expectedHex, got)
+		}
+		verifiedBlobs[expectedHex] = true
+		return nil
+	}
+	for hexDigest, wantLen := range referencedBlobs {
+		if err := verifyBlob(hexDigest, wantLen); err != nil {
+			return err
+		}
+	}
+	// Also verify any on-disk sha256-* blobs against their filenames to catch silent bit-rot.
+	if entries, err := os.ReadDir(blobsDir); err == nil {
+		for _, de := range entries {
+			if de.IsDir() || !strings.HasPrefix(de.Name(), "sha256-") {
+				continue
+			}
+			hexDigest := strings.TrimPrefix(de.Name(), "sha256-")
+			if err := verifyBlob(hexDigest, -1); err != nil {
+				return err
+			}
+		}
+	}
+
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"ok":               true,
+		"session_id":       hdr.ID,
+		"branches":         len(hdr.Branches),
+		"entries":          totalEntries,
+		"blobs":            len(verifiedBlobs),
+		"profile_verified": profileVerified,
+	})
 }

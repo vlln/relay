@@ -70,6 +70,7 @@ make build build-ext
 # 5. Offline trace operations
 ./relay project --profile <effective-profile-dir> --session <session-dir> --mode request
 ./relay fork --from <src-session-dir> --profile <new-effective-profile-dir> --to <dst-session-dir>
+./relay verify --session <session-dir> --profile <effective-profile-dir>
 ```
 
 ## Specifications & Verification
