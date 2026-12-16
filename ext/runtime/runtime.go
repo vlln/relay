@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"relay/ext/toolhost"
 	"relay/ext/toolschema"
 	"relay/internal/trace"
 )
@@ -25,25 +26,9 @@ type Handler func(ctx context.Context, callID string, input map[string]any, onPr
 // ApprovalFunc optionally gates tool execution before running a side-effecting tool.
 type ApprovalFunc func(ctx context.Context, call trace.Block) (allowed bool, denyReason string)
 
-var xmlAttrReplacer = strings.NewReplacer(
-	"&", "&amp;",
-	`"`, "&quot;",
-	"<", "&lt;",
-	">", "&gt;",
-)
-
-// FormatControlEvent wraps Layer 1 runtime control-plane signals in a uniform XML envelope
-// so models can cleanly distinguish runtime control events (permission denial, abort, timeout,
-// unknown tool, transport failure) from raw command stdout/stderr or bare user input.
-// Any embedded closing tag is escaped to prevent frame-boundary injection.
+// FormatControlEvent wraps Layer 1 runtime control-plane signals in a uniform XML envelope.
 func FormatControlEvent(event, toolName, body string) string {
-	safeEvent := xmlAttrReplacer.Replace(event)
-	safeTool := xmlAttrReplacer.Replace(toolName)
-	safeBody := strings.ReplaceAll(strings.TrimSpace(body), "</runtime>", "&lt;/runtime&gt;")
-	if safeBody == "" {
-		return fmt.Sprintf(`<runtime event="%s" tool="%s" />`, safeEvent, safeTool)
-	}
-	return fmt.Sprintf(`<runtime event="%s" tool="%s">%s</runtime>`, safeEvent, safeTool, safeBody)
+	return toolhost.FormatControlEventAttrs(event, toolName, nil, body)
 }
 
 // Registry holds in-process handlers and external resident-jsonl tool processes.

@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,49 +14,13 @@ import (
 	"unicode/utf8"
 
 	"relay/ext/procutil"
+	"relay/ext/toolhost"
 )
-
-var xmlAttrReplacer = strings.NewReplacer(
-	"&", "&amp;",
-	`"`, "&quot;",
-	"<", "&lt;",
-	">", "&gt;",
-)
-
-func formatControlEvent(event, toolName, body string) string {
-	return FormatControlEventAttrs(event, toolName, nil, body)
-}
 
 const (
 	defaultMaxToolOutputBytes = 16 * 1024
 	defaultHeadOutputBytes    = 4 * 1024
 )
-
-// FormatControlEventAttrs wraps Layer 1 runtime control-plane signals with sorted XML attributes
-// and closing-tag escaping so models distinguish runtime control envelopes from raw stdout/stderr.
-func FormatControlEventAttrs(event, toolName string, attrs map[string]string, body string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, `<runtime event="%s" tool="%s"`, xmlAttrReplacer.Replace(event), xmlAttrReplacer.Replace(toolName))
-	if len(attrs) > 0 {
-		keys := make([]string, 0, len(attrs))
-		for k := range attrs {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			fmt.Fprintf(&b, ` %s="%s"`, xmlAttrReplacer.Replace(k), xmlAttrReplacer.Replace(attrs[k]))
-		}
-	}
-	safeBody := strings.ReplaceAll(strings.TrimSpace(body), "</runtime>", "&lt;/runtime&gt;")
-	if safeBody == "" {
-		b.WriteString(" />")
-		return b.String()
-	}
-	b.WriteByte('>')
-	b.WriteString(safeBody)
-	b.WriteString("</runtime>")
-	return b.String()
-}
 
 func truncateHeadTail(s string, maxBytes int, logPath string) string {
 	if maxBytes <= 0 || len(s) <= maxBytes {
@@ -84,7 +47,7 @@ func truncateHeadTail(s string, maxBytes int, logPath string) string {
 	if logPath != "" {
 		attrs["log_path"] = logPath
 	}
-	notice := FormatControlEventAttrs("truncated", "bash", attrs, fmt.Sprintf("omitted %d bytes from middle", tailStart-headLen))
+	notice := toolhost.FormatControlEventAttrs("truncated", "bash", attrs, fmt.Sprintf("omitted %d bytes from middle", tailStart-headLen))
 	return head + "\n" + notice + "\n" + tail
 }
 
@@ -295,7 +258,7 @@ func (m *bashJobManager) run(ctx context.Context, defaultTimeout time.Duration, 
 
 	if bg {
 		job.setProgress(nil)
-		return FormatControlEventAttrs("backgrounded", "bash", map[string]string{
+		return toolhost.FormatControlEventAttrs("backgrounded", "bash", map[string]string{
 			"job_id":   job.id,
 			"status":   "running",
 			"log_path": job.logPath,
@@ -328,7 +291,7 @@ func (m *bashJobManager) run(ctx context.Context, defaultTimeout time.Duration, 
 	case <-ctx.Done():
 		procutil.KillGroup(job.cmd)
 		<-job.done
-		return formatControlEvent("aborted", "bash", "Execution was interrupted before completion."), true, ctx.Err()
+		return toolhost.FormatControlEventAttrs("aborted", "bash", nil, "Execution was interrupted before completion."), true, ctx.Err()
 
 	case <-timer.C:
 		if !useSoftWait {
@@ -339,12 +302,12 @@ func (m *bashJobManager) run(ctx context.Context, defaultTimeout time.Duration, 
 			if partial := strings.TrimSpace(truncateHeadTail(delta, defaultMaxToolOutputBytes, job.logPath)); partial != "" {
 				msg += "\n" + partial
 			}
-			return formatControlEvent("timeout", "bash", msg), true, nil
+			return toolhost.FormatControlEventAttrs("timeout", "bash", nil, msg), true, nil
 		}
 		job.setProgress(nil)
 		delta, _, _, _ := job.readDelta()
 		elapsed := time.Since(job.startedAt).Milliseconds()
-		return FormatControlEventAttrs("backgrounded", "bash", map[string]string{
+		return toolhost.FormatControlEventAttrs("backgrounded", "bash", map[string]string{
 			"job_id":     job.id,
 			"status":     "running",
 			"elapsed_ms": strconv.FormatInt(elapsed, 10),
@@ -356,7 +319,7 @@ func (m *bashJobManager) run(ctx context.Context, defaultTimeout time.Duration, 
 func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Duration, jobID string, input map[string]any) (string, bool, error) {
 	job, ok := m.get(jobID)
 	if !ok {
-		return FormatControlEventAttrs("unknown_job", "bash", map[string]string{"job_id": jobID}, fmt.Sprintf("No active or recorded bash job %q.", jobID)), true, nil
+		return toolhost.FormatControlEventAttrs("unknown_job", "bash", map[string]string{"job_id": jobID}, fmt.Sprintf("No active or recorded bash job %q.", jobID)), true, nil
 	}
 	action, _ := input["action"].(string)
 	if kill, _ := input["kill"].(bool); kill || strings.EqualFold(strings.TrimSpace(action), "kill") {
@@ -366,7 +329,7 @@ func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Dura
 		case <-time.After(500 * time.Millisecond):
 		}
 		delta, _, code, _ := job.readDelta()
-		return FormatControlEventAttrs("killed", "bash", map[string]string{
+		return toolhost.FormatControlEventAttrs("killed", "bash", map[string]string{
 			"job_id":    job.id,
 			"exit_code": strconv.Itoa(code),
 			"log_path":  job.logPath,
@@ -383,7 +346,7 @@ func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Dura
 			timer.Stop()
 		case <-ctx.Done():
 			timer.Stop()
-			return formatControlEvent("aborted", "bash", "Wait interrupted."), true, ctx.Err()
+			return toolhost.FormatControlEventAttrs("aborted", "bash", nil, "Wait interrupted."), true, ctx.Err()
 		case <-timer.C:
 		}
 	}
@@ -396,10 +359,10 @@ func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Dura
 	if exited {
 		attrs["status"] = "exited"
 		attrs["exit_code"] = strconv.Itoa(code)
-		return FormatControlEventAttrs("exited", "bash", attrs, truncateHeadTail(delta, defaultMaxToolOutputBytes, job.logPath)), code != 0, nil
+		return toolhost.FormatControlEventAttrs("exited", "bash", attrs, truncateHeadTail(delta, defaultMaxToolOutputBytes, job.logPath)), code != 0, nil
 	}
 	attrs["status"] = "running"
-	return FormatControlEventAttrs("running", "bash", attrs, truncateHeadTail(delta, defaultMaxToolOutputBytes, job.logPath)), false, nil
+	return toolhost.FormatControlEventAttrs("running", "bash", attrs, truncateHeadTail(delta, defaultMaxToolOutputBytes, job.logPath)), false, nil
 }
 
 func parseIntArg(v any) (int, bool) {

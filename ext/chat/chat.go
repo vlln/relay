@@ -401,9 +401,7 @@ func (s *chatSession) executeTools(tctx context.Context, p *rpcclient.Client, ca
 		for _, r := range results {
 			if r.IsError {
 				firstLine, _, _ := strings.Cut(strings.TrimSpace(r.Content), "\n")
-				if len(firstLine) > 120 {
-					firstLine = firstLine[:120] + "..."
-				}
+				firstLine = clipText(firstLine, 120)
 				fmt.Fprintf(s.cfg.ErrOut, "[tool:%s] error: %s\n", byID[r.ToolUseID], firstLine)
 			}
 		}
@@ -586,25 +584,24 @@ func (s *chatSession) runREPL(isTTY bool) error {
 	return scanner.Err()
 }
 
+func clipText(s string, max int) string {
+	if len(s) > max {
+		return s[:max] + "..."
+	}
+	return s
+}
+
 func formatApprovalSummary(input map[string]any) string {
 	if len(input) == 0 {
 		return ""
 	}
 	for _, k := range []string{"cmd", "command", "path", "file_path", "url", "pty_id", "job_id", "prompt"} {
 		if v, ok := input[k].(string); ok && strings.TrimSpace(v) != "" {
-			v = strings.Join(strings.Fields(strings.TrimSpace(v)), " ")
-			if len(v) > 80 {
-				v = v[:80] + "..."
-			}
-			return fmt.Sprintf("%s=%q", k, v)
+			return fmt.Sprintf("%s=%q", k, clipText(strings.Join(strings.Fields(strings.TrimSpace(v)), " "), 80))
 		}
 	}
 	if b, err := json.Marshal(input); err == nil {
-		str := string(b)
-		if len(str) > 80 {
-			str = str[:80] + "..."
-		}
-		return str
+		return clipText(string(b), 80)
 	}
 	return ""
 }
@@ -1050,9 +1047,7 @@ func printSessionTree(out io.Writer, sessionDir string) {
 				}
 			}
 		}
-		if len(preview) > 60 {
-			preview = preview[:60] + "..."
-		}
+		preview = clipText(preview, 60)
 		srcTag := e.Type
 		if e.Source != "" {
 			srcTag += ":" + e.Source

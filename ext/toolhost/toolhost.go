@@ -8,7 +8,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"sort"
+	"strings"
 	"sync"
 
 	"relay/ext/toolschema"
@@ -134,4 +137,31 @@ func Serve(concurrent bool, fn Handler) {
 		close(reqCh)
 	}
 	wg.Wait()
+}
+
+var xmlAttrReplacer = strings.NewReplacer("&", "&amp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;")
+
+// FormatControlEventAttrs wraps runtime control-plane signals in a uniform XML envelope.
+func FormatControlEventAttrs(event, toolName string, attrs map[string]string, body string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<runtime event="%s" tool="%s"`, xmlAttrReplacer.Replace(event), xmlAttrReplacer.Replace(toolName))
+	if len(attrs) > 0 {
+		keys := make([]string, 0, len(attrs))
+		for k := range attrs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&b, ` %s="%s"`, xmlAttrReplacer.Replace(k), xmlAttrReplacer.Replace(attrs[k]))
+		}
+	}
+	safeBody := strings.ReplaceAll(strings.TrimSpace(body), "</runtime>", "&lt;/runtime&gt;")
+	if safeBody == "" {
+		b.WriteString(" />")
+		return b.String()
+	}
+	b.WriteByte('>')
+	b.WriteString(safeBody)
+	b.WriteString("</runtime>")
+	return b.String()
 }
