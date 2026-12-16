@@ -26,8 +26,8 @@ Reuse these existing primitives instead of re-implementing local helpers (enforc
 | Compaction cut, ephemeral filtering, CAS blob hydration & replay | `trace.Log.Project` / `trace.ProjectWithBlobStrings` |
 | Atomic file write (`tmp -> Sync -> Close -> Rename`) in `trace` | `internal/trace.writeAtomicFile` |
 | Short random hex IDs | `trace.NewID()` |
-| Embedded Go turn loop, `Retry-After` backoff, `compact_retry`, reset fence | `ext/driver` (`Driver`, `RetryDelay`, `SleepContext`, `IsContextOverflow`) |
-| Read-only session/blob inspection & cross-model fork | `pkg/relay` (`Header`, `ActivePath`, `ReadBlob`, `Fork`) |
+| Embedded Go turn loop, `Retry-After` backoff, `compact_retry`, reset fence, crash abort | `ext/driver` (`Driver`, `AbortPendingTools`, `RetryDelay`, `SleepContext`, `IsContextOverflow`) |
+| Read-only session/blob inspection, profile-drift sentinel & cross-model fork | `pkg/relay` (`Header`, `ActivePath`, `ReadBlob`, `Fork`, `ErrProfileMismatch`) |
 
 ## Repro-First Bug Fixing
 
@@ -64,7 +64,7 @@ make vet     # go vet ./...
 
 ### Layer 0 (`internal/kernel/`, `internal/trace/`, `internal/provider/`, `internal/profile/`) & `pkg/relay/`
 1. `make guard vet`
-2. Full black-box race suite: `make test`
+2. Full black-box race suite & fuzzers: `make test fuzz`
 3. Long-tail & multi-scale benchmarks: `make bench` and `make pareto`
 4. **TLA+ Formal Verification**: Whenever changing worker state transitions, mailbox draining, `HEAD`/branch minting, compaction cuts, or crash recovery, update `docs/spec/kernel.tla` / `kernel.cfg` and run `make tlc` (0 invariant violations required).
 

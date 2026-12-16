@@ -1,67 +1,69 @@
 # Relay v3 Binary Layout, Composable Runtime & Verification Strategy
 
 **Status**: Specification (v3)  
-**Scope**: Single-binary layered package DAG, outer kit, Layer 2 boundaries, and two-tier verification architecture.
+**Scope**: Single-binary layered package DAG, `ext/` libraries and outer-kit binaries, Layer 2 boundaries, and automated verification gates.
 
----
+## 1. Layered Package DAG
 
-## 1. Single-Binary Layered Package DAG
-
-`relay` ships as a **single static, zero-dependency binary** suitable for read-only container drop-in (`-v ./relay:/usr/local/bin/relay:ro`). Internally, packages enforce a strict one-way layered DAG with zero global mutable state:
+`relay` ships as a **single static, zero-dependency core binary** (`./relay`) plus 8 optional outer-kit binaries (`make build-ext` → `./bin/relay-*`). Internally, packages enforce a strict one-way layered DAG with zero global mutable state:
 
 ```
-cmd/relay (CLI dispatcher: build | fork | project | rpc | chat)
-  ├── Layer 0 Core (PURE — zero os/exec in kernel; OS-agnostic profiles)
-  │     ├── internal/compiler   # Build-time only: extends, SYSTEM.d, skills -> frozen v3 EffectiveProfile
+cmd/relay (CLI dispatcher: rpc | chat | build | fork | project | version)
+  ├── Layer 0 Core (PURE — zero os/exec, zero callbacks, Pareto-ratcheted)
+  │     ├── pkg/relay           # Embeddable Go narrow waist (Engine, Open, Fork, ErrBusy, ErrProfileMismatch)
   │     └── internal/kernel     # Effect-yielding state machine: Mailbox, 4 verbs, awaiting_tool yield
-  │           ├── internal/trace     # events.jsonl tear-safe I/O, .lock, tree index, Project(), Fork()
+  │           ├── internal/trace     # AHS v4 manifest.json + records/<branch>.jsonl + CAS blobs/ + .lock + Project() + Fork()
   │           ├── internal/profile   # Read-only v3 EffectiveProfile loader + SHA-256 fingerprint verifier
-  │           └── internal/provider  # Thin direct SSE adapters (Anthropic, OpenAI Chat/Responses)
-  ├── Layer 1 Runtime (USER-SPACE — composable tool execution)
-  │     └── internal/runtime    # Registry: built-ins, resident-jsonl + soft cancel, ApprovalFunc, <relay-runtime> envelope
-  └── Minimal Reference Host (NOT a full interactive product)
-        └── internal/cli        # Thin smoke CLI composing Layer 0 + Layer 1 + Herdr socket sync (`relay chat`)
+  │           └── internal/provider  # Direct SSE adapters (anthropic, openai_chat, openai_responses) + Retry-After
+  └── Layer 1 Reusable User-Space Libraries (`ext/`)
+        ├── ext/driver          # Embedded Go turn loop: retries/Retry-After, CompactFunc, Reset fence, AbortPendingTools
+        ├── ext/runtime         # Tool registry: resident-jsonl + soft cancel, ApprovalFunc, <runtime> envelope
+        ├── ext/toolhost        # Canonical resident-jsonl server loop (Serve, PrintTools, FormatControlEventAttrs)
+        ├── ext/toolschema      # Unified tool JSON schemas (FS, Shell, PTY, Subagent, Web)
+        ├── ext/compiler        # Build-time only: extends, SYSTEM.d, skills -> frozen v3 EffectiveProfile
+        ├── ext/rpcclient       # Full-duplex JSONL RPC client for `relay rpc`
+        ├── ext/chat            # Minimal reference CLI (`relay chat`)
+        └── ext/procutil        # Cross-platform process-group & stdin-EOF lifecycle helpers
 ```
 
 ### Hard Boundary Rules
-1. **Layer 0 Purity**: `internal/kernel` imports **zero** `os`, `os/exec`, `syscall`, or `time`. Layer 0 Core (`trace` + `profile` + `compiler` + `provider` + `kernel`) stays compact (~2,200 LOC).
-2. **Compiler Isolation**: `internal/kernel` and `internal/profile` MUST NOT import `internal/compiler`.
-3. **Two Integration Surfaces in One Binary**:
-   - `relay rpc`: Exposes pure Layer 0 Core over JSONL stdin/stdout for Layer 2 thick hosts (IDEs, Pi, custom orchestrators, cloud sandboxes).
-   - `relay chat [-p "<prompt>"] [--tools <tools.json>]`: Minimal, unsandboxed reference host and smoke CLI composing Layer 0 + Layer 1 + built-in local tools (tool progress, `[aborted]`, and `[usage]` go to `stderr`; assistant text goes to `stdout`).
+1. **Layer 0 Purity**: `internal/{kernel,trace,profile,provider}` contains **zero** `os/exec` imports; `internal/kernel` imports zero `os`, `os/exec`, `syscall`, or `time`. Layer 0 stays within the `Makefile` Pareto ratchets (`L0_MAX_SLOC ?= 3420`, `L0_MAX_API_CROSS ?= 118`).
+2. **Compiler Isolation**: `internal/kernel` and `internal/profile` MUST NOT import `ext/compiler`.
+3. **Three Integration Surfaces**:
+   - **`pkg/relay` + `ext/driver`**: In-process Go embedding for host applications (e.g., Joshbot or custom orchestrators).
+   - **`relay rpc`**: Pure Layer 0 Core over JSONL stdin/stdout for language-agnostic Layer 2 hosts.
+   - **`relay chat`**: Minimal reference host and smoke CLI composing Layer 0 + Layer 1.
 4. **Provider Restraint**: Direct vendor HTTP/SSE translation only — no key pools, no hidden retries, fail-closed on malformed `tool_call` JSON.
-5. **Layer 2 Scope Guardrail (Zero-Dependency Rule)**: `go.mod` MUST keep **zero** third-party dependencies. Interactive TUI/readline frameworks, permission policy engines/prompts, Todo trackers, `CLAUDE.md` discovery, auto-compaction daemons, skill/MCP registries, and subagent orchestrators are **Layer 2 responsibilities** and MUST NOT be pulled into the `relay` binary.
+5. **Zero-Dependency Rule**: `go.mod` MUST keep **zero** third-party `require` directives.
 
----
+## 2. Outer Kit Binaries (`ext/relay-*`, built via `make build-ext`)
 
-## 2. Outer Kit (`ext/`)
+All companion binaries under `ext/relay-*` interact solely via public contracts (`resident-jsonl`, `relay rpc`, or `pkg/relay`) and never import `internal/kernel`:
 
-Companion utilities under `ext/` never import `internal/kernel` and interact solely via public contracts:
-
-| Component | Contract Surface | Purpose |
+| Binary (`bin/`) | Contract Surface | Purpose |
 | :--- | :--- | :--- |
-| `ext/relay-tool-shell` | `resident-jsonl` | Reference external shell/file tool process with live `progress` streaming, soft cancel, and `stdin` EOF cleanup. |
-| `ext/relay-compact` | RPC JSONL + `events.jsonl` | Reference external Compaction Operator watching token usage and appending `compaction` entries. |
-| `ext/relay-mcp` | MCP stdio ↔ `resident-jsonl` | Layer 1 bridge exposing any standard stdio MCP server as a stateful `resident-jsonl` tool (with `notifications/cancelled` soft cancel and `--list-tools` schema export). |
-| `ext/relay-acp` | ACP v1 JSON-RPC 2.0 ↔ `relay rpc` | Layer 2 adapter exposing Relay to ACP-compatible editors (Zed, JetBrains) with streaming updates and interactive `session/request_permission` approval. |
+| `relay-tool-shell` | `resident-jsonl` | Shell execution tool with live `progress` streaming, soft cancel, and `stdin` EOF cleanup. |
+| `relay-tool-fs` | `resident-jsonl` | Workspace filesystem tools (read, write, edit, glob, grep, list). |
+| `relay-tool-pty` | `resident-jsonl` | Stateful pseudo-terminal tool with ring-buffered output and LSP-style soft cancel preserving PTY state. |
+| `relay-tool-subagent` | `resident-jsonl` ↔ `relay rpc` | Isolated child-agent delegation tool. |
+| `relay-tool-web` | `resident-jsonl` | Web fetch/search tool process. |
+| `relay-compact` | RPC JSONL / trace | External compaction operator watching usage and appending `compaction` entries. |
+| `relay-mcp` | MCP stdio ↔ `resident-jsonl` | Bridge exposing standard stdio MCP servers as stateful `resident-jsonl` tools (with `notifications/cancelled` soft cancel and `--list-tools`). |
+| `relay-acp` | ACP v1 JSON-RPC 2.0 ↔ `relay rpc` | Editor adapter (Zed, JetBrains) with streaming updates, `session/load` CAS blob hydration, and interactive `session/request_permission`. |
 
----
+## 3. Automated Verification & Quality Gates
 
-## 3. Two-Tier Verification Strategy
+Relay forbids internal mock unit tests (`cmd/`, `ext/`, `internal/`, `pkg/` contain **0** `*_test.go` files). All verification lives under `tests/{unit,integration,conformance,verification,bench}` and runs under `Makefile` gates:
 
-Relay forbids internal mock unit tests (`internal/*_test.go` count = **0**) and enforces a two-tier suite always run under `go test -race`:
-
-### Tier 1: Black-Box Spec Conformance Suite (`tests/conformance/`)
-- Spawns the compiled `relay` binary against local HTTP/SSE stubs and real on-disk `EffectiveProfile` / `events.jsonl` files.
-- Verifies v3 `profile_fingerprint` enforcement, all 4 verbs, `awaiting_tool` effect-yielding loop across all 3 direct protocols, `ephemeral` projection & `checkout` rewind, external compaction, cross-profile `relay fork`, and `relay project`.
-
-### Tier 2: White-Box Boundary, Chaos, Fuzz & Model-Checking Probes (`tests/boundary/`)
-- Targets physical, concurrency, crash, and protocol edge cases:
-  - Turn-end Mailbox race (zero dropped messages across randomized bursts).
-  - Mid-tool async injection ordering (`tool_use` → `tool_result` → async event) and idle-awaiting FIFO deferral.
-  - Process-group `abort` + orphan grandchild kill + trace balancing.
-  - Tear-safe crash recovery, `SIGKILL` `.lock` release, `ready.pending_tool_uses` recovery, and `stdin` EOF child cleanup.
-  - Mid-stream TCP drop and fail-closed malformed/truncated `tool_call` JSON across all 3 protocols.
-  - 300-turn long-horizon soak test (0 goroutine leak, 0 FD leak).
-  - UX streaming (`delta(block_type="tool_use")` + ephemeral `progress` with zero `events.jsonl` pollution), Layer 1 **LSP-style soft cancel** preserving resident process PID and state, **ApprovalFunc** denial, and `<relay-runtime>` control-plane envelope with closing-tag injection escaping.
-  - Go native fuzzing (`FuzzTraceOpenTearSafe`, `FuzzRPCFrameHandling`, `FuzzProviderSSEAndToolJSON`, `FuzzManifestLoadStrict`) and stateful model-checking (`docs/spec/kernel.tla` + `model_checker_test.go`).
+- **Global Guards (`make guard vet`)**: Enforces zero `require`, test directory layout, zero `os/exec` in `internal/`, single-source protocol invariants (`<runtime event=...>`, `ext/toolhost.Serve`, `trace.Project`), and Layer 0 Pareto ratchets (`L0_MAX_SLOC`, `L0_MAX_API_CROSS`).
+- **Race Test Suite (`make test`)**: Runs `go test -count=1 -race ./tests/...` (unit, integration, black-box conformance, verification/soak/chaos) plus `tests/integration/external_pkg` verifying external Go module embedding.
+- **Go Native Fuzzing (`make fuzz`)**: Runs 5 fuzz targets covering protocol parsing, backoff arithmetic, event coalescing, and arbitrary session fork recovery:
+  - `FuzzProviderAllProtocolsSSE` (`tests/unit/provider`)
+  - `FuzzProviderRetryAfterHeader` (`tests/unit/provider`)
+  - `FuzzDriverRetryDelay` (`tests/unit/driver`)
+  - `FuzzDriverEventQueueCoalescing` (`tests/unit/driver`)
+  - `FuzzRelayForkOnArbitrarySessionJSONL` (`tests/unit/pkg_relay`)
+- **Cross-Platform Compilation (`make cross-check`)**: Verifies `CGO_ENABLED=0` builds for all 9 binaries across `linux/amd64`, `darwin/arm64`, and `windows/amd64` (27 binaries total).
+- **Formal Model Checking (`make tlc`)**: Checks `docs/spec/kernel.tla` + `docs/spec/kernel.cfg` with TLC (0 invariant violations).
+- **Multi-Scale Pareto Benchmarks (`make pareto` / `make bench`)**: Measures `L` (`tools/pareto-l`), `T` (`ns/op`), and `S` (`B/op`, disk I/O) at $N = 10^2, 10^4, 10^6$ under immutable test lock (`make test-lock`).
+- **Downstream Host Gate (`make downstream-check`)**: Runs downstream host adapter & real-binary black-box `-race` regression tests against the live local `relay` tree.
