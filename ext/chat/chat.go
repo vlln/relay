@@ -122,7 +122,7 @@ func RunChat(cfg ChatConfig) error {
 			tc()
 		}
 		if p := getProc(); p != nil {
-			_ = p.Send(map[string]any{"type": "abort"})
+			_ = p.Abort()
 		}
 	}
 
@@ -145,7 +145,7 @@ func RunChat(cfg ChatConfig) error {
 						// Cancel active turn/tool (LSP soft cancel or bash process group kill) without exiting REPL.
 						tc()
 						if p := getProc(); p != nil {
-							_ = p.Send(map[string]any{"type": "abort"})
+							_ = p.Abort()
 						}
 						continue
 					}
@@ -219,7 +219,7 @@ func RunChat(cfg ChatConfig) error {
 		retries := 0
 		for {
 			p.ClearLastError()
-			if err := p.Send(map[string]any{"type": "run"}); err != nil {
+			if err := p.Run(); err != nil {
 				turnErr = err
 				break
 			}
@@ -304,7 +304,7 @@ func RunChat(cfg ChatConfig) error {
 			if runCtx.Err() != nil {
 				break
 			}
-			if err := p.Send(map[string]any{"type": "append", "source": "tool", "content": results}); err != nil {
+			if err := p.AppendTool(results); err != nil {
 				break
 			}
 			if aborted {
@@ -470,7 +470,7 @@ func RunChat(cfg ChatConfig) error {
 			if err := appendUserPrompt(p, line); err != nil {
 				return err
 			}
-			_ = p.Send(map[string]any{"type": "run"})
+			_ = p.Run()
 			fmt.Fprintln(cfg.ErrOut, "[steered]")
 			continue
 		}
@@ -525,15 +525,7 @@ func RunChat(cfg ChatConfig) error {
 				sum = "Manual compaction requested by user."
 			}
 			_, leaf := getProc().Status()
-			frame := map[string]any{
-				"type":    "append",
-				"kind":    "compaction",
-				"summary": fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", sum),
-			}
-			if leaf != "" && leaf != "root" {
-				frame["first_kept_id"] = leaf
-			}
-			if err := getProc().Send(frame); err != nil {
+			if err := getProc().AppendCompaction(fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", sum), leaf); err != nil {
 				return err
 			}
 			fmt.Fprintf(cfg.ErrOut, "[compact] first_kept_id=%s\n", leaf)
@@ -545,7 +537,7 @@ func RunChat(cfg ChatConfig) error {
 			if target != "" && target != "root" {
 				targetPtr = &target
 			}
-			if err := getProc().Send(map[string]any{"type": "checkout", "target_id": targetPtr}); err != nil {
+			if err := getProc().Checkout(targetPtr); err != nil {
 				return err
 			}
 			continue

@@ -1,8 +1,6 @@
 package compiler
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -84,13 +82,8 @@ func matchPreset(alias, model, protocol string) *providerPreset {
 	al, ml := strings.ToLower(strings.TrimSpace(alias)), strings.ToLower(strings.TrimSpace(model))
 	for i := range providerPresets {
 		p := &providerPresets[i]
-		if al != "" && slices.Contains(p.aliases, al) {
+		if (al != "" && slices.Contains(p.aliases, al)) || slices.ContainsFunc(p.prefixes, func(pre string) bool { return ml != "" && strings.HasPrefix(ml, pre) }) {
 			return p
-		}
-		for _, pre := range p.prefixes {
-			if ml != "" && strings.HasPrefix(ml, pre) {
-				return p
-			}
 		}
 	}
 	for i := range providerPresets {
@@ -99,6 +92,16 @@ func matchPreset(alias, model, protocol string) *providerPreset {
 		}
 	}
 	return nil
+}
+
+func splitModelSpec(spec string) (preset *providerPreset, hasAlias bool, model string) {
+	model = strings.TrimSpace(spec)
+	if a, m, ok := strings.Cut(model, "/"); ok {
+		if p := matchPreset(a, "", ""); p != nil {
+			return p, true, strings.TrimSpace(m)
+		}
+	}
+	return matchPreset("", model, ""), false, model
 }
 
 func DetectProvider(modelSpec, homeDir string) (profile.ProviderConfig, error) {
@@ -115,14 +118,8 @@ func DetectProvider(modelSpec, homeDir string) (profile.ProviderConfig, error) {
 		}
 	}
 
-	alias, model := "", strings.TrimSpace(modelSpec)
-	if a, m, ok := strings.Cut(model, "/"); ok {
-		if p := matchPreset(a, "", ""); p != nil {
-			alias, model = a, strings.TrimSpace(m)
-		}
-	}
-	preset := matchPreset(alias, model, "")
-	if preset != nil && (alias != "" || preset.protocol != cfg.Protocol) {
+	preset, hasAlias, model := splitModelSpec(modelSpec)
+	if preset != nil && (hasAlias || preset.protocol != cfg.Protocol) {
 		cfg = profile.ProviderConfig{Protocol: preset.protocol}
 	}
 	if model != "" {
@@ -178,7 +175,6 @@ func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, s
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
-
 	var dirs []string
 	for cur := absWork; ; {
 		dirs = append(dirs, cur)
@@ -220,33 +216,23 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 		return BuildResult{}, err
 	}
 	ctxFiles, skillDirs := DiscoverContextAndSkills(workDir, cfg.HomeDir)
-	merged := profile.Manifest{
+	m := profile.Manifest{
 		Version:  3,
 		Name:     "relay-auto",
 		Provider: prov,
 		Options:  profile.Options{MaxTokens: 8192},
 	}
-	systemParts := map[string]string{
+	sys := map[string]string{
 		"00-system.md": "You are Relay, a concise, accurate coding agent. Inspect files before editing, verify changes with tests, and keep responses direct.",
-	}
-	skills := make(map[string]skillMeta)
-	tmpOut, err := os.MkdirTemp("", "relay-auto-out-*")
-	if err != nil {
-		return BuildResult{}, err
-	}
-	defer os.RemoveAll(tmpOut)
-	res, err := finalizeProfile(merged, systemParts, skills, []string{"fs", "shell", "pty", "subagent", "web"}, BuildOptions{
-		ContextFiles: ctxFiles,
-		SkillsDirs:   skillDirs,
-	}, tmpOut)
-	if err != nil {
-		return BuildResult{}, err
 	}
 	cacheRoot := cfg.CacheRoot
 	if cacheRoot == "" {
 		cacheRoot = filepath.Join(workDir, ".relay", "profiles")
 	}
-	return cacheCompiledProfile(tmpOut, res, cacheRoot)
+	return buildAndCacheProfile(m, sys, []string{"fs", "shell", "pty", "subagent", "web"}, BuildOptions{
+		ContextFiles: ctxFiles,
+		SkillsDirs:   skillDirs,
+	}, "", cacheRoot)
 }
 
 // DeriveModelProfile creates a frozen EffectiveProfile derived from baseProfileDir
@@ -256,60 +242,49 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	if err != nil {
 		return BuildResult{}, err
 	}
-	spec := strings.TrimSpace(modelSpec)
-	if spec == "" {
+	preset, _, model := splitModelSpec(modelSpec)
+	if model == "" {
 		return BuildResult{}, fmt.Errorf("model name is required")
 	}
 	prov := base.Manifest.Provider
-	alias, model := "", spec
-	if a, m, ok := strings.Cut(spec, "/"); ok {
-		if matchPreset(a, "", "") != nil {
-			alias, model = a, strings.TrimSpace(m)
-		}
-	}
-	if p := matchPreset(alias, model, ""); p != nil && p.protocol != prov.Protocol {
-		prov, err = DetectProvider(spec, homeDir)
-		if err != nil {
+	if preset != nil && preset.protocol != prov.Protocol {
+		if prov, err = DetectProvider(modelSpec, homeDir); err != nil {
 			return BuildResult{}, err
 		}
 	} else {
 		prov.Model = model
 	}
-
 	m := base.Manifest
 	m.Provider = prov
-	tmpOut, err := os.MkdirTemp("", "relay-model-out-*")
-	if err != nil {
-		return BuildResult{}, err
-	}
-	defer os.RemoveAll(tmpOut)
-	systemParts := map[string]string{}
+	sys := map[string]string{}
 	if base.System != "" {
-		systemParts["00-system.md"] = base.System
-	}
-	res, err := finalizeProfile(m, systemParts, nil, nil, BuildOptions{}, tmpOut)
-	if err != nil {
-		return BuildResult{}, err
-	}
-	if info, err := os.Stat(filepath.Join(base.Dir, "skills")); err == nil && info.IsDir() {
-		if err := copyDir(filepath.Join(base.Dir, "skills"), filepath.Join(tmpOut, "skills")); err != nil {
-			return BuildResult{}, err
-		}
+		sys["00-system.md"] = base.System
 	}
 	if cacheRoot == "" {
 		cacheRoot = filepath.Dir(base.Dir)
 	}
-	return cacheCompiledProfile(tmpOut, res, cacheRoot)
+	return buildAndCacheProfile(m, sys, nil, BuildOptions{}, filepath.Join(base.Dir, "skills"), cacheRoot)
 }
 
-func cacheCompiledProfile(srcOut string, res BuildResult, cacheRoot string) (BuildResult, error) {
+func buildAndCacheProfile(m profile.Manifest, sys map[string]string, toolSets []string, opts BuildOptions, extraSkillsDir, cacheRoot string) (BuildResult, error) {
+	tmpOut, err := os.MkdirTemp("", "relay-prof-*")
+	if err != nil {
+		return BuildResult{}, err
+	}
+	defer os.RemoveAll(tmpOut)
+
+	res, err := finalizeProfile(m, sys, make(map[string]skillMeta), toolSets, opts, tmpOut)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	if info, err := os.Stat(extraSkillsDir); extraSkillsDir != "" && err == nil && info.IsDir() {
+		if err := os.CopyFS(filepath.Join(tmpOut, "skills"), os.DirFS(extraSkillsDir)); err != nil {
+			return BuildResult{}, err
+		}
+	}
 	short := strings.TrimPrefix(res.Fingerprint, "sha256:")
 	if len(short) > 16 {
 		short = short[:16]
-	}
-	if short == "" {
-		sum := sha256.Sum256([]byte(res.OutDir))
-		short = hex.EncodeToString(sum[:8])
 	}
 	target := filepath.Join(cacheRoot, short)
 	if existing, err := profile.Load(target); err == nil && existing.Fingerprint == res.Fingerprint {
@@ -319,7 +294,7 @@ func cacheCompiledProfile(srcOut string, res BuildResult, cacheRoot string) (Bui
 		return BuildResult{}, err
 	}
 	_ = os.RemoveAll(target)
-	if err := copyDir(srcOut, target); err != nil {
+	if err := os.CopyFS(target, os.DirFS(tmpOut)); err != nil {
 		return BuildResult{}, err
 	}
 	loaded, err := profile.Load(target)
@@ -327,27 +302,6 @@ func cacheCompiledProfile(srcOut string, res BuildResult, cacheRoot string) (Bui
 		return BuildResult{}, err
 	}
 	return BuildResult{OutDir: loaded.Dir, Fingerprint: loaded.Fingerprint}, nil
-}
-
-func copyDir(src, dst string) error {
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		if info.IsDir() {
-			return os.MkdirAll(target, 0755)
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, b, 0644)
-	})
 }
 
 // ListSessions returns valid session directories under sessionsRoot sorted newest-first.
@@ -362,12 +316,11 @@ func ListSessions(sessionsRoot string) ([]SessionInfo, error) {
 			continue
 		}
 		dir := filepath.Join(sessionsRoot, ent.Name())
-		var st os.FileInfo
-		if s, err := os.Stat(filepath.Join(dir, "manifest.json")); err == nil {
-			st = s
-		} else if s, err := os.Stat(filepath.Join(dir, "records")); err == nil {
-			st = s
-		} else {
+		st, err := os.Stat(filepath.Join(dir, "manifest.json"))
+		if err != nil {
+			st, err = os.Stat(filepath.Join(dir, "records"))
+		}
+		if err != nil {
 			continue
 		}
 		out = append(out, SessionInfo{Name: ent.Name(), Path: dir, ModTime: st.ModTime()})
