@@ -62,8 +62,6 @@ type OpenOptions struct {
 	Tools      ToolExecutor
 	Compact    CompactFunc
 	Retry      RetryPolicy
-	// EgressObserver optionally receives every raw Layer 0 event (non-blocking).
-	EgressObserver relay.EgressSink
 }
 
 // TurnCallbacks receives streaming and lifecycle updates during RunTurn.
@@ -112,7 +110,6 @@ type Driver struct {
 	tools    ToolExecutor
 	compact  CompactFunc
 	retry    RetryPolicy
-	observer relay.EgressSink
 
 	turnMu  sync.Mutex
 	stateMu sync.Mutex
@@ -127,13 +124,12 @@ func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
 		tools:    opts.Tools,
 		compact:  opts.Compact,
 		retry:    opts.Retry,
-		observer: opts.EgressObserver,
 		queue:    newEventQueue(256),
 	}
 	eng, ready, err := relay.Open(relay.OpenOptions{
 		ProfileDir: opts.ProfileDir,
 		SessionDir: opts.SessionDir,
-		Egress:     relay.SinkFunc(d.onEgress),
+		Egress:     relay.SinkFunc(d.queue.push),
 	})
 	if err != nil {
 		return nil, relay.ReadyInfo{}, err
@@ -390,13 +386,6 @@ func (d *Driver) execTools(ctx context.Context, calls []relay.Block) []relay.Blo
 		}
 	}
 	return out
-}
-
-func (d *Driver) onEgress(ev relay.Event) {
-	if d.observer != nil {
-		d.observer.Emit(ev)
-	}
-	d.queue.push(ev)
 }
 
 // IsContextOverflow reports whether an error code/message indicates that the
