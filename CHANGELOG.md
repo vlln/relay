@@ -18,7 +18,7 @@ All notable changes to **relay** are documented here.
 
 ### Verification & Engineering Gates
 - **Automated Guards & Pareto Ratchet (`Makefile`)**: Enforces zero `require`, zero `os/exec` in L0, test layout under `tests/`, single-source protocol invariants, and L0 complexity ratchets (`L0_MAX_SLOC`, `L0_MAX_API_CROSS`).
-- **Multi-Tier Verification**: Race-enabled `tests/{unit,integration,conformance,verification,bench}` + `external_pkg`, 5 Go native fuzzers (`make fuzz`), 27-binary 3-OS cross-compilation (`make cross-check`), multi-scale `10^2`–`10^6` Pareto benchmarks (`make pareto`), and downstream host regression gate (`make downstream-check`).
+- **Multi-Tier Verification**: Race-enabled `tests/{unit,integration,conformance,verification,bench}` + `external_pkg`, 10 Go native fuzzers (`make fuzz`), 27-binary 3-OS cross-compilation (`make cross-check`), multi-scale `10^2`–`10^6` Pareto benchmarks (`make pareto`), and downstream host regression gate (`make downstream-check`).
 
 ## v0.1.0-beta — 2026-06-18
 
