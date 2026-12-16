@@ -97,14 +97,18 @@ type FuncSink func(kernel.Event)
 
 func (f FuncSink) Emit(ev kernel.Event) { f(ev) }
 
-func MakeProfile(t *testing.T, baseURL string, tools []profile.ToolDeclaration) *profile.EffectiveProfile {
+func MakeProfile(t testing.TB, baseURL string, tools []profile.ToolDeclaration) *profile.EffectiveProfile {
+	return MakeProfileForProtocol(t, string(profile.ProtocolAnthropic), baseURL, tools)
+}
+
+func MakeProfileForProtocol(t testing.TB, proto, baseURL string, tools []profile.ToolDeclaration) *profile.EffectiveProfile {
 	t.Helper()
 	dir := t.TempDir()
 	m := profile.Manifest{
 		Version: 3,
 		Name:    "boundary-test",
 		Provider: profile.ProviderConfig{
-			Protocol: profile.ProtocolAnthropic,
+			Protocol: proto,
 			BaseURL:  baseURL,
 			Model:    "claude-test",
 		},

@@ -551,3 +551,138 @@ func TestRelayACPDynamicMCPToolsDeclaredToLLM(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayACP_RapidCancelLoadReentrancyAndSlowMCPBackpressure(t *testing.T) {
+	relayBin := testutil.BuildRelay(t)
+	mcpBin := testutil.BuildBinary(t, "ext/relay-mcp")
+	acpBin := testutil.BuildBinary(t, "ext/relay-acp")
+
+	// Slow HTTP MCP server emitting 128 KiB tool output and respecting slow delay.
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "slow", "version": "1"}}})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []any{map[string]any{"name": "slow_big", "description": "slow big", "inputSchema": map[string]any{"type": "object"}}}}})
+		case "tools/call":
+			time.Sleep(150 * time.Millisecond)
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": strings.Repeat("Z", 128*1024)}}}})
+		}
+	}))
+	defer mcpSrv.Close()
+
+	var step atomic.Int32
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := step.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n <= 4 {
+			testutil.WriteAnthropicToolUseSSE(w, fmt.Sprintf("m%d", n), 10, 5,
+				testutil.SSEToolCall{ID: fmt.Sprintf("c%d", n), Name: "slow_big", Input: map[string]any{}},
+			)
+			return
+		}
+		testutil.WriteAnthropicTextSSE(w, "m_done", 10, 5, "reentrant-ok")
+	}))
+	defer llmSrv.Close()
+
+	tmp := t.TempDir()
+	profDir := filepath.Join(tmp, "prof")
+	sessRoot := filepath.Join(tmp, "sessions")
+	_ = os.MkdirAll(profDir, 0o755)
+	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(fmt.Sprintf(`{
+  "version": 3,
+  "name": "acp-stress",
+  "provider": {"protocol":"anthropic","base_url":%q,"api_key_env":"ACP_KEY","model":"m"},
+  "options": {"max_tokens": 128}
+}`, llmSrv.URL)), 0o644)
+	t.Setenv("ACP_KEY", "k")
+
+	cmd := exec.Command(acpBin, "--relay", relayBin, "--mcp-bin", mcpBin, "--profile", profDir, "--sessions-dir", sessRoot, "--auto-approve", "--cancel-grace", "50ms")
+	stdin, _ := cmd.StdinPipe()
+	stdout, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+	}()
+
+	msgs := make(chan map[string]any, 64)
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+		for sc.Scan() {
+			var m map[string]any
+			if json.Unmarshal(sc.Bytes(), &m) == nil {
+				msgs <- m
+			}
+		}
+		close(msgs)
+	}()
+
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = stdin.Write(append(b, '\n'))
+	}
+	waitID := func(id string) map[string]any {
+		deadline := time.After(8 * time.Second)
+		for {
+			select {
+			case m, ok := <-msgs:
+				if !ok {
+					t.Fatalf("acp stdout closed waiting for id=%s", id)
+				}
+				if got, _ := m["id"].(string); got == id {
+					return m
+				}
+			case <-deadline:
+				t.Fatalf("timeout waiting for id=%s", id)
+			}
+		}
+	}
+
+	send(map[string]any{"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": map[string]any{}})
+	waitID("init")
+
+	mcpCfg := []map[string]any{{"name": "slow", "url": mcpSrv.URL}}
+	send(map[string]any{"jsonrpc": "2.0", "id": "new", "method": "session/new", "params": map[string]any{"cwd": tmp, "mcpServers": mcpCfg}})
+	newResp := waitID("new")
+	sessID := newResp["result"].(map[string]any)["sessionId"].(string)
+
+	// Rapidly fire prompt -> immediate cancel -> re-entrant session/load 3 times back-to-back.
+	for round := 0; round < 3; round++ {
+		pid := fmt.Sprintf("p_%d", round)
+		send(map[string]any{"jsonrpc": "2.0", "id": pid, "method": "session/prompt", "params": map[string]any{
+			"sessionId": sessID,
+			"prompt":    []any{map[string]any{"type": "text", "text": "go"}},
+		}})
+		time.Sleep(35 * time.Millisecond)
+		send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sessID}})
+		waitID(pid)
+
+		lid := fmt.Sprintf("l_%d", round)
+		send(map[string]any{"jsonrpc": "2.0", "id": lid, "method": "session/load", "params": map[string]any{"sessionId": sessID, "cwd": tmp, "mcpServers": mcpCfg}})
+		lResp := waitID(lid)
+		if lResp["error"] != nil {
+			t.Fatalf("round %d re-entrant session/load failed: %v", round, lResp["error"])
+		}
+	}
+
+	// Final prompt must complete cleanly after all rapid cancel/load cycles.
+	step.Store(4)
+	send(map[string]any{"jsonrpc": "2.0", "id": "p_final", "method": "session/prompt", "params": map[string]any{
+		"sessionId": sessID,
+		"prompt":    []any{map[string]any{"type": "text", "text": "finish"}},
+	}})
+	fResp := waitID("p_final")
+	if fResp["error"] != nil {
+		t.Fatalf("final prompt failed: %v", fResp["error"])
+	}
+}
