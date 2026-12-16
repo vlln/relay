@@ -21,7 +21,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 	// 1. Soft timeout -> auto-backgrounded without killing child
 	res, aborted := reg.Execute(context.Background(), []trace.Block{{
 		Type: trace.BlockToolUse, ID: "c1", Name: "bash",
-		Input: map[string]any{"cmd": "echo start; sleep 0.15; echo done", "wait_ms": 40},
+		Input: map[string]any{"command": "echo start; sleep 0.15; echo done", "soft_timeout_ms": 40},
 	}}, nil, nil)
 	if aborted || len(res) != 1 || res[0].IsError {
 		t.Fatalf("unexpected backgrounded result: aborted=%v res=%+v", aborted, res)
@@ -37,7 +37,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 	// 2. Poll until exit -> receives delta ("done") and exit_code="0"
 	res2, aborted2 := reg.Execute(context.Background(), []trace.Block{{
 		Type: trace.BlockToolUse, ID: "c2", Name: "bash",
-		Input: map[string]any{"job_id": jobID, "wait_ms": 2000},
+		Input: map[string]any{"job_id": jobID, "action": "wait", "timeout_ms": 2000},
 	}}, nil, nil)
 	if aborted2 || len(res2) != 1 || res2[0].IsError {
 		t.Fatalf("unexpected exited result: aborted=%v res=%+v", aborted2, res2)
@@ -49,7 +49,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 	// 3. Explicit background + kill
 	res3, _ := reg.Execute(context.Background(), []trace.Block{{
 		Type: trace.BlockToolUse, ID: "c3", Name: "bash",
-		Input: map[string]any{"cmd": "sleep 30", "background": true},
+		Input: map[string]any{"command": "sleep 30", "run_in_background": true},
 	}}, nil, nil)
 	jobID2 := extractAttr(res3[0].Content, "job_id")
 	if jobID2 == "" {
@@ -57,7 +57,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 	}
 	res4, _ := reg.Execute(context.Background(), []trace.Block{{
 		Type: trace.BlockToolUse, ID: "c4", Name: "bash",
-		Input: map[string]any{"job_id": jobID2, "kill": true},
+		Input: map[string]any{"job_id": jobID2, "action": "kill"},
 	}}, nil, nil)
 	if !strings.HasPrefix(res4[0].Content, `<runtime event="killed" tool="bash"`) {
 		t.Fatalf("expected killed envelope, got: %s", res4[0].Content)
@@ -73,7 +73,7 @@ func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
 	// Emit ~40 KiB of deterministic text with distinct head & tail markers
 	res, aborted := reg.Execute(context.Background(), []trace.Block{{
 		Type: trace.BlockToolUse, ID: "c_trunc", Name: "bash",
-		Input: map[string]any{"cmd": `python3 -c 'print("HEAD_MARK_" + "A"*40000 + "_TAIL_MARK")'`},
+		Input: map[string]any{"command": `python3 -c 'print("HEAD_MARK_" + "A"*40000 + "_TAIL_MARK")'`},
 	}}, nil, nil)
 	if aborted || len(res) != 1 || res[0].IsError {
 		t.Fatalf("unexpected result: aborted=%v res=%+v", aborted, res)
@@ -116,7 +116,7 @@ func TestBash_BinaryAndMultibyteUTF8Truncation(t *testing.T) {
 	// Emit >16 KiB of 3-byte UTF-8 characters ('中') so naive byte slicing would split a rune.
 	res, aborted := reg.Execute(context.Background(), []trace.Block{{
 		Type: trace.BlockToolUse, ID: "c_utf8", Name: "bash",
-		Input: map[string]any{"cmd": `python3 -c 'print("头_" + "中"*8000 + "_尾")'`},
+		Input: map[string]any{"command": `python3 -c 'print("头_" + "中"*8000 + "_尾")'`},
 	}}, nil, nil)
 	if aborted || len(res) != 1 || res[0].IsError {
 		t.Fatalf("unexpected result: aborted=%v res=%+v", aborted, res)

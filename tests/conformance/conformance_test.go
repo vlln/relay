@@ -226,9 +226,9 @@ func writeFrozenProfile(t *testing.T, dir, protocol, baseURL, model, system stri
 			"parameters": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"cmd": map[string]any{"type": "string"},
+					"command": map[string]any{"type": "string"},
 				},
-				"required": []string{"cmd"},
+				"required": []string{"command"},
 			},
 		}}
 	}
@@ -564,21 +564,21 @@ func TestAllDirectVendorProtocolsAndShellTool(t *testing.T) {
 		{
 			protocol: "anthropic",
 			resps: []scriptedResp{
-				{sse: anthropicToolUseSSE("a1", "call_1", "bash", `{"cmd":"echo relay-v2-ok"}`)},
+				{sse: anthropicToolUseSSE("a1", "call_1", "bash", `{"command":"echo relay-v2-ok"}`)},
 				{sse: anthropicTextSSE("a2", "done-anthropic", 30, 10)},
 			},
 		},
 		{
 			protocol: "openai_chat",
 			resps: []scriptedResp{
-				{sse: openAIChatToolUseSSE("call_2", "bash", `{"cmd":"echo relay-v2-ok"}`)},
+				{sse: openAIChatToolUseSSE("call_2", "bash", `{"command":"echo relay-v2-ok"}`)},
 				{sse: openAIChatTextSSE("done-openai-chat")},
 			},
 		},
 		{
 			protocol: "openai_responses",
 			resps: []scriptedResp{
-				{sse: openAIResponsesToolUseSSE("call_3", "bash", `{"cmd":"echo relay-v2-ok"}`)},
+				{sse: openAIResponsesToolUseSSE("call_3", "bash", `{"command":"echo relay-v2-ok"}`)},
 				{sse: openAIResponsesTextSSE("done-openai-responses")},
 			},
 		},

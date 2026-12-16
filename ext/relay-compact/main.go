@@ -46,7 +46,7 @@ func (d *traceDigest) addAction(entry map[string]any) {
 			name, _ := blk["name"].(string)
 			op := name
 			if in, ok := blk["input"].(map[string]any); ok {
-				for _, k := range []string{"path", "file_path", "pattern", "cmd", "command", "url", "prompt"} {
+				for _, k := range []string{"path", "file_path", "pattern", "command", "url", "prompt"} {
 					if v, ok := in[k].(string); ok && strings.TrimSpace(v) != "" {
 						op = fmt.Sprintf("%s(%s)", name, clipOneLine(v, 48))
 						break
@@ -211,9 +211,6 @@ func main() {
 				continue
 			}
 			inTok, _ := usage["input"].(float64)
-			if inTok == 0 {
-				inTok, _ = usage["input_tokens"].(float64)
-			}
 			if inTok == 0 {
 				inTok, _ = usage["total_tokens"].(float64)
 			}

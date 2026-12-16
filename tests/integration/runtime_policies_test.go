@@ -262,7 +262,7 @@ func TestRealToolExecutionEditFileBashAndAbortRecovery(t *testing.T) {
 			)
 		case 2:
 			testutil.WriteAnthropicToolUseSSE(w, "m2", 10, 10,
-				testutil.SSEToolCall{ID: "b_hang", Name: "bash", Input: map[string]any{"cmd": "sleep 20"}},
+				testutil.SSEToolCall{ID: "b_hang", Name: "bash", Input: map[string]any{"command": "sleep 20"}},
 			)
 		default:
 			testutil.WriteAnthropicTextSSE(w, "m3", 10, 5, "recovered-ok")
@@ -278,7 +278,7 @@ func TestRealToolExecutionEditFileBashAndAbortRecovery(t *testing.T) {
   "options": {"max_tokens": 128},
   "tools": [
     {"name":"edit_file","description":"edit","parameters":{"type":"object","properties":{"path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"}}}},
-    {"name":"bash","description":"bash","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}
+    {"name":"bash","description":"bash","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}
   ]
 }`, srv.URL)), 0o644)
 	t.Setenv("K", "x")

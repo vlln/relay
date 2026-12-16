@@ -232,20 +232,11 @@ func (m *bashJobManager) run(ctx context.Context, defaultTimeout time.Duration, 
 	}
 	cmdStr, _ := input["command"].(string)
 	if cmdStr == "" {
-		cmdStr, _ = input["cmd"].(string)
-	}
-	if cmdStr == "" {
 		return "missing command", true, nil
 	}
 
 	bg, _ := input["run_in_background"].(bool)
-	if !bg {
-		bg, _ = input["background"].(bool)
-	}
 	waitMs, hasWaitMs := parseIntArg(input["soft_timeout_ms"])
-	if !hasWaitMs {
-		waitMs, hasWaitMs = parseIntArg(input["wait_ms"])
-	}
 	useSoftWait := bg || hasWaitMs
 	if hardMs, hasHard := parseIntArg(input["timeout_ms"]); hasHard && hardMs > 0 {
 		defaultTimeout = time.Duration(hardMs) * time.Millisecond
@@ -321,8 +312,8 @@ func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Dura
 	if !ok {
 		return toolhost.FormatControlEventAttrs("unknown_job", "bash", map[string]string{"job_id": jobID}, fmt.Sprintf("No active or recorded bash job %q.", jobID)), true, nil
 	}
-	action, _ := input["action"].(string)
-	if kill, _ := input["kill"].(bool); kill || strings.EqualFold(strings.TrimSpace(action), "kill") {
+	action := strings.ToLower(strings.TrimSpace(fmt.Sprint(input["action"])))
+	if action == "kill" {
 		procutil.KillGroup(job.cmd)
 		select {
 		case <-job.done:
@@ -335,10 +326,14 @@ func (m *bashJobManager) handleJob(ctx context.Context, defaultTimeout time.Dura
 			"log_path":  job.logPath,
 		}, truncateHeadTail(delta, defaultMaxToolOutputBytes, job.logPath)), false, nil
 	}
-	if waitMs, ok := parseIntArg(input["wait_ms"]); ok && waitMs > 0 {
-		waitDur := time.Duration(waitMs) * time.Millisecond
-		if defaultTimeout > 0 && waitDur > defaultTimeout {
-			waitDur = defaultTimeout
+	waitMs, hasWait := parseIntArg(input["timeout_ms"])
+	if action == "wait" || (hasWait && waitMs > 0) {
+		waitDur := defaultTimeout
+		if hasWait && waitMs > 0 {
+			waitDur = time.Duration(waitMs) * time.Millisecond
+			if defaultTimeout > 0 && waitDur > defaultTimeout {
+				waitDur = defaultTimeout
+			}
 		}
 		timer := time.NewTimer(waitDur)
 		select {

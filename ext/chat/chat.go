@@ -595,7 +595,7 @@ func formatApprovalSummary(input map[string]any) string {
 	if len(input) == 0 {
 		return ""
 	}
-	for _, k := range []string{"cmd", "command", "path", "file_path", "url", "pty_id", "job_id", "prompt"} {
+	for _, k := range []string{"command", "path", "file_path", "url", "pty_id", "job_id", "prompt"} {
 		if v, ok := input[k].(string); ok && strings.TrimSpace(v) != "" {
 			return fmt.Sprintf("%s=%q", k, clipText(strings.Join(strings.Fields(strings.TrimSpace(v)), " "), 80))
 		}

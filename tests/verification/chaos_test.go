@@ -144,7 +144,7 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 	// Simulate state left on disk by kill -9 right after action(tool_use) was fsynced.
 	if _, err := log.Append(
 		trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: "run tool"}}},
-		trace.Entry{Type: trace.TypeAction, StopReason: "tool_use", Content: []trace.Block{{Type: trace.BlockToolUse, ID: "call_orphan", Name: "bash", Input: map[string]any{"cmd": "sleep 99"}}}},
+		trace.Entry{Type: trace.TypeAction, StopReason: "tool_use", Content: []trace.Block{{Type: trace.BlockToolUse, ID: "call_orphan", Name: "bash", Input: map[string]any{"command": "sleep 99"}}}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		cmdStr := fmt.Sprintf("sleep 30 & echo $! > %s; wait", pidFile)
-		inJSON, _ := json.Marshal(map[string]any{"cmd": cmdStr})
+		inJSON, _ := json.Marshal(map[string]any{"command": cmdStr})
 		partialJSON, _ := json.Marshal(string(inJSON))
 		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_eof\",\"name\":\"bash\",\"input\":{}}}\n\n")
 		fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":%s}}\n\n", partialJSON)
@@ -356,7 +356,7 @@ func TestMultiRoundSIGKILLWithBlobsAndCompactionRecovery(t *testing.T) {
 		// Alternate between large tool_use (which writes >64KiB blob) and text responses.
 		if n%2 == 1 {
 			cmdStr := fmt.Sprintf("python3 -c 'print(\"BLOB_%d_\" + \"B\"*70000)'", n)
-			testutil.WriteAnthropicToolUseSSE(w, fmt.Sprintf("msg_%d", n), 1500, 20, testutil.SSEToolCall{ID: fmt.Sprintf("call_%d", n), Name: "bash", Input: map[string]any{"cmd": cmdStr}})
+			testutil.WriteAnthropicToolUseSSE(w, fmt.Sprintf("msg_%d", n), 1500, 20, testutil.SSEToolCall{ID: fmt.Sprintf("call_%d", n), Name: "bash", Input: map[string]any{"command": cmdStr}})
 			return
 		}
 		testutil.WriteAnthropicTextSSE(w, fmt.Sprintf("msg_%d", n), 1500, 10, fmt.Sprintf("done-%d", n))
@@ -440,7 +440,7 @@ func TestSubagentSIGKILLCleansUpGrandchildProcess(t *testing.T) {
 		}
 		// Child subagent relay calls bash
 		cmdStr := fmt.Sprintf("sleep 30 & echo $! > %s; wait", pidFile)
-		testutil.WriteAnthropicToolUseSSE(w, "msg_bash", 10, 10, testutil.SSEToolCall{ID: "call_bash", Name: "bash", Input: map[string]any{"cmd": cmdStr}})
+		testutil.WriteAnthropicToolUseSSE(w, "msg_bash", 10, 10, testutil.SSEToolCall{ID: "call_bash", Name: "bash", Input: map[string]any{"command": cmdStr}})
 	}))
 	defer srv.Close()
 

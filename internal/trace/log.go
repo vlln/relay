@@ -84,17 +84,6 @@ type HeadPointer struct {
 	RecordID *string `json:"recordId,omitempty"` // nil means tail of Branch
 }
 
-type LineageMeta struct {
-	Type       string  `json:"type"` // "forked_from"
-	SessionID  string  `json:"sessionId"`
-	AtRecordID *string `json:"atRecordId,omitempty"`
-}
-
-type InvocationMeta struct {
-	SessionID  string  `json:"sessionId"`
-	AtRecordID *string `json:"atRecordId,omitempty"`
-}
-
 // SessionHeader is persisted in <session-dir>/manifest.json.
 type SessionHeader struct {
 	Type                     string                `json:"type"`
@@ -104,8 +93,6 @@ type SessionHeader struct {
 	ProfileFingerprint       string                `json:"profile_fingerprint"`
 	Branches                 map[string]BranchMeta `json:"branches"`
 	HEAD                     HeadPointer           `json:"HEAD"`
-	Lineage                  *LineageMeta          `json:"lineage,omitempty"`
-	Invocation               *InvocationMeta       `json:"invocation,omitempty"`
 	ParentSession            *string               `json:"parent_session,omitempty"`
 	ParentProfileFingerprint *string               `json:"parent_profile_fingerprint,omitempty"`
 	ForkedFrom               *string               `json:"forked_from,omitempty"`
@@ -680,12 +667,8 @@ func (l *Log) appendBranchEntriesLocked(branch string, entries []Entry) error {
 			encodeBufPool.Put(buf)
 		}
 	}()
-	enc := json.NewEncoder(buf)
-	enc.SetEscapeHTML(false)
-	for i := range entries {
-		if err := enc.Encode(&entries[i]); err != nil {
-			return err
-		}
+	if err := encodeEntries(buf, entries); err != nil {
+		return err
 	}
 	if _, err := l.activeFile.Write(buf.Bytes()); err != nil {
 		return err
@@ -724,25 +707,15 @@ func writeManifestAtomic(path string, hdr SessionHeader) error {
 	return os.Rename(tmp, path)
 }
 
-func appendLinesFsync(path string, records []any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	for _, rec := range records {
-		b, err := json.Marshal(rec)
-		if err != nil {
-			return err
-		}
-		if _, err := f.Write(append(b, '\n')); err != nil {
+func encodeEntries(buf *bytes.Buffer, entries []Entry) error {
+	enc := json.NewEncoder(buf)
+	enc.SetEscapeHTML(false)
+	for i := range entries {
+		if err := enc.Encode(&entries[i]); err != nil {
 			return err
 		}
 	}
-	return f.Sync()
+	return nil
 }
 
 func NewID() string {

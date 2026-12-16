@@ -89,7 +89,7 @@ func TestSWECorpusReplayAndCompactionInvariants(t *testing.T) {
 				pendingCallID = callID
 				ent = trace.Entry{
 					Type:    trace.TypeAction,
-					Content: []trace.Block{{Type: trace.BlockToolUse, ID: callID, Name: "bash", Input: map[string]any{"cmd": m.Text}}},
+					Content: []trace.Block{{Type: trace.BlockToolUse, ID: callID, Name: "bash", Input: map[string]any{"command": m.Text}}},
 					Usage:   &trace.Usage{Input: 150 + step*20, Output: 40},
 				}
 			} else if pendingCallID != "" {
@@ -299,7 +299,7 @@ func TestSWECorpusFullStackInteractiveReplay(t *testing.T) {
 			msgID := fmt.Sprintf("m_%d", idx)
 			if idx < len(aiSteps)-1 {
 				testutil.WriteAnthropicToolUseSSE(w, msgID, inTok, 12, testutil.SSEToolCall{
-					ID: fmt.Sprintf("swe_c_%d_%d", i, idx), Name: "bash", Input: map[string]any{"cmd": aiSteps[idx]},
+					ID: fmt.Sprintf("swe_c_%d_%d", i, idx), Name: "bash", Input: map[string]any{"command": aiSteps[idx]},
 				})
 				return
 			}
@@ -310,7 +310,7 @@ func TestSWECorpusFullStackInteractiveReplay(t *testing.T) {
 		tmp := t.TempDir()
 		profDir := filepath.Join(tmp, "prof")
 		_ = os.MkdirAll(profDir, 0o755)
-		manifest := fmt.Sprintf(`{"version":3,"name":"swe-replay","provider":{"protocol":"anthropic","base_url":%q,"api_key_env":"SWE_KEY","model":"m"},"options":{"max_tokens":256},"tools":[{"name":"bash","description":"run","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}]}`, srv.URL)
+		manifest := fmt.Sprintf(`{"version":3,"name":"swe-replay","provider":{"protocol":"anthropic","base_url":%q,"api_key_env":"SWE_KEY","model":"m"},"options":{"max_tokens":256},"tools":[{"name":"bash","description":"run","parameters":{"type":"object","properties":{"command":{"type":"string"}}}}]}`, srv.URL)
 		_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(manifest), 0o644)
 		t.Setenv("SWE_KEY", "k")
 

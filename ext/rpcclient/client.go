@@ -118,16 +118,8 @@ func Start(cfg Config) (*Client, error) {
 					if entry["type"] == "action" {
 						var inTok, outTok float64
 						if u, ok := entry["usage"].(map[string]any); ok {
-							if v, ok := u["input"].(float64); ok {
-								inTok = v
-							} else {
-								inTok, _ = u["input_tokens"].(float64)
-							}
-							if v, ok := u["output"].(float64); ok {
-								outTok = v
-							} else {
-								outTok, _ = u["output_tokens"].(float64)
-							}
+							inTok, _ = u["input"].(float64)
+							outTok, _ = u["output"].(float64)
 						}
 						c.stateMu.Lock()
 						c.inTokens += int(inTok)

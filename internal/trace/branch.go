@@ -1,6 +1,7 @@
 package trace
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -308,6 +309,7 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingS
 	if err != nil {
 		return ForkResult{}, fmt.Errorf("open source trace: %w", err)
 	}
+	defer srcLog.Close()
 	newProf, err := profile.Load(newProfileDir)
 	if err != nil {
 		return ForkResult{}, fmt.Errorf("load target profile: %w", err)
@@ -391,12 +393,7 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingS
 		Branches: map[string]BranchMeta{
 			"main": {ParentBranch: nil, ParentRecordID: nil, CreatedAt: now},
 		},
-		HEAD: HeadPointer{Branch: "main"},
-		Lineage: &LineageMeta{
-			Type:       "forked_from",
-			SessionID:  parentID,
-			AtRecordID: forkedFromPtr,
-		},
+		HEAD:                     HeadPointer{Branch: "main"},
 		ParentSession:            &parentID,
 		ParentProfileFingerprint: &parentFP,
 		ForkedFrom:               forkedFromPtr,
@@ -406,13 +403,20 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingS
 	if err := os.MkdirAll(filepath.Join(dstSessionDir, "records"), 0o755); err != nil {
 		return ForkResult{}, fmt.Errorf("create dst records dir: %w", err)
 	}
-	records := make([]any, 0, len(copied))
-	for _, e := range copied {
-		records = append(records, e)
-	}
-	if len(records) > 0 {
-		if err := appendLinesFsync(filepath.Join(dstSessionDir, "records", "main.jsonl"), records); err != nil {
+	if len(copied) > 0 {
+		var buf bytes.Buffer
+		if err := encodeEntries(&buf, copied); err != nil {
+			return ForkResult{}, fmt.Errorf("encode forked records: %w", err)
+		}
+		f, err := os.OpenFile(filepath.Join(dstSessionDir, "records", "main.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
 			return ForkResult{}, fmt.Errorf("write forked records: %w", err)
+		}
+		_, werr := f.Write(buf.Bytes())
+		serr := f.Sync()
+		cerr := f.Close()
+		if werr != nil || serr != nil || cerr != nil {
+			return ForkResult{}, fmt.Errorf("write forked records: %v / %v / %v", werr, serr, cerr)
 		}
 	}
 	if err := writeManifestAtomic(dstManifestPath, hdr); err != nil {
