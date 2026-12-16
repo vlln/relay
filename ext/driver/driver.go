@@ -36,6 +36,25 @@ type RetryPolicy struct {
 	OnRetry    func(attempt, maxRetries int, code string, wait time.Duration)
 }
 
+// Normalized resolves zero/negative defaults on RetryPolicy into concrete bounds.
+func (p RetryPolicy) Normalized() (maxRetries int, baseDelay, maxDelay time.Duration) {
+	maxRetries = p.MaxRetries
+	if maxRetries == 0 {
+		maxRetries = 3
+	} else if maxRetries < 0 {
+		maxRetries = 0
+	}
+	baseDelay = p.BaseDelay
+	if baseDelay <= 0 {
+		baseDelay = 500 * time.Millisecond
+	}
+	maxDelay = p.MaxDelay
+	if maxDelay <= 0 {
+		maxDelay = 30 * time.Second
+	}
+	return maxRetries, baseDelay, maxDelay
+}
+
 // OpenOptions configures an embedded Layer 0 Engine wrapped by Driver.
 type OpenOptions struct {
 	ProfileDir string
@@ -127,8 +146,7 @@ func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
 // (AppendObservation, AppendCompaction, Header, ActivePath, ReadBlob, etc.).
 func (d *Driver) Engine() *relay.Engine { return d.eng }
 
-// Close aborts any active turn, waits for idle, and closes the underlying Engine.
-func (d *Driver) Close() {
+func (d *Driver) bumpAndAbort() {
 	d.stateMu.Lock()
 	d.gen++
 	cancel := d.cancel
@@ -137,6 +155,11 @@ func (d *Driver) Close() {
 		cancel()
 	}
 	d.eng.Abort()
+}
+
+// Close aborts any active turn, waits for idle, and closes the underlying Engine.
+func (d *Driver) Close() {
+	d.bumpAndAbort()
 	d.eng.Close()
 }
 
@@ -149,8 +172,7 @@ func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 	if len(pending) == 0 {
 		return 0, nil
 	}
-	results := d.execTools(ctx, pending)
-	if _, err := d.eng.AppendObservation("tool", false, results); err != nil {
+	if _, err := d.eng.AppendObservation("tool", false, d.execTools(ctx, pending)); err != nil {
 		return 0, err
 	}
 	return len(pending), nil
@@ -161,16 +183,8 @@ func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 // atomically checks out a fresh root branch via Checkout(nil). An in-flight turn
 // cannot resurrect the reset branch.
 func (d *Driver) Reset() (*string, string, error) {
-	d.stateMu.Lock()
-	d.gen++
-	cancel := d.cancel
-	d.stateMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	d.eng.Abort()
+	d.bumpAndAbort()
 	d.eng.WaitIdle()
-
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
 	d.queue.reset()
@@ -203,39 +217,36 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 		return d.gen != myGen
 	}
 
-	// If parent ctx cancels, abort Layer 0 promptly.
-	stopAbort := context.AfterFunc(tctx, func() {
-		d.eng.Abort()
-	})
+	stopAbort := context.AfterFunc(tctx, func() { d.eng.Abort() })
 	defer stopAbort()
 
-	maxRetries := d.retry.MaxRetries
-	if maxRetries == 0 {
-		maxRetries = 3
-	} else if maxRetries < 0 {
-		maxRetries = 0
-	}
-	baseDelay := d.retry.BaseDelay
-	if baseDelay <= 0 {
-		baseDelay = 500 * time.Millisecond
-	}
-	maxDelay := d.retry.MaxDelay
-	if maxDelay <= 0 {
-		maxDelay = 30 * time.Second
-	}
-
+	maxRetries, baseDelay, maxDelay := d.retry.Normalized()
 	var res TurnResult
 	var textBuf strings.Builder
-	retries := 0
-
-	for {
+	finish := func(status string, te *TurnError, err error) (TurnResult, error) {
+		res.Status = status
+		if status != "reset" {
+			res.Text = textBuf.String()
+		}
+		res.Err = te
+		return res, err
+	}
+	interrupted := func() (TurnResult, error, bool) {
 		if isReset() {
-			res.Status = "reset"
-			return res, nil
+			r, err := finish("reset", nil, nil)
+			return r, err, true
 		}
 		if tctx.Err() != nil {
-			res.Status = "aborted"
-			return res, tctx.Err()
+			r, err := finish("aborted", nil, tctx.Err())
+			return r, err, true
+		}
+		return TurnResult{}, nil, false
+	}
+
+	retries := 0
+	for {
+		if r, err, stop := interrupted(); stop {
+			return r, err
 		}
 
 		d.queue.reset()
@@ -246,16 +257,12 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 		for {
 			ev, ok := d.queue.pop(tctx)
 			if !ok {
-				// Context cancelled or reset; wait for L0 abort turn_end cleanly.
 				d.eng.Abort()
 				d.eng.WaitIdle()
-				if isReset() {
-					res.Status = "reset"
-					return res, nil
+				if r, err, stop := interrupted(); stop {
+					return r, err
 				}
-				res.Status = "aborted"
-				res.Text = textBuf.String()
-				return res, tctx.Err()
+				return finish("aborted", nil, tctx.Err())
 			}
 			switch ev.Type {
 			case "delta":
@@ -267,11 +274,12 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 				}
 			case "trace":
 				if ev.Entry != nil && ev.Entry.Usage != nil {
-					res.Usage.Input += ev.Entry.Usage.Input
-					res.Usage.Output += ev.Entry.Usage.Output
-					res.Usage.CacheRead += ev.Entry.Usage.CacheRead
-					res.Usage.CacheWrite += ev.Entry.Usage.CacheWrite
-					res.Usage.TotalTokens += ev.Entry.Usage.TotalTokens
+					u := ev.Entry.Usage
+					res.Usage.Input += u.Input
+					res.Usage.Output += u.Output
+					res.Usage.CacheRead += u.CacheRead
+					res.Usage.CacheWrite += u.CacheWrite
+					res.Usage.TotalTokens += u.TotalTokens
 				}
 				if opts.Callbacks.OnTrace != nil {
 					opts.Callbacks.OnTrace(ev)
@@ -296,10 +304,8 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 		}
 
 		res.ActiveLeafID = endEv.ActiveLeafID
-
 		if isReset() {
-			res.Status = "reset"
-			return res, nil
+			return finish("reset", nil, nil)
 		}
 
 		switch endEv.Status {
@@ -313,8 +319,7 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 			}
 			// 1) Bounded single-attempt compact_retry on context overflow.
 			if lastErr.ContextOverflow && !res.CompactedRetry && d.compact != nil {
-				summary, firstKeptID, ok, cerr := d.compact(tctx, d.eng)
-				if cerr == nil && ok && strings.TrimSpace(summary) != "" {
+				if summary, firstKeptID, ok, cerr := d.compact(tctx, d.eng); cerr == nil && ok && strings.TrimSpace(summary) != "" {
 					if _, aerr := d.eng.AppendCompaction(summary, firstKeptID); aerr == nil {
 						res.CompactedRetry = true
 						textBuf.Reset()
@@ -331,64 +336,42 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 					d.retry.OnRetry(retries, maxRetries, lastErr.Code, wait)
 				}
 				if !SleepContext(tctx, wait) {
-					if isReset() {
-						res.Status = "reset"
-						return res, nil
+					if r, err, stop := interrupted(); stop {
+						return r, err
 					}
-					res.Status = "aborted"
-					res.Text = textBuf.String()
-					return res, tctx.Err()
+					return finish("aborted", nil, tctx.Err())
 				}
 				textBuf.Reset()
 				continue
 			}
-			res.Status = "error"
-			res.Text = textBuf.String()
-			res.Err = lastErr
-			return res, lastErr
+			return finish("error", lastErr, lastErr)
 
 		case "aborted":
-			res.Status = "aborted"
-			res.Text = textBuf.String()
-			return res, tctx.Err()
+			return finish("aborted", nil, tctx.Err())
 
 		case "awaiting_tool":
 			retries = 0
 			res.Iterations++
 			if opts.MaxIterations > 0 && res.Iterations > opts.MaxIterations {
-				res.Status = "max_iterations"
-				res.Text = textBuf.String()
-				return res, nil
+				return finish("max_iterations", nil, nil)
 			}
-			calls := endEv.PendingToolUses
-			if len(calls) == 0 {
-				res.Status = "completed"
-				res.Text = textBuf.String()
-				return res, nil
+			if len(endEv.PendingToolUses) == 0 {
+				return finish("completed", nil, nil)
 			}
-			results := d.execTools(tctx, calls)
+			results := d.execTools(tctx, endEv.PendingToolUses)
 			if isReset() {
-				res.Status = "reset"
-				return res, nil
+				return finish("reset", nil, nil)
 			}
 			if _, err := d.eng.AppendObservation("tool", false, results); err != nil {
 				te := &TurnError{Code: "storage_error", Message: err.Error()}
-				res.Status = "error"
-				res.Text = textBuf.String()
-				res.Err = te
-				return res, te
+				return finish("error", te, te)
 			}
-			if tctx.Err() != nil {
-				res.Status = "aborted"
-				res.Text = textBuf.String()
-				return res, tctx.Err()
+			if r, err, stop := interrupted(); stop {
+				return r, err
 			}
-			continue
 
 		default: // "completed"
-			res.Status = "completed"
-			res.Text = textBuf.String()
-			return res, nil
+			return finish("completed", nil, nil)
 		}
 	}
 }
@@ -500,16 +483,12 @@ func newEventQueue(deltaCap int) *eventQueue {
 	if deltaCap <= 0 {
 		deltaCap = 256
 	}
-	return &eventQueue{
-		deltaCap: deltaCap,
-		notify:   make(chan struct{}, 1),
-	}
+	return &eventQueue{deltaCap: deltaCap, notify: make(chan struct{}, 1)}
 }
 
 func (q *eventQueue) push(ev relay.Event) {
 	q.mu.Lock()
 	if ev.Type == "delta" && (ev.BlockType == "text" || ev.BlockType == "thinking") && len(q.items) >= q.deltaCap {
-		// Coalesce into the tail item if it is the same delta block type.
 		if n := len(q.items); n > 0 && q.items[n-1].Type == "delta" && q.items[n-1].BlockType == ev.BlockType && sameBlockIndex(q.items[n-1].BlockIndex, ev.BlockIndex) {
 			q.items[n-1].Text += ev.Text
 			q.mu.Unlock()
@@ -554,11 +533,8 @@ func (q *eventQueue) reset() {
 }
 
 func sameBlockIndex(a, b *int) bool {
-	if a == nil && b == nil {
-		return true
-	}
 	if a == nil || b == nil {
-		return false
+		return a == b
 	}
 	return *a == *b
 }

@@ -256,16 +256,10 @@ func (s *chatSession) runPrompt(line string) error {
 	s.turnCancel = tcancel
 	s.turnMu.Unlock()
 
-	maxRetries := s.cfg.MaxRetries
-	if maxRetries == 0 {
-		maxRetries = 3
-	} else if maxRetries < 0 {
-		maxRetries = 0
-	}
-	retryBase := s.cfg.RetryBaseDelay
-	if retryBase <= 0 {
-		retryBase = 500 * time.Millisecond
-	}
+	maxRetries, retryBase, retryMax := (driver.RetryPolicy{
+		MaxRetries: s.cfg.MaxRetries,
+		BaseDelay:  s.cfg.RetryBaseDelay,
+	}).Normalized()
 
 	var turnErr error
 	retries := 0
@@ -283,7 +277,7 @@ func (s *chatSession) runPrompt(line string) error {
 		if end.Status == "error" {
 			code, retryable, retryAfterMs := p.LastError()
 			if retryable && retries < maxRetries {
-				delay := driver.RetryDelay(retryBase, 30*time.Second, retries, retryAfterMs)
+				delay := driver.RetryDelay(retryBase, retryMax, retries, retryAfterMs)
 				if retryAfterMs <= 0 {
 					delay += time.Duration(time.Now().UnixNano() % int64(delay/4+1))
 				}
@@ -674,10 +668,14 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 	if handled, err := s.handleReadOnlySlash(line); handled {
 		return true, err
 	}
-	switch {
-	case line == "/model" || strings.HasPrefix(line, "/model "):
-		spec := strings.TrimSpace(strings.TrimPrefix(line, "/model"))
-		if spec == "" {
+	if !strings.HasPrefix(line, "/") || strings.HasPrefix(line, "//") {
+		return false, nil
+	}
+	cmd, arg, _ := strings.Cut(line, " ")
+	arg = strings.TrimSpace(arg)
+	switch cmd {
+	case "/model":
+		if arg == "" {
 			if curProf, err := profile.Load(s.cfg.ProfileDir); err == nil {
 				fmt.Fprintf(s.cfg.Out, "[model] current=%s/%s\n", curProf.Manifest.Provider.Protocol, curProf.Manifest.Provider.Model)
 			} else {
@@ -689,7 +687,7 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		if baseDir == "" {
 			baseDir = "."
 		}
-		res, err := compiler.DeriveModelProfile(s.cfg.ProfileDir, spec, filepath.Join(baseDir, ".relay", "profiles"), "")
+		res, err := compiler.DeriveModelProfile(s.cfg.ProfileDir, arg, filepath.Join(baseDir, ".relay", "profiles"), "")
 		if err != nil {
 			fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
 			return true, nil
@@ -700,34 +698,31 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 			fmt.Fprintf(s.cfg.ErrOut, "[model] error: %v\n", err)
 			return true, nil
 		}
-		fmt.Fprintf(s.cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", spec, forkRes.SessionID, forkRes.ProfileFingerprint)
-	case line == "/compact" || strings.HasPrefix(line, "/compact "):
-		sum := strings.TrimSpace(strings.TrimPrefix(line, "/compact"))
-		if sum == "" {
-			sum = "Manual compaction requested by user."
+		fmt.Fprintf(s.cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", arg, forkRes.SessionID, forkRes.ProfileFingerprint)
+	case "/compact":
+		if arg == "" {
+			arg = "Manual compaction requested by user."
 		}
 		_, leaf := s.getProc().Status()
-		if err := s.getProc().AppendCompaction(fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", sum), leaf); err != nil {
+		if err := s.getProc().AppendCompaction(fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", arg), leaf); err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[compact] error: %v\n", err)
 			return true, nil
 		}
 		fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%s\n", leaf)
-	case line == "/checkout" || strings.HasPrefix(line, "/checkout "):
-		target := strings.TrimSpace(strings.TrimPrefix(line, "/checkout"))
-		if target == "" {
+	case "/checkout":
+		if arg == "" {
 			fmt.Fprintln(s.cfg.Out, "[chat] usage: /checkout <id|root>")
 			return true, nil
 		}
 		var targetPtr *string
-		if target != "root" {
-			targetPtr = &target
+		if arg != "root" {
+			targetPtr = &arg
 		}
 		if err := s.getProc().Checkout(targetPtr); err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", err)
-			return true, nil
 		}
-	case line == "/fork" || strings.HasPrefix(line, "/fork "):
-		fields := strings.Fields(strings.TrimPrefix(line, "/fork"))
+	case "/fork":
+		fields := strings.Fields(arg)
 		if len(fields) < 2 {
 			fmt.Fprintln(s.cfg.Out, "[chat] usage: /fork <new-profile-dir> <new-session-dir>")
 			return true, nil
@@ -739,10 +734,8 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		fmt.Fprintf(s.cfg.Out, "[forked] session=%s fingerprint=%s boundary=%s\n",
 			forkRes.SessionID, forkRes.ProfileFingerprint, forkRes.ForkBoundary)
-	case strings.HasPrefix(line, "/") && !strings.HasPrefix(line, "//"):
-		fmt.Fprintf(s.cfg.ErrOut, "[chat] unknown command %q (type /help)\n", line)
 	default:
-		return false, nil
+		fmt.Fprintf(s.cfg.ErrOut, "[chat] unknown command %q (type /help)\n", line)
 	}
 	return true, nil
 }
