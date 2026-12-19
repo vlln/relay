@@ -362,19 +362,17 @@ func cmdVerify(args []string) error {
 		return fmt.Errorf("%w: verify requires --session", errUsage)
 	}
 
-	rawManifest, err := os.ReadFile(filepath.Join(*sessionDir, "manifest.json"))
+	l, err := store.Open(*sessionDir)
 	if err != nil {
-		return fmt.Errorf("read manifest.json: %w", err)
+		return fmt.Errorf("open session: %w", err)
 	}
-	var hdr trace.SessionHeader
-	if err := json.Unmarshal(rawManifest, &hdr); err != nil {
-		return fmt.Errorf("parse manifest.json: %w", err)
-	}
+	hdr := l.Header()
+	_ = l.Close()
 	if hdr.Type != trace.TypeSession || hdr.Version != 3 {
 		return fmt.Errorf("invalid session header: type=%q version=%d", hdr.Type, hdr.Version)
 	}
 	if _, ok := hdr.Branches[hdr.HEAD.Branch]; !ok {
-		return fmt.Errorf("HEAD branch %q missing from manifest branches", hdr.HEAD.Branch)
+		return fmt.Errorf("HEAD branch %q missing from branches", hdr.HEAD.Branch)
 	}
 
 	profileVerified := false

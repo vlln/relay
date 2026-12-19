@@ -405,6 +405,9 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripOpaque bo
 	if err := writeManifestAtomic(dstManifestPath, hdr); err != nil {
 		return ForkResult{}, fmt.Errorf("write forked manifest: %w", err)
 	}
+	if err := seedBranchesAndHead(dstSessionDir, hdr.Branches["main"], hdr.HEAD); err != nil {
+		return ForkResult{}, fmt.Errorf("init forked branches/HEAD: %w", err)
+	}
 
 	res := ForkResult{
 		SessionID:                newSessionID,

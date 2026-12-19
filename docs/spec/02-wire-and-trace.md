@@ -78,7 +78,9 @@ Each session is a directory guarded by a non-blocking OS-level exclusive lock on
 ```
 <session-dir>/
 ├── .lock                  # Non-blocking OS-level exclusive lock
-├── manifest.json          # SessionHeader (version: 3, profile_fingerprint, branches, HEAD)
+├── manifest.json          # Immutable session metadata (version: 3, id, ts, profile_fingerprint, fork provenance)
+├── branches.jsonl         # Append-only branch registry (single source of truth, tear-safe)
+├── HEAD                   # Atomic active pointer ({"branch":"...","record_id":...})
 ├── records/
 │   ├── main.jsonl         # Active/primary branch (UTF-8 NDJSON, fsynced, tear-safe)
 │   └── b001.jsonl         # Minted automatically on append after non-tail checkout
@@ -86,7 +88,7 @@ Each session is a directory guarded by a non-blocking OS-level exclusive lock on
     └── sha256-<hex>       # CAS externalized payloads (>= 64 KiB by default)
 ```
 
-Normal appends write only to `records/<branch>.jsonl` (and `blobs/` when externalizing large payloads) with **zero `manifest.json` rewrites**.
+`manifest.json` is written once and never rewritten. Normal appends write only to `records/<branch>.jsonl` (and `blobs/` when externalizing large payloads); branch minting appends one line to `branches.jsonl` and atomically updates `HEAD`.
 
 ### 2.1 `manifest.json` (`SessionHeader`)
 

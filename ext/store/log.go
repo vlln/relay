@@ -113,6 +113,10 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 			_ = releaseSessionLock(lockFile)
 			return nil, fmt.Errorf("write manifest.json: %w", err)
 		}
+		if err := seedBranchesAndHead(dir, hdr.Branches["main"], hdr.HEAD); err != nil {
+			_ = releaseSessionLock(lockFile)
+			return nil, fmt.Errorf("init branches/HEAD: %w", err)
+		}
 		return &Log{
 			dir:                dir,
 			lockFile:           lockFile,
@@ -153,23 +157,20 @@ func Open(path string) (*Log, error) {
 	if err := json.Unmarshal(manifestBytes, &hdr); err != nil || hdr.Type != TypeSession {
 		return nil, fmt.Errorf("invalid session manifest in %s", dir)
 	}
-	if hdr.Branches == nil {
-		hdr.Branches = make(map[string]BranchMeta)
-	}
-	if len(hdr.Branches) == 0 {
-		hdr.Branches["main"] = BranchMeta{ParentBranch: nil, ParentRecordID: nil, CreatedAt: hdr.TS}
-	}
+	hdr.Branches = make(map[string]BranchMeta)
 	if err := loadBranchesLog(dir, hdr.Branches); err != nil {
 		return nil, fmt.Errorf("load branches.jsonl in %s: %w", dir, err)
 	}
-	if head, ok := readHeadFile(dir); ok {
-		hdr.HEAD = head
+	if len(hdr.Branches) == 0 {
+		return nil, fmt.Errorf("branches.jsonl missing or empty in %s", dir)
 	}
-	if hdr.HEAD.Branch == "" {
-		hdr.HEAD.Branch = "main"
+	head, err := readHeadFileStrict(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read HEAD in %s: %w", dir, err)
 	}
+	hdr.HEAD = head
 	if _, ok := hdr.Branches[hdr.HEAD.Branch]; !ok {
-		return nil, fmt.Errorf("HEAD branch %q not found in manifest %s", hdr.HEAD.Branch, dir)
+		return nil, fmt.Errorf("HEAD branch %q not found in branches.jsonl of %s", hdr.HEAD.Branch, dir)
 	}
 	nextSeq := maxBranchSeq(hdr.Branches)
 
@@ -644,16 +645,37 @@ type branchLogRecord struct {
 func headFilePath(dir string) string { return filepath.Join(dir, "HEAD") }
 func branchesLogPath(dir string) string { return filepath.Join(dir, "branches.jsonl") }
 
-func readHeadFile(dir string) (HeadPointer, bool) {
+func readHeadFileStrict(dir string) (HeadPointer, error) {
 	data, err := os.ReadFile(headFilePath(dir))
 	if err != nil {
-		return HeadPointer{}, false
+		return HeadPointer{}, err
 	}
 	var h HeadPointer
 	if err := json.Unmarshal(bytes.TrimSpace(data), &h); err != nil || h.Branch == "" {
-		return HeadPointer{}, false
+		return HeadPointer{}, fmt.Errorf("invalid HEAD file")
 	}
-	return h, true
+	return h, nil
+}
+
+func seedBranchesAndHead(dir string, mainMeta BranchMeta, head HeadPointer) error {
+	rec := branchLogRecord{
+		Name:           "main",
+		ParentBranch:   mainMeta.ParentBranch,
+		ParentRecordID: mainMeta.ParentRecordID,
+		CreatedAt:      mainMeta.CreatedAt,
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if err := writeAtomicFile(branchesLogPath(dir), func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}); err != nil {
+		return err
+	}
+	return writeHeadAtomic(dir, head)
 }
 
 func writeHeadAtomic(dir string, h HeadPointer) error {
@@ -672,9 +694,6 @@ func loadBranchesLog(dir string, dst map[string]BranchMeta) error {
 	path := branchesLogPath(dir)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return err
 	}
 	var validEnd int64
@@ -754,8 +773,31 @@ func maxBranchSeq(branches map[string]BranchMeta) int {
 	return maxSeq
 }
 
+type immutableManifest struct {
+	Type                     string  `json:"type"`
+	Version                  int     `json:"version"`
+	ID                       string  `json:"id"`
+	TS                       string  `json:"ts"`
+	ProfileFingerprint       string  `json:"profile_fingerprint"`
+	ParentSession            *string `json:"parent_session,omitempty"`
+	ParentProfileFingerprint *string `json:"parent_profile_fingerprint,omitempty"`
+	ForkedFrom               *string `json:"forked_from,omitempty"`
+	ForkBoundary             *string `json:"fork_boundary,omitempty"`
+}
+
 func writeManifestAtomic(path string, hdr SessionHeader) error {
-	data, err := json.Marshal(hdr)
+	imm := immutableManifest{
+		Type:                     hdr.Type,
+		Version:                  hdr.Version,
+		ID:                       hdr.ID,
+		TS:                       hdr.TS,
+		ProfileFingerprint:       hdr.ProfileFingerprint,
+		ParentSession:            hdr.ParentSession,
+		ParentProfileFingerprint: hdr.ParentProfileFingerprint,
+		ForkedFrom:               hdr.ForkedFrom,
+		ForkBoundary:             hdr.ForkBoundary,
+	}
+	data, err := json.Marshal(imm)
 	if err != nil {
 		return err
 	}
