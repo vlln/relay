@@ -90,7 +90,7 @@ make build build-ext
 <p align="center">
   <img src="docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
 </p>
-<p align="center"><em>Real PTY capture of <code>relay chat</code> (local SSE mock): <code>read_file</code>, Git-style <code>/tree</code>, <code>/checkout</code>, and zero-copy fork.</em></p>
+<p align="center"><em>Tool call, <code>/checkout</code>, and fork in <code>relay chat</code> (local SSE mock).</em></p>
 
 ## Non-goals
 
