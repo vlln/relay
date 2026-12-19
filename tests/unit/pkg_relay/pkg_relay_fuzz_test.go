@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"relay/ext/store"
 	"relay/pkg/relay"
 )
 
@@ -41,14 +42,22 @@ func FuzzRelayForkOnArbitrarySessionJSONL(f *testing.F) {
 			t.Fatal(err)
 		}
 
-		res, err := relay.Fork(srcDir, dstDir, "", profDir, true)
+		res, err := store.Fork(srcDir, dstDir, "", profDir, true)
 		if err != nil {
 			return
 		}
 		// Any session produced by Fork must be cleanly openable by Layer 0.
+		prof, perr := store.LoadProfile(profDir)
+		if perr != nil {
+			t.Fatalf("LoadProfile: %v", perr)
+		}
+		st, serr := store.OpenOrCreate(dstDir, filepath.Base(dstDir), prof.Fingerprint)
+		if serr != nil {
+			t.Fatalf("Fork succeeded (session=%s) but dst failed store.OpenOrCreate: %v", res.SessionID, serr)
+		}
 		eng, _, openErr := relay.Open(relay.OpenOptions{
-			ProfileDir: profDir,
-			SessionDir: dstDir,
+			Profile: prof,
+			Store:   st,
 		})
 		if openErr != nil {
 			t.Fatalf("Fork succeeded (session=%s) but dst failed relay.Open: %v", res.SessionID, openErr)

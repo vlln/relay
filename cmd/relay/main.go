@@ -20,8 +20,9 @@ import (
 	"relay/ext/compiler"
 	"relay/ext/toolhost"
 	"relay/internal/kernel"
-	"relay/internal/profile"
 	"relay/ext/provider"
+	"relay/ext/rpc"
+	"relay/ext/store"
 	"relay/internal/trace"
 )
 
@@ -103,17 +104,17 @@ func cmdRPC(args []string) error {
 		return fmt.Errorf("%w: rpc requires --profile and --session", errUsage)
 	}
 
-	prof, err := profile.Load(*profileDir)
+	prof, err := store.LoadProfile(*profileDir)
 	if err != nil {
 		return err
 	}
 	sessionID := filepath.Base(*sessionDir)
-	log, err := trace.OpenOrCreate(*sessionDir, sessionID, prof.Fingerprint)
+	log, err := store.OpenOrCreate(*sessionDir, sessionID, prof.Fingerprint)
 	if err != nil {
 		return err
 	}
 	prov := provider.NewClient(prof)
-	sink := kernel.NewJSONLSink(os.Stdout)
+	sink := rpc.NewJSONLSink(os.Stdout)
 	k := kernel.New(prof, log, prov, sink)
 	defer k.Close()
 
@@ -133,7 +134,7 @@ func cmdRPC(args []string) error {
 	}()
 	defer signal.Stop(sigCh)
 
-	k.ServeRPC(os.Stdin)
+	rpc.Serve(k, os.Stdin)
 	return nil
 }
 
@@ -177,7 +178,7 @@ func cmdFork(args []string) error {
 	if *src == "" || *dst == "" || *newProfile == "" {
 		return fmt.Errorf("%w: fork requires --from, --to, and --profile", errUsage)
 	}
-	res, err := trace.Fork(*src, *dst, *entryID, *newProfile, *stripThinking)
+	res, err := store.Fork(*src, *dst, *entryID, *newProfile, *stripThinking)
 	if err != nil {
 		return err
 	}
@@ -223,14 +224,14 @@ func cmdChat(args []string) error {
 	}
 	var sessFP string
 	if cont {
-		if log, err := trace.Open(*sessionDir); err == nil {
+		if log, err := store.Open(*sessionDir); err == nil {
 			sessFP = log.Header().ProfileFingerprint
 			_ = log.Close()
 		}
 	}
 	if *profileDir == "" && sessFP != "" && *modelSpec == "" {
 		cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(sessFP))
-		if p, err := profile.Load(cand); err == nil && p.Fingerprint == sessFP {
+		if p, err := store.LoadProfile(cand); err == nil && p.Fingerprint == sessFP {
 			*profileDir = p.Dir
 		}
 	}
@@ -242,9 +243,9 @@ func cmdChat(args []string) error {
 		*profileDir = res.OutDir
 	}
 	if sessFP != "" {
-		if targetProf, err := profile.Load(*profileDir); err == nil && targetProf.Fingerprint != sessFP {
+		if targetProf, err := store.LoadProfile(*profileDir); err == nil && targetProf.Fingerprint != sessFP {
 			forkedSess := filepath.Join(filepath.Dir(*sessionDir), time.Now().Format("20060102-150405.000")+"-model")
-			if _, ferr := trace.Fork(*sessionDir, forkedSess, "", *profileDir, true); ferr != nil {
+			if _, ferr := store.Fork(*sessionDir, forkedSess, "", *profileDir, true); ferr != nil {
 				return fmt.Errorf("fork continued session for new profile: %w", ferr)
 			}
 			fmt.Fprintf(os.Stderr, "[chat] forked session=%s for updated profile\n", forkedSess)
@@ -285,11 +286,11 @@ func cmdProject(args []string) error {
 	if *profileDir == "" || *sessionDir == "" {
 		return fmt.Errorf("%w: project requires --profile and --session", errUsage)
 	}
-	prof, err := profile.Load(*profileDir)
+	prof, err := store.LoadProfile(*profileDir)
 	if err != nil {
 		return err
 	}
-	log, err := trace.Open(*sessionDir)
+	log, err := store.Open(*sessionDir)
 	if err != nil {
 		return err
 	}
@@ -374,7 +375,7 @@ func cmdVerify(args []string) error {
 
 	profileVerified := false
 	if *profileDir != "" {
-		prof, err := profile.Load(*profileDir)
+		prof, err := store.LoadProfile(*profileDir)
 		if err != nil {
 			return fmt.Errorf("load profile: %w", err)
 		}

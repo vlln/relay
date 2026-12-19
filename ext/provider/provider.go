@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"relay/ext/store"
 	"relay/internal/profile"
 	"relay/internal/trace"
 	"relay/pkg/relay"
@@ -120,7 +121,7 @@ func validateHTTPConfig(cfg profile.ProviderConfig) error {
 }
 
 func NewClientFromProfileDir(profileDir string, opts ...ClientOption) (*Client, error) {
-	prof, err := profile.Load(profileDir)
+	prof, err := store.LoadProfile(profileDir)
 	if err != nil {
 		return nil, err
 	}

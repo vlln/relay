@@ -1,5 +1,5 @@
-// Package profile loads frozen, OS-agnostic EffectiveProfiles and verifies their
-// deterministic SHA-256 semantic content fingerprints.
+// Package profile parses and validates OS-agnostic EffectiveProfiles and computes
+// their deterministic SHA-256 semantic content fingerprints with zero OS/disk imports.
 package profile
 
 import (
@@ -8,8 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -81,8 +79,7 @@ type EffectiveProfile struct {
 	Fingerprint string
 }
 
-// New constructs a validated, fingerprinted EffectiveProfile directly in memory
-// without touching the filesystem (ideal for zero-disk / custom StreamProvider hosts).
+// New constructs a validated, semantically fingerprinted EffectiveProfile directly in memory.
 func New(m Manifest, system string) (*EffectiveProfile, error) {
 	if err := validateManifest(&m); err != nil {
 		return nil, err
@@ -102,17 +99,9 @@ func New(m Manifest, system string) (*EffectiveProfile, error) {
 	}, nil
 }
 
-// Load reads a compiled EffectiveProfile directory (manifest.json + optional system.md)
-// and computes its deterministic semantic profile_fingerprint.
-func Load(dir string) (*EffectiveProfile, error) {
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve profile dir: %w", err)
-	}
-	manifestBytes, err := os.ReadFile(filepath.Join(absDir, "manifest.json"))
-	if err != nil {
-		return nil, fmt.Errorf("read manifest.json: %w", err)
-	}
+// Parse strictly decodes raw manifest.json bytes (rejecting unknown fields) and optional
+// system.md bytes into a validated, semantically fingerprinted EffectiveProfile.
+func Parse(manifestBytes, systemBytes []byte) (*EffectiveProfile, error) {
 	var m Manifest
 	dec := json.NewDecoder(bytes.NewReader(manifestBytes))
 	dec.DisallowUnknownFields()
@@ -122,21 +111,11 @@ func Load(dir string) (*EffectiveProfile, error) {
 	if err := validateManifest(&m); err != nil {
 		return nil, err
 	}
-
-	var systemBytes []byte
-	sysPath := filepath.Join(absDir, "system.md")
-	if data, err := os.ReadFile(sysPath); err == nil {
-		systemBytes = data
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("read system.md: %w", err)
-	}
-
 	fp, err := ComputeFingerprint(manifestBytes, systemBytes)
 	if err != nil {
 		return nil, err
 	}
 	return &EffectiveProfile{
-		Dir:         absDir,
 		Manifest:    m,
 		System:      strings.TrimRight(string(systemBytes), "\n"),
 		Fingerprint: fp,

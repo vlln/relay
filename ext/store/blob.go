@@ -1,4 +1,4 @@
-package trace
+package store
 
 import (
 	"crypto/sha256"

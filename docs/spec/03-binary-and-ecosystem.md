@@ -27,7 +27,7 @@ cmd/relay (CLI dispatcher: rpc | chat | build | fork | project | verify | versio
 ```
 
 ### Hard Boundary Rules
-1. **Layer 0 & Driver Purity**: `internal/{kernel,trace,profile}`, `pkg/relay`, and `ext/driver` contain **zero** `os/exec` and **zero** `net/http` imports; `internal/kernel` imports zero `os`, `os/exec`, `net/http`, `syscall`, or `time` and depends only on `trace.Store` and `StreamProvider`. Layer 0 stays within the `Makefile` Pareto ratchets (`L0_MAX_SLOC ?= 2850`, `L0_MAX_API_CROSS ?= 143`).
+1. **Layer 0 & Driver Purity (WASM-Ready)**: `internal/{kernel,trace,profile}`, `pkg/relay`, and `ext/driver` contain **zero** `os`, `syscall`, `os/exec`, and `net/http` imports and compile natively to `GOOS=js GOARCH=wasm`. `internal/kernel` also imports zero `time` and depends only on `trace.Store` and `StreamProvider`. Layer 0 stays within the `Makefile` Pareto ratchets (`L0_MAX_SLOC ?= 1350`, `L0_MAX_API_CROSS ?= 122`).
 2. **Compiler Isolation**: `internal/kernel` and `internal/profile` MUST NOT import `ext/compiler`.
 3. **Three Integration Surfaces**:
    - **`pkg/relay` + `ext/driver` + `ext/provider`** (or custom `relay.StreamProvider`): In-process Go embedding for host applications (e.g., Joshbot or custom orchestrators).

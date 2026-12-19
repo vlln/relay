@@ -25,7 +25,7 @@ import (
 	"relay/ext/procutil"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
-	"relay/internal/profile"
+	"relay/ext/store"
 	"relay/internal/trace"
 )
 
@@ -207,11 +207,11 @@ func (s *chatSession) watchSignals() func() {
 }
 
 func (s *chatSession) forkAndRestart(newProfile, newSession string) (trace.ForkResult, error) {
-	if _, err := profile.Load(newProfile); err != nil {
+	if _, err := store.LoadProfile(newProfile); err != nil {
 		return trace.ForkResult{}, fmt.Errorf("invalid target profile %s: %w", newProfile, err)
 	}
 	s.getProc().Stop()
-	forkRes, err := trace.Fork(s.cfg.SessionDir, newSession, "", newProfile, true)
+	forkRes, err := store.Fork(s.cfg.SessionDir, newSession, "", newProfile, true)
 	if err != nil {
 		return trace.ForkResult{}, fmt.Errorf("fork failed: %w", err)
 	}
@@ -676,7 +676,7 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 	switch cmd {
 	case "/model":
 		if arg == "" {
-			if curProf, err := profile.Load(s.cfg.ProfileDir); err == nil {
+			if curProf, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
 				fmt.Fprintf(s.cfg.Out, "[model] current=%s/%s\n", curProf.Manifest.Provider.Protocol, curProf.Manifest.Provider.Model)
 			} else {
 				fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
@@ -742,11 +742,11 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 
 func (s *chatSession) printSessionBanner() {
 	modelDesc := s.cfg.ProfileDir
-	if prof, err := profile.Load(s.cfg.ProfileDir); err == nil {
+	if prof, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
 		modelDesc = prof.Manifest.Provider.Protocol + "/" + prof.Manifest.Provider.Model
 	}
 	sid, leaf := s.getProc().Status()
-	if l, err := trace.Open(s.cfg.SessionDir); err == nil {
+	if l, err := store.Open(s.cfg.SessionDir); err == nil {
 		path := l.PathToRoot(leaf)
 		_ = l.Close()
 		if len(path) > 0 {
@@ -968,7 +968,7 @@ func sendHerdrRPC(method, state string) {
 }
 
 func printSessionTree(out io.Writer, sessionDir string) {
-	l, err := trace.Open(sessionDir)
+	l, err := store.Open(sessionDir)
 	if err != nil {
 		fmt.Fprintf(out, "[tree] error: %v\n", err)
 		return

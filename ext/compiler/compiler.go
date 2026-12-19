@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"relay/ext/store"
 	"relay/internal/profile"
 )
 
@@ -297,7 +298,7 @@ func finalizeProfile(merged profile.Manifest, systemParts map[string]string, ski
 		}
 	}
 
-	loaded, err := profile.Load(outDir)
+	loaded, err := store.LoadProfile(outDir)
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("compiled profile invalid: %w", err)
 	}

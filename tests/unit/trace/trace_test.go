@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"relay/ext/store"
 	"relay/internal/profile"
 	"relay/internal/trace"
 )
@@ -25,13 +26,13 @@ func TestSessionV3CASBlobsTwoLevelFoldAndForkIsolation(t *testing.T) {
 		m := `{"version":3,"name":"p","provider":{"protocol":"anthropic","base_url":"http://127.0.0.1:1","api_key_env":"K","model":"` + pair[1] + `"}}`
 		_ = os.WriteFile(filepath.Join(pair[0], "manifest.json"), []byte(m), 0o644)
 	}
-	profA, err := profile.Load(profDir)
+	profA, err := store.LoadProfile(profDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	sessDir := filepath.Join(tmp, "sess-v3")
-	log, err := trace.OpenOrCreate(sessDir, "sess-v3", profA.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess-v3", profA.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +164,7 @@ func TestSessionV3CASBlobsTwoLevelFoldAndForkIsolation(t *testing.T) {
 
 	// Reopen cold: verify b001 ActivePath has t1[0..3] + b1Entries[0] and zero entries from main's t2.
 	_ = log.Close()
-	reopened, err := trace.Open(sessDir)
+	reopened, err := store.Open(sessDir)
 	if err != nil {
 		t.Fatalf("cold reopen: %v", err)
 	}
@@ -174,13 +175,13 @@ func TestSessionV3CASBlobsTwoLevelFoldAndForkIsolation(t *testing.T) {
 
 	// 6. Cross-profile Fork shares CAS blobs safely even after deleting source session!
 	forkDir := filepath.Join(tmp, "sess-forked")
-	if _, err := trace.Fork(sessDir, forkDir, "", profBDir, true); err != nil {
+	if _, err := store.Fork(sessDir, forkDir, "", profBDir, true); err != nil {
 		t.Fatalf("fork failed: %v", err)
 	}
 	if err := os.RemoveAll(sessDir); err != nil {
 		t.Fatalf("remove source session: %v", err)
 	}
-	forkLog, err := trace.Open(forkDir)
+	forkLog, err := store.Open(forkDir)
 	if err != nil {
 		t.Fatalf("open forked session after deleting source: %v", err)
 	}
@@ -199,7 +200,7 @@ func mustLoadTestProfile(t testing.TB, dir, model string) *profile.EffectiveProf
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(m), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	prof, err := profile.Load(dir)
+	prof, err := store.LoadProfile(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +214,7 @@ func TestSessionV3ExternalEventBlobFraming(t *testing.T) {
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +248,7 @@ func TestSessionV3DeepBranchesAndCorruptDeadBranchIsolation(t *testing.T) {
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +344,7 @@ func TestSessionV3DeepBranchesAndCorruptDeadBranchIsolation(t *testing.T) {
 
 	// Cold Open() must succeed, ignore all 80 corrupted dead branches, discard torn tail,
 	// and reconstruct the exact 102-entry causal chain.
-	reopened, err := trace.Open(sessDir)
+	reopened, err := store.Open(sessDir)
 	if err != nil {
 		t.Fatalf("cold Open failed despite dead-branch isolation & tear-safety: %v", err)
 	}
@@ -365,7 +366,7 @@ func TestSessionV3BlobCorruptionAndIntegrity(t *testing.T) {
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +411,7 @@ func TestSessionV3TwoLevelCompactionCombinations(t *testing.T) {
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +490,7 @@ func TestSessionV3ConcurrentRaceSafety(t *testing.T) {
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +546,7 @@ func TestSessionV3LongTailLinearAppendScaling(t *testing.T) {
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +632,7 @@ func TestSessionV3AppendBranchRollbackOnWriteFailure(t *testing.T) {
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +678,7 @@ func TestSessionV3MonotonicCompactionPreventsResurrection(t *testing.T) {
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -747,7 +748,7 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 		_ = os.MkdirAll(dir, 0o755)
 		m := fmt.Sprintf(`{"version":3,"name":%q,"provider":{"protocol":"anthropic","base_url":"http://127.0.0.1:1","api_key_env":"K","model":"m"%s}}`, name, extra)
 		_ = os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(m), 0o644)
-		p, err := profile.Load(dir)
+		p, err := store.LoadProfile(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -760,7 +761,7 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 	profOmni := loadProf("omni", `,"modalities":["image/*","audio/*"]`)
 
 	sessDir := filepath.Join(tmp, "sess-media")
-	log, err := trace.OpenOrCreate(sessDir, "sess-media", profText.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess-media", profText.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +789,7 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 
 	// Re-create cleanly with exact base64 of pngBytes and oggBytes.
 	sessDir2 := filepath.Join(tmp, "sess-media-exact")
-	log2, err := trace.OpenOrCreate(sessDir2, "sess-media-exact", profText.Fingerprint)
+	log2, err := store.OpenOrCreate(sessDir2, "sess-media-exact", profText.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,10 +856,10 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 
 	// 3. Fork to Omni profile: both image/png and audio/ogg become visible from hardlinked CAS blobs!
 	forkDir := filepath.Join(tmp, "sess-media-omni")
-	if _, err := trace.Fork(sessDir2, forkDir, "", profOmniDir, true); err != nil {
+	if _, err := store.Fork(sessDir2, forkDir, "", profOmniDir, true); err != nil {
 		t.Fatalf("fork to omni: %v", err)
 	}
-	forkLog, err := trace.Open(forkDir)
+	forkLog, err := store.Open(forkDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -876,7 +877,7 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 func TestTraceCompactedColdOpenAndPrefixLoad(t *testing.T) {
 	tmp := t.TempDir()
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "s1", "sha256:test")
+	log, err := store.OpenOrCreate(sessDir, "s1", "sha256:test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +899,7 @@ func TestTraceCompactedColdOpenAndPrefixLoad(t *testing.T) {
 	}
 
 	// Reopen cold to exercise tryLoadBranchCompactedTailLocked + PathToRoot prefix loading.
-	reopened, err := trace.Open(sessDir)
+	reopened, err := store.Open(sessDir)
 	if err != nil {
 		t.Fatalf("trace.Open compacted failed: %v", err)
 	}
@@ -911,7 +912,7 @@ func TestTraceCompactedColdOpenAndPrefixLoad(t *testing.T) {
 
 func TestCompactedTailCheckoutLeafDoesNotMintSpuriousBranch(t *testing.T) {
 	dir := t.TempDir()
-	log, err := trace.OpenOrCreate(dir, "compacted-checkout", "sha256:test")
+	log, err := store.OpenOrCreate(dir, "compacted-checkout", "sha256:test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -948,7 +949,7 @@ func TestCompactedTailCheckoutLeafDoesNotMintSpuriousBranch(t *testing.T) {
 	leafID := last[0].ID
 	_ = log.Close()
 
-	reopened, err := trace.OpenOrCreate(dir, "compacted-checkout", "sha256:test")
+	reopened, err := store.OpenOrCreate(dir, "compacted-checkout", "sha256:test")
 	if err != nil {
 		t.Fatal(err)
 	}

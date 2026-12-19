@@ -58,15 +58,12 @@ func (p RetryPolicy) Normalized() (maxRetries int, baseDelay, maxDelay time.Dura
 
 // OpenOptions configures an embedded Layer 0 Engine wrapped by Driver.
 type OpenOptions struct {
-	ProfileDir string
-	SessionDir string
-	Profile    *relay.Profile       // optional; overrides ProfileDir when set
-	Store      relay.Store          // optional; overrides SessionDir when set
-	InMemory   bool                 // optional; uses zero-disk MemStore when Store and SessionDir are empty
-	Provider   relay.StreamProvider // model transport implementation (e.g. ext/provider.NewClientFromProfileDir)
-	Tools      ToolExecutor
-	Compact    CompactFunc
-	Retry      RetryPolicy
+	Profile  *relay.Profile       // required semantic profile
+	Store    relay.Store          // optional; defaults to a fresh MemStore when nil
+	Provider relay.StreamProvider // model transport implementation
+	Tools    ToolExecutor
+	Compact  CompactFunc
+	Retry    RetryPolicy
 }
 
 // TurnCallbacks receives streaming and lifecycle updates during RunTurn.
@@ -135,13 +132,10 @@ type Driver struct {
 func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
 	d := &Driver{tools: opts.Tools, compact: opts.Compact, retry: opts.Retry}
 	eng, ready, err := relay.Open(relay.OpenOptions{
-		ProfileDir: opts.ProfileDir,
-		SessionDir: opts.SessionDir,
-		Profile:    opts.Profile,
-		Store:      opts.Store,
-		InMemory:   opts.InMemory,
-		Provider:   opts.Provider,
-		Egress:     relay.SinkFunc(d.onEvent),
+		Profile:  opts.Profile,
+		Store:    opts.Store,
+		Provider: opts.Provider,
+		Egress:   relay.SinkFunc(d.onEvent),
 	})
 	if err != nil {
 		return nil, relay.ReadyInfo{}, err

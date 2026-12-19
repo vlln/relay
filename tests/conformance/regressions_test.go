@@ -14,8 +14,8 @@ import (
 	"sync"
 	"testing"
 
+	"relay/ext/store"
 	"relay/ext/runtime"
-	"relay/internal/profile"
 	"relay/internal/trace"
 )
 
@@ -627,11 +627,11 @@ func TestRelayVerifyDetectsCleanAndCorruptedSession(t *testing.T) {
 	writeFrozenProfile(t, profDir, "openai_chat", "http://127.0.0.1:1", "gpt-test", "sys", false)
 	sessDir := filepath.Join(tmp, "sess")
 
-	prof, err := profile.Load(profDir)
+	prof, err := store.LoadProfile(profDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lg, err := trace.OpenOrCreate(sessDir, "verify-sess", prof.Fingerprint)
+	lg, err := store.OpenOrCreate(sessDir, "verify-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}

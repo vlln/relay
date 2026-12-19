@@ -134,11 +134,7 @@ func FuzzDriverEventQueueCoalescing(f *testing.F) {
 			fmt.Fprintf(sb, "<%d:%d>", idx, i)
 		}
 
-		drv, _, err := driver.Open(driver.OpenOptions{
-			ProfileDir: profDir,
-			SessionDir: filepath.Join(t.TempDir(), "sess"),
-			Provider:   mustHTTPProvider(t, profDir),
-		})
+		drv, _, err := openDiskDriver(t, profDir, filepath.Join(t.TempDir(), "sess"), driver.OpenOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

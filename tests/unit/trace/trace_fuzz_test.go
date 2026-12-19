@@ -3,6 +3,7 @@ package trace_test
 import (
 	"os"
 	"path/filepath"
+	"relay/ext/store"
 	"relay/internal/trace"
 	"relay/tests/testutil"
 	"testing"
@@ -23,7 +24,7 @@ func FuzzTraceOpenAndProject(f *testing.F) {
 		_ = os.WriteFile(filepath.Join(dir, "manifest.json"), manifestBytes, 0o644)
 		_ = os.WriteFile(filepath.Join(dir, "records", "b000.jsonl"), recBytes, 0o644)
 
-		log, err := trace.Open(dir)
+		log, err := store.Open(dir)
 		if err != nil {
 			return
 		}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"relay/ext/store"
 	"relay/internal/kernel"
 	"relay/ext/provider"
 	"relay/internal/profile"
@@ -120,7 +121,7 @@ func MakeProfileForProtocol(t testing.TB, proto, baseURL string, tools []profile
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0644); err != nil {
 		t.Fatal(err)
 	}
-	prof, err := profile.Load(dir)
+	prof, err := store.LoadProfile(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

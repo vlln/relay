@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/ext/store"
 	"relay/ext/rpcclient"
 	"relay/internal/trace"
 	"relay/tests/testutil"
@@ -71,7 +72,7 @@ func TestSWECorpusReplayAndCompactionInvariants(t *testing.T) {
 			continue
 		}
 		sessDir := filepath.Join(t.TempDir(), fmt.Sprintf("swe-%02d", i))
-		log, err := trace.OpenOrCreate(sessDir, row.InstanceID, prof.Fingerprint)
+		log, err := store.OpenOrCreate(sessDir, row.InstanceID, prof.Fingerprint)
 		if err != nil {
 			t.Fatalf("row %d (%s) OpenOrCreate: %v", i, row.InstanceID, err)
 		}
@@ -166,7 +167,7 @@ func TestSWECorpusReplayAndCompactionInvariants(t *testing.T) {
 		_ = log.Close()
 
 		// Cold reopen + CAS hydration projection must preserve tool_use / tool_result pairing invariant.
-		reopened, err := trace.Open(sessDir)
+		reopened, err := store.Open(sessDir)
 		if err != nil {
 			t.Fatalf("row %d (%s) cold Open: %v", i, row.InstanceID, err)
 		}
@@ -206,7 +207,7 @@ func BenchmarkSWECorpusProject(b *testing.B) {
 		}
 	}
 	sessDir := filepath.Join(b.TempDir(), "swe-bench")
-	log, err := trace.OpenOrCreate(sessDir, best.InstanceID, prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, best.InstanceID, prof.Fingerprint)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func BenchmarkSWECorpusProject(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		reopened, err := trace.Open(sessDir)
+		reopened, err := store.Open(sessDir)
 		if err != nil {
 			b.Fatal(err)
 		}

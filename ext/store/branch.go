@@ -1,4 +1,4 @@
-package trace
+package store
 
 import (
 	"fmt"
@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"relay/internal/profile"
 )
 
 func (l *Log) branchChainLocked(branch string) ([]string, error) {
@@ -288,16 +287,6 @@ func (l *Log) pathToRootLocked(targetID string) []Entry {
 // Project is a pure deterministic function mapping (EffectiveProfile, ActivePath) -> ModelRequest.
 // For sessions with externalized CAS blobs, prefer ProjectWithBlobs(prof, path, log.ReadBlob).
 
-type ForkResult struct {
-	SessionID                string `json:"session_id"`
-	SessionDir               string `json:"session_dir"`
-	ProfileFingerprint       string `json:"profile_fingerprint"`
-	ParentSession            string `json:"parent_session"`
-	ParentProfileFingerprint string `json:"parent_profile_fingerprint"`
-	ForkedFrom               string `json:"forked_from"`
-	ForkBoundary             string `json:"fork_boundary"`
-}
-
 // Fork creates a new immutable session directory by copying PathToRoot(targetID) from srcPath
 // into dstSessionDir bound to newProfileDir, hardlinking (or copying) referenced CAS blobs.
 func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripOpaque bool) (ForkResult, error) {
@@ -306,7 +295,7 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripOpaque bo
 		return ForkResult{}, fmt.Errorf("open source trace: %w", err)
 	}
 	defer srcLog.Close()
-	newProf, err := profile.Load(newProfileDir)
+	newProf, err := LoadProfile(newProfileDir)
 	if err != nil {
 		return ForkResult{}, fmt.Errorf("load target profile: %w", err)
 	}

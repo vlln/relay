@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/ext/rpc"
+	"relay/ext/store"
 	"relay/tests/testutil"
 	"runtime"
 	"strings"
@@ -18,7 +20,6 @@ import (
 	"time"
 
 	"relay/internal/kernel"
-	"relay/internal/profile"
 	"relay/ext/provider"
 	"relay/internal/trace"
 )
@@ -44,7 +45,7 @@ func TestMultiSessionChaosAndZeroGoroutineLeak(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			prof := testutil.MakeProfile(t, srv.URL, nil)
-			log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "chaos", prof.Fingerprint)
+			log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "chaos", prof.Fingerprint)
 			if err != nil {
 				t.Errorf("session %d open: %v", idx, err)
 				return
@@ -99,7 +100,7 @@ func FuzzTraceOpenTearSafe(f *testing.F) {
 		if err := os.WriteFile(p, []byte(data), 0644); err != nil {
 			t.Fatal(err)
 		}
-		_, _ = trace.Open(p)
+		_, _ = store.Open(p)
 	})
 }
 
@@ -111,7 +112,7 @@ func FuzzRPCFrameHandling(f *testing.F) {
 	f.Add(`{{{broken` + "\n")
 	f.Fuzz(func(t *testing.T, stream string) {
 		prof := testutil.MakeProfile(t, "http://127.0.0.1:1", nil)
-		log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "fuzz", prof.Fingerprint)
+		log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "fuzz", prof.Fingerprint)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +120,7 @@ func FuzzRPCFrameHandling(f *testing.F) {
 		defer k.Close()
 		// Avoid triggering real network calls in fuzz loop by stripping "run" frames.
 		safe := strings.ReplaceAll(stream, `"run"`, `"noop"`)
-		k.ServeRPC(strings.NewReader(safe))
+		rpc.Serve(k, strings.NewReader(safe))
 	})
 }
 
@@ -137,7 +138,7 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 
 	prof := testutil.MakeProfile(t, srv.URL, nil)
 	path := filepath.Join(t.TempDir(), "events.jsonl")
-	log, err := trace.OpenOrCreate(path, "sigkill-sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(path, "sigkill-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 
 	// Reopen as a brand-new process and run.
 	_ = log.Close()
-	reopened, err := trace.OpenOrCreate(path, "sigkill-sess", prof.Fingerprint)
+	reopened, err := store.OpenOrCreate(path, "sigkill-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,11 +397,11 @@ func TestMultiRoundSIGKILLWithBlobsAndCompactionRecovery(t *testing.T) {
 	}
 
 	// Final clean reopen + Run() must recover any orphan tool_use / torn line and complete cleanly.
-	prof, err := profile.Load(profDir)
+	prof, err := store.LoadProfile(profDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := trace.OpenOrCreate(sessDir, "sigkill-loop", prof.Fingerprint)
+	reopened, err := store.OpenOrCreate(sessDir, "sigkill-loop", prof.Fingerprint)
 	if err != nil {
 		t.Fatalf("OpenOrCreate after 4 SIGKILL rounds failed: %v", err)
 	}

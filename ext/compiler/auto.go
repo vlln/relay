@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"relay/ext/store"
 	"relay/internal/profile"
 )
 
@@ -238,7 +239,7 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 // DeriveModelProfile creates a frozen EffectiveProfile derived from baseProfileDir
 // with an updated model/provider configuration, preserving system.md, tools, and skills.
 func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (BuildResult, error) {
-	base, err := profile.Load(baseProfileDir)
+	base, err := store.LoadProfile(baseProfileDir)
 	if err != nil {
 		return BuildResult{}, err
 	}
@@ -301,16 +302,16 @@ func buildAndCacheProfile(m profile.Manifest, sys map[string]string, toolSets []
 		}
 	}
 	target := filepath.Join(cacheRoot, ShortFingerprint(res.Fingerprint))
-	if existing, err := profile.Load(target); err == nil && existing.Fingerprint == res.Fingerprint {
+	if existing, err := store.LoadProfile(target); err == nil && existing.Fingerprint == res.Fingerprint {
 		return BuildResult{OutDir: existing.Dir, Fingerprint: existing.Fingerprint}, nil
 	}
 	if err := os.Rename(tmpOut, target); err != nil {
-		if existing, lerr := profile.Load(target); lerr == nil && existing.Fingerprint == res.Fingerprint {
+		if existing, lerr := store.LoadProfile(target); lerr == nil && existing.Fingerprint == res.Fingerprint {
 			return BuildResult{OutDir: existing.Dir, Fingerprint: existing.Fingerprint}, nil
 		}
 		return BuildResult{}, err
 	}
-	loaded, err := profile.Load(target)
+	loaded, err := store.LoadProfile(target)
 	if err != nil {
 		return BuildResult{}, err
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"context"
+	"relay/ext/store"
 	"relay/ext/runtime"
 	"relay/internal/kernel"
 	"relay/internal/profile"
@@ -34,7 +35,7 @@ func TestTurnEndMailboxRace(t *testing.T) {
 	defer srv.Close()
 
 	prof := testutil.MakeProfile(t, srv.URL, nil)
-	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "race-sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "race-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ done
 	defer srv.Close()
 
 	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "slow"}})
-	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "order-sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "order-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +204,7 @@ done
 	defer srv.Close()
 
 	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "hang"}})
-	log, err := trace.OpenOrCreate(filepath.Join(tmp, "events.jsonl"), "abort-sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(tmp, "events.jsonl"), "abort-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +289,7 @@ done
 // Probe 4: Tear-safe recovery from a truncated final line in events.jsonl.
 func TestTearSafeRecovery(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
-	log, err := trace.OpenOrCreate(path, "tear-sess", "sha256:abc")
+	log, err := store.OpenOrCreate(path, "tear-sess", "sha256:abc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +311,7 @@ func TestTearSafeRecovery(t *testing.T) {
 	_ = f.Close()
 
 	_ = log.Close()
-	reopened, err := trace.OpenOrCreate(path, "tear-sess", "sha256:abc")
+	reopened, err := store.OpenOrCreate(path, "tear-sess", "sha256:abc")
 	defer reopened.Close()
 	if err != nil {
 		t.Fatalf("tear-safe reopen failed: %v", err)
@@ -352,7 +353,7 @@ func TestMidStreamTCPDisconnect(t *testing.T) {
 	defer srv.Close()
 
 	prof := testutil.MakeProfile(t, srv.URL, nil)
-	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "drop-sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "drop-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,8 +456,8 @@ func FuzzManifestLoadStrict(f *testing.F) {
 				t.Fatal(err)
 			}
 		}
-		p1, err1 := profile.Load(dir)
-		p2, err2 := profile.Load(dir)
+		p1, err1 := store.LoadProfile(dir)
+		p2, err2 := store.LoadProfile(dir)
 		if (err1 == nil) != (err2 == nil) {
 			t.Fatalf("non-deterministic profile.Load error: %v vs %v", err1, err2)
 		}
@@ -525,7 +526,7 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 
 		prof := testutil.MakeProfile(t, srv.URL, nil)
 		prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
-		log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "fault-storm", prof.Fingerprint)
+		log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "fault-storm", prof.Fingerprint)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -641,7 +642,7 @@ for line in sys.stdin:
 		dir := t.TempDir()
 		eventsPath := filepath.Join(dir, "events.jsonl")
 		prof := testutil.MakeProfile(t, "http://127.0.0.1:1", nil)
-		log, err := trace.OpenOrCreate(eventsPath, "ro-sess", prof.Fingerprint)
+		log, err := store.OpenOrCreate(eventsPath, "ro-sess", prof.Fingerprint)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +688,7 @@ func TestAudit_AwaitingToolDefersMailboxPreservingToolResult(t *testing.T) {
 	defer srv.Close()
 
 	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "demo", Description: "demo"}})
-	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "audit-mb", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "audit-mb", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}

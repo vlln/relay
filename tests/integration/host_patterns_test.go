@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"relay/ext/provider"
+	"relay/ext/store"
 	"relay/pkg/relay"
 )
 
@@ -88,10 +89,18 @@ func TestHostPatternsConcurrentSessionsAndHeartbeatRollback(t *testing.T) {
 
 		var bufMu sync.Mutex
 		var reply strings.Builder
+		prof, err := store.LoadProfile(profDir)
+		if err != nil {
+			return "", err
+		}
+		st, err := store.OpenOrCreate(filepath.Join(sessRoot, sessKey), sessKey, prof.Fingerprint)
+		if err != nil {
+			return "", err
+		}
 		eng, ready, err := relay.Open(relay.OpenOptions{
-			ProfileDir: profDir,
-			SessionDir: filepath.Join(sessRoot, sessKey),
-			Provider:   prov,
+			Profile:  prof,
+			Store:    st,
+			Provider: prov,
 			Egress: relay.SinkFunc(func(ev relay.Event) {
 				if ev.Type == "delta" && ev.BlockType == "text" {
 					if ev.Text != "" {

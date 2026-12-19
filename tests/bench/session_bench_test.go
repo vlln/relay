@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"relay/ext/store"
 	"relay/internal/profile"
 	"relay/internal/trace"
 	"strings"
@@ -14,7 +15,7 @@ func BenchmarkSessionV3Append5000(b *testing.B) {
 	tmp := b.TempDir()
 	prof := mustLoadBenchProfile(b)
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -45,7 +46,7 @@ func BenchmarkSessionV3ProjectFoldedVsUnfolded(b *testing.B) {
 	tmp := b.TempDir()
 	prof := mustLoadBenchProfile(b)
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func BenchmarkSessionV3ColdOpenWithDeadBranchesAndBlobs(b *testing.B) {
 	tmp := b.TempDir()
 	prof := mustLoadBenchProfile(b)
 	sessDir := filepath.Join(tmp, "sess")
-	log, err := trace.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(sessDir, "sess", prof.Fingerprint)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func BenchmarkSessionV3ColdOpenWithDeadBranchesAndBlobs(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		reopened, err := trace.Open(sessDir)
+		reopened, err := store.Open(sessDir)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -170,7 +171,7 @@ func mustLoadBenchProfile(b *testing.B) *profile.EffectiveProfile {
 	b.Helper()
 	dir := b.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"version":3,"name":"bench","provider":{"protocol":"anthropic","base_url":"https://api.anthropic.com","model":"claude-test"},"options":{"max_tokens":512}}`), 0o644)
-	p, err := profile.Load(dir)
+	p, err := store.LoadProfile(dir)
 	if err != nil {
 		b.Fatal(err)
 	}

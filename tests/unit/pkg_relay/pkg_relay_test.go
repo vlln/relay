@@ -12,9 +12,28 @@ import (
 	"testing"
 	"time"
 
+	"relay/ext/store"
 	"relay/ext/provider"
 	"relay/pkg/relay"
 )
+
+func openDiskEngine(t *testing.T, profDir, sessDir string, prov relay.StreamProvider, sink relay.EgressSink) (*relay.Engine, relay.ReadyInfo) {
+	t.Helper()
+	prof, err := store.LoadProfile(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenOrCreate(sessDir, filepath.Base(sessDir), prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, ready, err := relay.Open(relay.OpenOptions{Profile: prof, Store: st, Provider: prov, Egress: sink})
+	if err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	return eng, ready
+}
 
 func TestPkgRelayEmbeddedNarrowWaist(t *testing.T) {
 	var step int
@@ -82,10 +101,7 @@ func TestPkgRelayEmbeddedNarrowWaist(t *testing.T) {
 		}
 	})
 
-	eng, ready, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Provider: prov, Egress: sink})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng, ready := openDiskEngine(t, profDir, sessDir, prov, sink)
 	if ready.ActiveBranch != "main" {
 		t.Fatalf("expected main branch, got %q", ready.ActiveBranch)
 	}
@@ -98,10 +114,7 @@ func TestPkgRelayEmbeddedNarrowWaist(t *testing.T) {
 	eng.Close()
 
 	// Reopen in-process: PendingToolUses must recover tc_emb_1.
-	eng2, ready2, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Provider: prov, Egress: sink})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng2, ready2 := openDiskEngine(t, profDir, sessDir, prov, sink)
 	defer eng2.Close()
 	if len(ready2.PendingToolUses) != 1 || ready2.PendingToolUses[0].ID != "tc_emb_1" {
 		t.Fatalf("expected recovered tc_emb_1, got %+v", ready2.PendingToolUses)
@@ -181,10 +194,7 @@ func TestPkgRelayReadViewsAndFork(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	eng, ready, err := relay.Open(relay.OpenOptions{ProfileDir: profA, SessionDir: sessA, Provider: provA})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng, ready := openDiskEngine(t, profA, sessA, provA, nil)
 	largeText := strings.Repeat("Z", 70*1024) // exceeds 64 KiB CAS blob threshold
 	if _, err := eng.AppendObservation("user", false, []relay.Block{{Type: "text", Text: largeText}}); err != nil {
 		t.Fatal(err)
@@ -222,17 +232,14 @@ func TestPkgRelayReadViewsAndFork(t *testing.T) {
 	eng.Close()
 
 	// Fork to profB with stripThinking=true.
-	fres, err := relay.Fork(sessA, sessB, "", profB, true)
+	fres, err := store.Fork(sessA, sessB, "", profB, true)
 	if err != nil {
 		t.Fatalf("Fork: %v", err)
 	}
 	if fres.ParentSession != ready.SessionID || fres.ParentProfileFingerprint != ready.ProfileFingerprint || fres.ProfileFingerprint == ready.ProfileFingerprint {
 		t.Fatalf("unexpected ForkResult: %+v", fres)
 	}
-	engB, _, err := relay.Open(relay.OpenOptions{ProfileDir: profB, SessionDir: sessB, Provider: provB})
-	if err != nil {
-		t.Fatalf("Open forked session: %v", err)
-	}
+	engB, _ := openDiskEngine(t, profB, sessB, provB, nil)
 	defer engB.Close()
 	if engB.Header().ProfileFingerprint == ready.ProfileFingerprint {
 		t.Fatalf("expected forked session to bind to profB fingerprint")
@@ -288,21 +295,13 @@ func TestPkgRelayRetryAfterHeader(t *testing.T) {
 
 	var mu sync.Mutex
 	var errEvents []relay.Event
-	eng, _, err := relay.Open(relay.OpenOptions{
-		ProfileDir: profDir,
-		SessionDir: filepath.Join(tmp, "sess"),
-		Provider:   prov,
-		Egress: relay.SinkFunc(func(ev relay.Event) {
-			if ev.Type == "error" {
-				mu.Lock()
-				errEvents = append(errEvents, ev)
-				mu.Unlock()
-			}
-		}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng, _ := openDiskEngine(t, profDir, filepath.Join(tmp, "sess"), prov, relay.SinkFunc(func(ev relay.Event) {
+		if ev.Type == "error" {
+			mu.Lock()
+			errEvents = append(errEvents, ev)
+			mu.Unlock()
+		}
+	}))
 	defer eng.Close()
 
 	for i := 0; i < 3; i++ {
@@ -374,24 +373,16 @@ func TestPkgRelayCustomInProcessStreamProvider(t *testing.T) {
 	var mu sync.Mutex
 	var gotText strings.Builder
 	var gotErr relay.Event
-	eng, _, err := relay.Open(relay.OpenOptions{
-		ProfileDir: profDir,
-		SessionDir: filepath.Join(tmp, "sess"),
-		Provider:   custom,
-		Egress: relay.SinkFunc(func(ev relay.Event) {
-			mu.Lock()
-			defer mu.Unlock()
-			if ev.Type == "delta" && ev.BlockType == "text" {
-				gotText.WriteString(ev.Text)
-			}
-			if ev.Type == "error" {
-				gotErr = ev
-			}
-		}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	eng, _ := openDiskEngine(t, profDir, filepath.Join(tmp, "sess"), custom, relay.SinkFunc(func(ev relay.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ev.Type == "delta" && ev.BlockType == "text" {
+			gotText.WriteString(ev.Text)
+		}
+		if ev.Type == "error" {
+			gotErr = ev
+		}
+	}))
 	defer eng.Close()
 
 	if _, err := eng.AppendObservation("user", false, []relay.Block{{Type: "text", Text: "ping"}}); err != nil {

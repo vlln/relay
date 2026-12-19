@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"relay/ext/provider"
+	"relay/ext/store"
 	"relay/pkg/relay"
 )
 
@@ -110,7 +111,9 @@ func TestExternalModulePkgRelayContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, _, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Provider: prov, Egress: sink})
+_prof, _perr := store.LoadProfile(profDir); if _perr != nil { t.Fatal(_perr) }
+	_st, _serr := store.OpenOrCreate(sessDir, filepath.Base(sessDir), _prof.Fingerprint); if _serr != nil { t.Fatal(_serr) }
+		eng, _, err := relay.Open(relay.OpenOptions{Profile: _prof, Store: _st, Provider: prov, Egress: sink})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +133,9 @@ func TestExternalModulePkgRelayContract(t *testing.T) {
 	}
 	mu.Unlock()
 
-	eng2, ready2, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Provider: prov, Egress: sink})
+_prof, _perr = store.LoadProfile(profDir); if _perr != nil { t.Fatal(_perr) }
+	_st, _serr = store.OpenOrCreate(sessDir, filepath.Base(sessDir), _prof.Fingerprint); if _serr != nil { t.Fatal(_serr) }
+		eng2, ready2, err := relay.Open(relay.OpenOptions{Profile: _prof, Store: _st, Provider: prov, Egress: sink})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,10 +232,18 @@ func TestExternalModuleBudgetCompactionAndNonStreamOpenAI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	prof, err := store.LoadProfile(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenOrCreate(filepath.Join(tmp, "sess"), "sess", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
 	eng, _, err := relay.Open(relay.OpenOptions{
-		ProfileDir: profDir,
-		SessionDir: filepath.Join(tmp, "sess"),
-		Provider:   prov,
+		Profile:  prof,
+		Store:    st,
+		Provider: prov,
 		Egress: relay.SinkFunc(func(ev relay.Event) {
 			if ev.Type == "turn_end" && ev.ActiveLeafID != nil {
 				mu.Lock()

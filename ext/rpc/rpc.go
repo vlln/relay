@@ -1,4 +1,6 @@
-package kernel
+// Package rpc provides the Layer 1 full-duplex NDJSON stdin/stdout RPC server
+// adapter over Layer 0's internal/kernel state machine.
+package rpc
 
 import (
 	"bufio"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"relay/internal/kernel"
 	"relay/internal/trace"
 )
 
@@ -17,9 +20,10 @@ type jsonlSink struct {
 	w  io.Writer
 }
 
-func NewJSONLSink(w io.Writer) EgressSink { return &jsonlSink{w: w} }
+// NewJSONLSink returns a thread-safe EgressSink that writes newline-delimited JSON frames to w.
+func NewJSONLSink(w io.Writer) kernel.EgressSink { return &jsonlSink{w: w} }
 
-func (s *jsonlSink) Emit(event Event) { s.EmitRaw(event) }
+func (s *jsonlSink) Emit(event kernel.Event) { s.EmitRaw(event) }
 
 func (s *jsonlSink) EmitRaw(event any) {
 	b, err := json.Marshal(event)
@@ -39,12 +43,46 @@ type ingressFrame struct {
 	Ephemeral   bool            `json:"ephemeral,omitempty"`
 	Content     json.RawMessage `json:"content,omitempty"`
 	Summary     string          `json:"summary,omitempty"`
-	FirstKeptID  string          `json:"first_kept_id,omitempty"`
+	FirstKeptID string          `json:"first_kept_id,omitempty"`
 	TargetID    *string         `json:"target_id,omitempty"`
 }
 
-// ServeRPC runs the full-duplex NDJSON control loop over in until EOF.
-func (k *Kernel) ServeRPC(in io.Reader) {
+func nullableID(id string) any {
+	if id == "" {
+		return nil
+	}
+	return id
+}
+
+func emitRaw(k *kernel.Kernel, v any) {
+	if raw, ok := k.Egress.(interface{ EmitRaw(any) }); ok {
+		raw.EmitRaw(v)
+	}
+}
+
+func emitAck(k *kernel.Kernel, id, verb string, extra map[string]any) {
+	ev := map[string]any{"type": "ack", "verb": verb}
+	if id != "" {
+		ev["id"] = id
+	}
+	for key, val := range extra {
+		ev[key] = val
+	}
+	emitRaw(k, ev)
+}
+
+func emitError(k *kernel.Kernel, id, code, message string) {
+	if id == "" {
+		if k.Egress != nil {
+			k.Egress.Emit(kernel.Event{Type: "error", Code: code, Message: message})
+		}
+		return
+	}
+	emitRaw(k, map[string]any{"type": "error", "id": id, "code": code, "message": message})
+}
+
+// Serve runs the full-duplex NDJSON control loop over in until EOF.
+func Serve(k *kernel.Kernel, in io.Reader) {
 	hdr := k.Log.Header()
 	ready := map[string]any{
 		"type":                "ready",
@@ -56,12 +94,12 @@ func (k *Kernel) ServeRPC(in io.Reader) {
 	if pending := k.PendingToolUses(); len(pending) > 0 {
 		ready["pending_tool_uses"] = pending
 	}
-	k.emitRaw(ready)
+	emitRaw(k, ready)
 	br := bufio.NewReaderSize(in, 64*1024)
 	for {
 		line, err := br.ReadString('\n')
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			k.handleFrame(trimmed)
+			handleFrame(k, trimmed)
 		}
 		if err != nil {
 			break
@@ -70,41 +108,41 @@ func (k *Kernel) ServeRPC(in io.Reader) {
 	k.WaitIdle()
 }
 
-func (k *Kernel) handleFrame(raw string) {
+func handleFrame(k *kernel.Kernel, raw string) {
 	var f ingressFrame
 	if err := json.Unmarshal([]byte(raw), &f); err != nil {
-		k.emitError("", "invalid_frame", fmt.Sprintf("invalid JSON: %v", err))
+		emitError(k, "", "invalid_frame", fmt.Sprintf("invalid JSON: %v", err))
 		return
 	}
 	switch f.Type {
 	case "append":
 		entry, err := parseAppendEntry(f)
 		if err != nil {
-			k.emitError(f.ID, "invalid_frame", err.Error())
+			emitError(k, f.ID, "invalid_frame", err.Error())
 			return
 		}
 		queued, err := k.Append(entry)
 		if err != nil {
-			k.emitError(f.ID, "invalid_frame", err.Error())
+			emitError(k, f.ID, "invalid_frame", err.Error())
 			return
 		}
-		k.emitAck(f.ID, "append", map[string]any{"queued": queued})
+		emitAck(k, f.ID, "append", map[string]any{"queued": queued})
 	case "run":
-		k.emitAck(f.ID, "run", map[string]any{"already_running": k.Run()})
+		emitAck(k, f.ID, "run", map[string]any{"already_running": k.Run()})
 	case "abort":
-		k.emitAck(f.ID, "abort", map[string]any{"aborted": k.Abort()})
+		emitAck(k, f.ID, "abort", map[string]any{"aborted": k.Abort()})
 	case "checkout":
 		if err := k.Checkout(f.TargetID); err != nil {
 			code := "not_found"
-			if errors.Is(err, ErrBusy) {
+			if errors.Is(err, kernel.ErrBusy) {
 				code = "busy"
 			}
-			k.emitError(f.ID, code, err.Error())
+			emitError(k, f.ID, code, err.Error())
 			return
 		}
-		k.emitAck(f.ID, "checkout", map[string]any{"active_leaf_id": nullableID(k.Log.ActiveLeafID()), "active_branch": k.Log.ActiveBranch()})
+		emitAck(k, f.ID, "checkout", map[string]any{"active_leaf_id": nullableID(k.Log.ActiveLeafID()), "active_branch": k.Log.ActiveBranch()})
 	default:
-		k.emitError(f.ID, "invalid_frame", fmt.Sprintf("unknown verb %q", f.Type))
+		emitError(k, f.ID, "invalid_frame", fmt.Sprintf("unknown verb %q", f.Type))
 	}
 }
 
@@ -151,29 +189,4 @@ func parseContentBlocks(raw json.RawMessage) ([]trace.Block, error) {
 		return nil, fmt.Errorf("content must be string or non-empty block array")
 	}
 	return blocks, nil
-}
-
-func (k *Kernel) emitAck(id, verb string, extra map[string]any) {
-	ev := map[string]any{"type": "ack", "verb": verb}
-	if id != "" {
-		ev["id"] = id
-	}
-	for key, val := range extra {
-		ev[key] = val
-	}
-	k.emitRaw(ev)
-}
-
-func (k *Kernel) emitError(id, code, message string) {
-	if id == "" {
-		k.emit(Event{Type: "error", Code: code, Message: message})
-		return
-	}
-	k.emitRaw(map[string]any{"type": "error", "id": id, "code": code, "message": message})
-}
-
-func (k *Kernel) emitRaw(v any) {
-	if raw, ok := k.Egress.(interface{ EmitRaw(any) }); ok {
-		raw.EmitRaw(v)
-	}
 }

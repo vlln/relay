@@ -8,10 +8,10 @@ Relay v3 is a Kolmogorov-minimal, pure effect-yielding Agent microkernel (**Laye
 - **Zero internal mock unit tests**: Never add `*_test.go` under `cmd/`, `ext/`, `internal/`, or `pkg/`. All verification lives under `tests/{unit,integration,conformance,verification,bench}` run with `-race`.
 - **Zero backward-compatibility baggage**: Prefer one canonical design, schema, and wire field name over legacy aliases, dual fallbacks, or dead shims.
 - **Layer 0 Core (`internal/kernel`, `internal/trace`, `internal/profile`, `pkg/relay`)**:
-  - MUST NOT import `os/exec` or `net/http` (zero subprocesses, zero network/TLS/vendor wire dialects in L0 or `ext/driver`; model transport enters only via `StreamProvider` + `ProviderError`, causal storage via `trace.Store` (`*trace.Log` or zero-disk `*trace.MemStore`), semantic profile identity excludes pure transport fields, and provider continuation metadata is stored in vendor-agnostic `Opaque` maps).
+  - MUST NOT import `os`, `syscall`, `os/exec`, or `net/http` (zero filesystem, zero OS syscalls, zero subprocesses, zero network/TLS in L0 or `ext/driver` — natively compilable to `GOOS=js GOARCH=wasm`). Model transport enters only via `StreamProvider` + `ProviderError`, causal storage via `trace.Store` (`ext/store.*Log` or zero-disk `*trace.MemStore`), semantic profile identity excludes pure transport fields, and provider continuation metadata is stored in vendor-agnostic `Opaque` maps.
   - MUST NOT hardcode model-specific tables, magic limits, or policy overrides in L0; declare capabilities and tuning parameters via `EffectiveProfile` (`manifest.json`) or CLI flags.
   - Session storage MUST remain AHS v4-aligned (`manifest.json` + `records/<branch>.jsonl` + `blobs/sha256-<hex>`), with zero `manifest.json` rewrites on normal append hot paths and zero-disk-read Level-1 `first_kept_id` / unsupported-media degradation in `Project`.
-- **Layer 1 (`ext/provider`, `ext/driver`, `ext/runtime`, `ext/chat`, `ext/compiler`, `cmd/relay`) & Layer 2 (`ext/relay-*`)**:
+- **Layer 1 (`ext/provider`, `ext/store`, `ext/rpc`, `ext/driver`, `ext/runtime`, `ext/chat`, `ext/compiler`, `cmd/relay`) & Layer 2 (`ext/relay-*`)**:
   - All HTTP/SSE vendor adapters, tool execution, approvals, heavy media/OCR/STT transforms, compaction summarization, spend ceilings, and channel integrations belong in Layer 1 / Layer 2—never inside L0.
 
 ## Canonical Primitives (Single Source of Truth)

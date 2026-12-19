@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"relay/ext/store"
 	"relay/internal/kernel"
 	"relay/internal/profile"
 	"relay/ext/provider"
@@ -105,8 +106,8 @@ func TestLayer0StatefulModelChecker(t *testing.T) {
 	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
 	eventsPath := filepath.Join(t.TempDir(), "events.jsonl")
 
-	openKernel := func() (*trace.Log, *kernel.Kernel, chan kernel.Event) {
-		log, err := trace.OpenOrCreate(eventsPath, "mc-sess", prof.Fingerprint)
+	openKernel := func() (*store.Log, *kernel.Kernel, chan kernel.Event) {
+		log, err := store.OpenOrCreate(eventsPath, "mc-sess", prof.Fingerprint)
 		if err != nil {
 			t.Fatalf("OpenOrCreate failed: %v", err)
 		}
@@ -408,7 +409,7 @@ func TestCounterexample_CrossBranchMailboxLeakOnCheckout(t *testing.T) {
 
 	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
 	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
-	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx1", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx1", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +468,7 @@ func TestCounterexample_IdleAppendBeforeToolResultPreservesFIFOAndToolResult(t *
 
 	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
 	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
-	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx2", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx2", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}

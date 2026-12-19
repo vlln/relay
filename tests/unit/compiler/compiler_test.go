@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/ext/store"
 	"relay/tests/testutil"
 	"strings"
 	"sync"
@@ -21,7 +22,6 @@ import (
 	cli "relay/ext/chat"
 	"relay/ext/compiler"
 	"relay/ext/runtime"
-	"relay/internal/profile"
 	"relay/internal/trace"
 )
 
@@ -88,9 +88,9 @@ func TestCompileAgentsMDAndProgressiveSkills(t *testing.T) {
 	}
 
 	// Counterexample (Bug #2): read_skill MUST be auto-declared in compiled manifest.json.
-	prof1, err := profile.Load(out1)
+	prof1, err := store.LoadProfile(out1)
 	if err != nil {
-		t.Fatalf("profile.Load(out1): %v", err)
+		t.Fatalf("store.LoadProfile(out1): %v", err)
 	}
 	foundReadSkill := false
 	for _, td := range prof1.Manifest.Tools {
@@ -248,7 +248,7 @@ func TestZeroConfigAutoProfileAndContinue(t *testing.T) {
 	if res1.OutDir != res2.OutDir || res1.Fingerprint != res2.Fingerprint {
 		t.Fatalf("expected deterministic cache hit: %+v vs %+v", res1, res2)
 	}
-	prof, err := profile.Load(res1.OutDir)
+	prof, err := store.LoadProfile(res1.OutDir)
 	if err != nil {
 		t.Fatalf("profile.Load: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestPropertyConcurrentBuildAuto(t *testing.T) {
 			results[idx] = res
 			errs[idx] = err
 			if err == nil {
-				if _, lerr := profile.Load(res.OutDir); lerr != nil {
+				if _, lerr := store.LoadProfile(res.OutDir); lerr != nil {
 					errs[idx] = fmt.Errorf("profile.Load after BuildAuto: %w", lerr)
 				}
 			}
@@ -349,7 +349,7 @@ func TestEdgeCasesModelVendorSwitchCustomProxyAndPunctuatedRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeriveModelProfile gpt-4o failed: %v", err)
 	}
-	oaiProf, err := profile.Load(oaiRes.OutDir)
+	oaiProf, err := store.LoadProfile(oaiRes.OutDir)
 	if err != nil {
 		t.Fatalf("profile.Load oai: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestEdgeCasesModelVendorSwitchCustomProxyAndPunctuatedRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeriveModelProfile custom: %v", err)
 	}
-	customProf, _ := profile.Load(derivedCustom.OutDir)
+	customProf, _ := store.LoadProfile(derivedCustom.OutDir)
 	if customProf.Manifest.Provider.BaseURL != "http://127.0.0.1:11434/v1" || customProf.Manifest.Provider.APIKeyEnv != "LOCAL_KEY" || customProf.Manifest.Provider.Model != "llama3.3" {
 		t.Fatalf("custom proxy should preserve BaseURL/APIKeyEnv, got %+v", customProf.Manifest.Provider)
 	}
@@ -434,7 +434,7 @@ func TestCompilerExtendsInheritanceAndCycleRejection(t *testing.T) {
 	if _, err := compiler.Build(childDir, outDir); err != nil {
 		t.Fatalf("Build with extends failed: %v", err)
 	}
-	prof, err := profile.Load(outDir)
+	prof, err := store.LoadProfile(outDir)
 	if err != nil || prof.Manifest.Name != "child" || !strings.Contains(prof.System, "BASE_SYS") {
 		t.Fatalf("unexpected compiled child profile: %+v err=%v", prof, err)
 	}

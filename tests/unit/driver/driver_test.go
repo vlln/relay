@@ -17,8 +17,27 @@ import (
 
 	"relay/ext/driver"
 	"relay/ext/provider"
+	"relay/ext/store"
 	"relay/pkg/relay"
 )
+
+func openDiskDriver(t testing.TB, profDir, sessDir string, opts driver.OpenOptions) (*driver.Driver, relay.ReadyInfo, error) {
+	t.Helper()
+	prof, err := store.LoadProfile(profDir)
+	if err != nil {
+		return nil, relay.ReadyInfo{}, err
+	}
+	st, err := store.OpenOrCreate(sessDir, filepath.Base(sessDir), prof.Fingerprint)
+	if err != nil {
+		return nil, relay.ReadyInfo{}, err
+	}
+	opts.Profile = prof
+	opts.Store = st
+	if opts.Provider == nil {
+		opts.Provider = mustHTTPProvider(t, profDir)
+	}
+	return driver.Open(opts)
+}
 
 func mustHTTPProvider(t testing.TB, profDir string) relay.StreamProvider {
 	t.Helper()
@@ -93,10 +112,7 @@ func TestDriverToolLoopAndMaxIterations(t *testing.T) {
 	sessDir := filepath.Join(t.TempDir(), "sess")
 
 	var toolCalls atomic.Int32
-	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: profDir,
-		SessionDir: sessDir,
-		Provider:   mustHTTPProvider(t, profDir),
+	drv, _, err := openDiskDriver(t, profDir, sessDir, driver.OpenOptions{
 		Tools: func(ctx context.Context, calls []relay.Block) []relay.Block {
 			toolCalls.Add(int32(len(calls)))
 			out := make([]relay.Block, len(calls))
@@ -154,10 +170,7 @@ func TestDriverRetryHonorsRetryAfter(t *testing.T) {
 
 	var retryWaits []time.Duration
 	profDir := writeOpenAIProfile(t, srv.URL)
-	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: profDir,
-		Provider:   mustHTTPProvider(t, profDir),
-		SessionDir: filepath.Join(t.TempDir(), "sess"),
+	drv, _, err := openDiskDriver(t, profDir, filepath.Join(t.TempDir(), "sess"), driver.OpenOptions{
 		Retry: driver.RetryPolicy{
 			MaxRetries: 2,
 			BaseDelay:  5 * time.Millisecond,
@@ -204,10 +217,7 @@ func TestDriverCompactRetryBounded(t *testing.T) {
 
 		var compactCalls atomic.Int32
 		profDir := writeOpenAIProfile(t, srv.URL)
-		drv, _, err := driver.Open(driver.OpenOptions{
-			ProfileDir: profDir,
-			Provider:   mustHTTPProvider(t, profDir),
-			SessionDir: filepath.Join(t.TempDir(), "sess"),
+		drv, _, err := openDiskDriver(t, profDir, filepath.Join(t.TempDir(), "sess"), driver.OpenOptions{
 			Compact: func(ctx context.Context, eng *relay.Engine) (string, string, bool, error) {
 				compactCalls.Add(1)
 				path := eng.ActivePath()
@@ -246,10 +256,7 @@ func TestDriverCompactRetryBounded(t *testing.T) {
 		defer srv.Close()
 
 		profDir := writeOpenAIProfile(t, srv.URL)
-		drv, _, err := driver.Open(driver.OpenOptions{
-			ProfileDir: profDir,
-			Provider:   mustHTTPProvider(t, profDir),
-			SessionDir: filepath.Join(t.TempDir(), "sess"),
+		drv, _, err := openDiskDriver(t, profDir, filepath.Join(t.TempDir(), "sess"), driver.OpenOptions{
 			Compact: func(ctx context.Context, eng *relay.Engine) (string, string, bool, error) {
 				return "summary", "", true, nil
 			},
@@ -297,10 +304,7 @@ func TestDriverResetFenceNonBlockingAndNoResurrection(t *testing.T) {
 	defer srv.Close()
 
 	profDir := writeOpenAIProfile(t, srv.URL)
-	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: profDir,
-		Provider:   mustHTTPProvider(t, profDir),
-		SessionDir: filepath.Join(t.TempDir(), "sess"),
+	drv, _, err := openDiskDriver(t, profDir, filepath.Join(t.TempDir(), "sess"), driver.OpenOptions{
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -362,10 +366,7 @@ func TestDriverSlowDeltaConsumerCoalescesWithoutStall(t *testing.T) {
 	defer srv.Close()
 
 	profDir := writeOpenAIProfile(t, srv.URL)
-	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: profDir,
-		Provider:   mustHTTPProvider(t, profDir),
-		SessionDir: filepath.Join(t.TempDir(), "sess"),
+	drv, _, err := openDiskDriver(t, profDir, filepath.Join(t.TempDir(), "sess"), driver.OpenOptions{
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -427,10 +428,7 @@ func TestDriverAbortPendingToolsDoesNotReexecute(t *testing.T) {
 
 	var executed atomic.Int32
 	profDir := writeOpenAIProfile(t, srv.URL)
-	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: profDir,
-		Provider:   mustHTTPProvider(t, profDir),
-		SessionDir: filepath.Join(t.TempDir(), "sess"),
+	drv, _, err := openDiskDriver(t, profDir, filepath.Join(t.TempDir(), "sess"), driver.OpenOptions{
 		Tools: func(_ context.Context, _ []relay.Block) []relay.Block {
 			executed.Add(1)
 			return nil
@@ -510,7 +508,6 @@ func TestDriverPureInMemoryZeroHTTPZeroDisk(t *testing.T) {
 	var step atomic.Int32
 	drv, _, err := driver.Open(driver.OpenOptions{
 		Profile:  prof,
-		InMemory: true,
 		Provider: memStreamProvider{fn: func(ctx context.Context, req relay.ModelRequest, onDelta func(relay.Delta)) (relay.ActionResult, error) {
 			if step.Add(1) == 1 {
 				return relay.ActionResult{

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	cli "relay/ext/chat"
+	"relay/ext/store"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
 	"relay/internal/trace"
@@ -121,7 +122,7 @@ func TestCLI_HardThresholdSingleCompaction(t *testing.T) {
 	if !strings.Contains(errOut.String(), "[compact] first_kept_id=") {
 		t.Fatalf("expected compaction notice in stderr, got: %s", errOut.String())
 	}
-	l, err := trace.Open(sessDir)
+	l, err := store.Open(sessDir)
 	if err != nil {
 		t.Fatalf("trace.Open failed: %v", err)
 	}

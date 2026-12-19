@@ -1,6 +1,6 @@
-//go:build windows
+//go:build !windows
 
-package trace
+package store
 
 import (
 	"errors"
@@ -8,20 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"unsafe"
+	"time"
 )
 
 var ErrSessionLocked = errors.New("session is already locked by another relay process")
-
-var (
-	modKernel32    = syscall.NewLazyDLL("kernel32.dll")
-	procLockFileEx = modKernel32.NewProc("LockFileEx")
-)
-
-const (
-	lockfileFailImmediately = 0x00000001
-	lockfileExclusiveLock   = 0x00000002
-)
 
 func acquireSessionLock(sessionDir string) (*os.File, error) {
 	if err := os.MkdirAll(sessionDir, 0755); err != nil {
@@ -32,18 +22,22 @@ func acquireSessionLock(sessionDir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	var ol syscall.Overlapped
-	r1, _, callErr := procLockFileEx.Call(
-		uintptr(f.Fd()),
-		uintptr(lockfileExclusiveLock|lockfileFailImmediately),
-		0,
-		1,
-		0,
-		uintptr(unsafe.Pointer(&ol)),
-	)
-	if r1 == 0 {
+	deadline := time.Now().Add(200 * time.Millisecond)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			if time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+				continue
+			}
+			_ = f.Close()
+			return nil, fmt.Errorf("%w: %s", ErrSessionLocked, sessionDir)
+		}
 		_ = f.Close()
-		return nil, fmt.Errorf("%w: %s (%v)", ErrSessionLocked, sessionDir, callErr)
+		return nil, fmt.Errorf("lock session %s: %w", sessionDir, err)
 	}
 	return f, nil
 }
@@ -52,5 +46,6 @@ func releaseSessionLock(f *os.File) error {
 	if f == nil {
 		return nil
 	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return f.Close()
 }

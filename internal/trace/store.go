@@ -24,7 +24,6 @@ type Store interface {
 }
 
 var (
-	_ Store = (*Log)(nil)
 	_ Store = (*MemStore)(nil)
 )
 

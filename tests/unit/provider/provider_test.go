@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"relay/ext/store"
 	"relay/tests/testutil"
 	"strings"
 	"sync"
@@ -89,11 +90,11 @@ func TestOpenAIChatNonStreamingJSONFallback(t *testing.T) {
 	}
 	t.Setenv("RELAY_TEST_KEY", "test-key")
 
-	prof, err := profile.Load(profDir)
+	prof, err := store.LoadProfile(profDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	log, err := trace.OpenOrCreate(filepath.Join(tmp, "sess"), "nonstream-sess", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(tmp, "sess"), "nonstream-sess", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +241,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 			})
 			prof.Manifest.Provider.Protocol = tc.protocol
 
-			log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "malformed-sess", prof.Fingerprint)
+			log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "malformed-sess", prof.Fingerprint)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -313,7 +314,7 @@ func TestAudit_OpenAIReasoningAbortSeparatesBlocks(t *testing.T) {
 
 	prof := testutil.MakeProfile(t, srv.URL, nil)
 	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
-	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "audit-oa", prof.Fingerprint)
+	log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "audit-oa", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +374,7 @@ func TestProviderHeaderOverrideAndStreamingTimeout(t *testing.T) {
 	manifest := fmt.Sprintf(`{"version":3,"name":"hdr-timeout","provider":{"protocol":"anthropic","base_url":%q,"api_key_env":"K","model":"m","headers":{"anthropic-version":"2099-01-01"}},"options":{"max_tokens":128,"timeout_ms":100}}`, srv.URL)
 	_ = os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(manifest), 0o644)
 	t.Setenv("K", "x")
-	prof, err := profile.Load(profDir)
+	prof, err := store.LoadProfile(profDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +427,7 @@ func TestOpenAIResponsesNonStreamingJSONFallback(t *testing.T) {
   "name": "resp",
   "provider": {"protocol":"openai_responses","base_url":%q,"api_key_env":"RESP_KEY","model":"gpt-4o"}
 }`, srv.URL)), 0o644)
-	prof, err := profile.Load(profDir)
+	prof, err := store.LoadProfile(profDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +468,7 @@ func TestOpenAIChatSkipsEmptyAssistantMessage(t *testing.T) {
   "name": "oa",
   "provider": {"protocol":"openai_chat","base_url":%q,"api_key_env":"OA_KEY","model":"gpt-4o"}
 }`, srv.URL)), 0o644)
-	prof, err := profile.Load(profDir)
+	prof, err := store.LoadProfile(profDir)
 	if err != nil {
 		t.Fatal(err)
 	}

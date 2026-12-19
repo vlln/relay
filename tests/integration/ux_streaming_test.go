@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"relay/ext/store"
 	"relay/tests/testutil"
 	"strings"
 	"sync"
@@ -114,7 +115,7 @@ done
 			prof.Manifest.Provider.Protocol = tc.protocol
 
 			eventsPath := filepath.Join(t.TempDir(), "events.jsonl")
-			log, err := trace.OpenOrCreate(eventsPath, "ux-sess", prof.Fingerprint)
+			log, err := store.OpenOrCreate(eventsPath, "ux-sess", prof.Fingerprint)
 			if err != nil {
 				t.Fatal(err)
 			}

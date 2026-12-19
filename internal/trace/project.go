@@ -7,74 +7,6 @@ import (
 	"relay/internal/profile"
 )
 
-func (l *Log) Project(prof *profile.EffectiveProfile) ModelRequest {
-	window, summary := l.activeProjectWindow()
-	return projectWindowWithBlobStrings(prof, window, summary, l.ReadBlobStringCached)
-}
-
-func (l *Log) activeProjectWindow() ([]Entry, string) {
-	l.mu.RLock()
-	needPrefix := len(l.branchPrefixOffset) > 0 && (l.header.HEAD.RecordID != nil || len(l.branchCompactions[l.header.HEAD.Branch]) == 0)
-	if needPrefix {
-		l.mu.RUnlock()
-		l.mu.Lock()
-		l.ensureAllBranchesLoadedLocked()
-		l.mu.Unlock()
-		l.mu.RLock()
-	}
-	defer l.mu.RUnlock()
-	segs, total := l.walkBranchSegmentsLocked(l.activeLeafID)
-	if len(segs) == 0 {
-		return nil, ""
-	}
-	segByBranch := make(map[string]branchSeg, len(segs))
-	for _, sg := range segs {
-		segByBranch[sg.branch] = sg
-	}
-	resolveGlobal := func(id string) (int, bool) {
-		if id == "" {
-			return 0, false
-		}
-		lloc, ok := l.byID[id]
-		if !ok {
-			return 0, false
-		}
-		sg, ok := segByBranch[lloc.branch]
-		if !ok || lloc.idx >= len(sg.entries) || sg.entries[lloc.idx].ID != id {
-			return 0, false
-		}
-		return sg.base + lloc.idx, true
-	}
-
-	startIdx := 0
-	var summary string
-	for _, sg := range segs {
-		for _, idx := range l.branchCompactions[sg.branch] {
-			if idx >= len(sg.entries) {
-				break
-			}
-			applyCompactionCut(sg.entries[idx], sg.base+idx, &startIdx, &summary, resolveGlobal)
-		}
-	}
-	windowLen := total - startIdx
-	if windowLen <= 0 {
-		return nil, summary
-	}
-	window := make([]Entry, 0, windowLen)
-	for _, sg := range segs {
-		sgEnd := sg.base + len(sg.entries)
-		if sgEnd <= startIdx {
-			continue
-		}
-		from := 0
-		if startIdx > sg.base {
-			from = startIdx - sg.base
-		}
-		window = append(window, sg.entries[from:]...)
-	}
-	return window, summary
-}
-
 func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
 	return ProjectWithBlobs(prof, activePath, nil)
 }
@@ -95,7 +27,7 @@ func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBl
 	return ProjectWithBlobStrings(prof, activePath, readStr)
 }
 
-func applyCompactionCut(e Entry, gIdx int, startIdx *int, summary *string, resolve func(string) (int, bool)) {
+func ApplyCompactionCut(e Entry, gIdx int, startIdx *int, summary *string, resolve func(string) (int, bool)) {
 	if e.FirstKeptID == "" && strings.TrimSpace(e.Summary) == "" {
 		return
 	}
@@ -128,13 +60,13 @@ func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, 
 	}
 	for i, e := range activePath {
 		if e.Type == TypeCompaction {
-			applyCompactionCut(e, i, &startIdx, &summary, resolve)
+			ApplyCompactionCut(e, i, &startIdx, &summary, resolve)
 		}
 	}
-	return projectWindowWithBlobStrings(prof, activePath[startIdx:], summary, readBlob)
+	return ProjectWindowWithBlobStrings(prof, activePath[startIdx:], summary, readBlob)
 }
 
-func projectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry, summary string, readBlob func(sha256 string) (string, error)) ModelRequest {
+func ProjectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry, summary string, readBlob func(sha256 string) (string, error)) ModelRequest {
 	messages := make([]ModelMessage, 0, len(window)+1)
 	if strings.TrimSpace(summary) != "" {
 		messages = appendMessage(messages, "user", []Block{{

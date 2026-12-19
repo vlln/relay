@@ -12,7 +12,7 @@ Layer 2 — External Application Harnesses & Outer Kit (`ext/relay-*` or custom 
           external tool binaries (`relay-tool-{shell,fs,pty,subagent,web}`), or custom host apps
   │
   ▼  Go narrow waist (`pkg/relay` + `ext/driver`) or JSONL RPC (`relay rpc`)
-Layer 1 — Composable User-Space Runtime & CLI (`ext/{provider,driver,runtime,chat,compiler,rpcclient,toolhost,toolschema}`)
+Layer 1 — Composable User-Space Runtime & CLI (`ext/{provider,store,rpc,driver,runtime,chat,compiler,rpcclient,toolhost,toolschema}`)
           Turn loop (`ext/driver`: retry/Retry-After, compact_retry, reset fence, AbortPendingTools),
           tool dispatch (`ext/runtime`: `resident-jsonl` + LSP-style soft cancel, `ApprovalFunc`, `<runtime>` envelope),
           build-time profile compiler (`ext/compiler`), reference CLI (`relay chat`)
@@ -25,14 +25,14 @@ Layer 0 — Pure Effect-Yielding Microkernel (`internal/{kernel,trace,profile}` 
 
 ### Core Components
 
-- **Layer 0 Core** (`internal/{kernel,trace,profile}` + `pkg/relay`, Pareto-ratcheted `L_sloc <= 2850`, `L_api_cross <= 143`):
+- **Layer 0 Core** (`internal/{kernel,trace,profile}` + `pkg/relay`, Pareto-ratcheted `L_sloc <= 1350`, `L_api_cross <= 122`, **zero `os` / `syscall` / `net/http` / `os/exec`, WASM-compilable**):
   - **AHS v4-Aligned Storage**: OS-locked (`<session-dir>/.lock`) multi-branch trace (`manifest.json` + tear-safe `records/<branch>.jsonl` + 64 KiB CAS `blobs/sha256-<hex>`), zero `manifest.json` rewrites on normal append hot paths.
   - **4 Control Verbs**: `append` (`observation` | `compaction`), `run`, `abort`, `checkout` over full-duplex JSONL RPC (`relay rpc`) or in-process Go API (`pkg/relay.Engine`).
   - **OS-Agnostic v3 `EffectiveProfile`**: SHA-256 fingerprinted `manifest.json` (provider, `modalities`, `options`, `ToolDeclaration` schemas — zero local paths or secrets) + `system.md`. Profile drift fails closed with `relay.ErrProfileMismatch` (resolved offline via `relay fork` / `relay.Fork`).
   - **Pure Effect-Yielding Loop**: On `tool_use`, Layer 0 commits the `action` and yields `turn_end(status="awaiting_tool", pending_tool_uses=[...])` without spawning OS processes.
   - **Pure Orthogonal Seams (`StreamProvider`, `Store`, Semantic Profile, `Opaque`)**: Single-method `StreamProvider` + `ProviderError`, causal `Store` (`*trace.Log` or zero-disk `NewMemStore`), transport-free semantic fingerprinting (`NewProfile`), and vendor-agnostic `Opaque` continuation metadata keep `net/http`, `crypto/tls`, and `os/exec` completely out of Layer 0 and `ext/driver`.
 - **Layer 1 Reusable Libraries & CLI** (`ext/` + `cmd/relay`):
-  - **`ext/provider`**: 3 direct HTTP/SSE provider adapters (`anthropic`, `openai_chat`, `openai_responses`) with `tool_use` argument deltas, RFC `Retry-After` parsing, `WithTransport` / `WithHTTPClient` injection, and fail-closed malformed JSON handling.
+  - **`ext/provider`, `ext/store`, `ext/rpc`**: Symmetric Layer 1 I/O adapters — HTTP/SSE vendor protocols (`anthropic`, `openai_chat`, `openai_responses`, `WithTransport`), AHS v4 POSIX filesystem store (`OpenOrCreate`, `Fork`, `LoadProfile`), and NDJSON stdin/stdout RPC server (`rpc.Serve`).
   - **`ext/driver`**: Reusable Go turn driver over `pkg/relay` with bounded tool loops, `Retry-After` exponential backoff, single-attempt `CompactFunc` overflow recovery, non-blocking `Reset()` fence, and fail-closed `AbortPendingTools()` crash recovery.
   - **`ext/runtime` & `ext/toolhost`**: `resident-jsonl` process manager with LSP-style soft cancel (`{"type":"cancel","call_id":"..."}`) before process-group kill, `ApprovalFunc` hook, ephemeral `progress` streaming, and canonical `<runtime event="...">` control-plane envelopes.
   - **`ext/compiler`, `ext/chat`, `ext/rpcclient`, `ext/toolschema`**: Profile compilation (`relay build`), reference CLI (`relay chat`), JSONL RPC client, and unified tool schemas.

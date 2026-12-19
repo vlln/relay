@@ -20,6 +20,7 @@ import (
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
 	"relay/ext/toolhost"
+	"relay/ext/store"
 	"relay/internal/profile"
 	"relay/internal/trace"
 )
@@ -414,10 +415,10 @@ func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 	sessProfileDir := filepath.Join(sessDir, ".profile")
 	_, hasSessProfile := os.Stat(filepath.Join(sessProfileDir, "manifest.json"))
 	if hasSessProfile == nil {
-		if log, err := trace.Open(sessDir); err == nil {
+		if log, err := store.Open(sessDir); err == nil {
 			fp := log.Header().ProfileFingerprint
 			_ = log.Close()
-			if sp, err := profile.Load(sessProfileDir); err == nil && sp.Fingerprint == fp {
+			if sp, err := store.LoadProfile(sessProfileDir); err == nil && sp.Fingerprint == fp {
 				return sessProfileDir, nil
 			}
 		}
@@ -430,7 +431,7 @@ func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 		return fallback, nil
 	}
 
-	baseProf, err := profile.Load(baseProfileDir)
+	baseProf, err := store.LoadProfile(baseProfileDir)
 	if err != nil {
 		return "", err
 	}
@@ -484,7 +485,7 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 		return
 	}
 	sessDir := filepath.Join(s.sessionsDir, p.SessionID)
-	log, err := trace.Open(sessDir)
+	log, err := store.Open(sessDir)
 	if err != nil {
 		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
 		return

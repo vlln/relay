@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"relay/ext/store"
 	"relay/internal/profile"
 	"relay/internal/trace"
 )
@@ -64,7 +65,7 @@ func BenchmarkParetoColdOpen(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				l, err := trace.Open(dir)
+				l, err := store.Open(dir)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -80,7 +81,7 @@ func BenchmarkParetoColdOpen1M(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		l, err := trace.Open(dir)
+		l, err := store.Open(dir)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -93,7 +94,7 @@ func BenchmarkParetoAppend(b *testing.B) {
 		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
 			dir := b.TempDir()
 			writeSyntheticSession(b, dir, n, false)
-			l, err := trace.Open(dir)
+			l, err := store.Open(dir)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -118,7 +119,7 @@ func BenchmarkParetoProjectCompacted(b *testing.B) {
 		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
 			dir := b.TempDir()
 			writeSyntheticSession(b, dir, n, true)
-			l, err := trace.Open(dir)
+			l, err := store.Open(dir)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -139,7 +140,7 @@ func BenchmarkParetoProjectCompacted1M(b *testing.B) {
 	prof := &profile.EffectiveProfile{System: "sys", Manifest: profile.Manifest{Provider: profile.ProviderConfig{Model: "m"}}}
 	dir := b.TempDir()
 	writeSyntheticSession(b, dir, 1_000_000, true)
-	l, err := trace.Open(dir)
+	l, err := store.Open(dir)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func BenchmarkParetoIO_ColdOpen(b *testing.B) {
 			before := readProcIOStats()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				l, err := trace.Open(dir)
+				l, err := store.Open(dir)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -241,7 +242,7 @@ func BenchmarkParetoIO_ColdOpen1M(b *testing.B) {
 	before := readProcIOStats()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		l, err := trace.Open(dir)
+		l, err := store.Open(dir)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -256,7 +257,7 @@ func BenchmarkParetoIO_Append(b *testing.B) {
 		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
 			dir := b.TempDir()
 			writeSyntheticSession(b, dir, n, false)
-			l, err := trace.Open(dir)
+			l, err := store.Open(dir)
 			if err != nil {
 				b.Fatal(err)
 			}
