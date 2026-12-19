@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"relay/internal/provider"
+	"relay/ext/provider"
 	"relay/internal/trace"
 	"relay/tests/testutil"
 	"strings"

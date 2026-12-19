@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"relay/ext/provider"
 	"relay/pkg/relay"
 )
 
@@ -105,7 +106,11 @@ func TestExternalModulePkgRelayContract(t *testing.T) {
 		}
 	})
 
-	eng, _, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Egress: sink})
+	prov, err := provider.NewClientFromProfileDir(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, _, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Provider: prov, Egress: sink})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +130,7 @@ func TestExternalModulePkgRelayContract(t *testing.T) {
 	}
 	mu.Unlock()
 
-	eng2, ready2, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Egress: sink})
+	eng2, ready2, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Provider: prov, Egress: sink})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,9 +223,14 @@ func TestExternalModuleBudgetCompactionAndNonStreamOpenAI(t *testing.T) {
 
 	var mu sync.Mutex
 	var leafID string
+	prov, err := provider.NewClientFromProfileDir(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	eng, _, err := relay.Open(relay.OpenOptions{
 		ProfileDir: profDir,
 		SessionDir: filepath.Join(tmp, "sess"),
+		Provider:   prov,
 		Egress: relay.SinkFunc(func(ev relay.Event) {
 			if ev.Type == "turn_end" && ev.ActiveLeafID != nil {
 				mu.Lock()

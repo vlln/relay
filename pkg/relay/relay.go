@@ -10,7 +10,6 @@ import (
 
 	"relay/internal/kernel"
 	"relay/internal/profile"
-	"relay/internal/provider"
 	"relay/internal/trace"
 )
 
@@ -21,6 +20,12 @@ type Block = kernel.Block
 type Usage = kernel.Usage
 type BlobRef = kernel.BlobRef
 type EgressSink = kernel.EgressSink
+type Delta = kernel.Delta
+type ActionResult = kernel.ActionResult
+type ProviderError = kernel.ProviderError
+type StreamProvider = kernel.StreamProvider
+type ModelRequest = kernel.ModelRequest
+type ModelMessage = kernel.ModelMessage
 type SessionHeader = trace.SessionHeader
 type ForkResult = trace.ForkResult
 
@@ -48,6 +53,7 @@ type ReadyInfo struct {
 type OpenOptions struct {
 	ProfileDir string
 	SessionDir string
+	Provider   StreamProvider
 	Egress     EgressSink
 }
 
@@ -71,7 +77,7 @@ func Open(opts OpenOptions) (*Engine, ReadyInfo, error) {
 	if err != nil {
 		return nil, ReadyInfo{}, err
 	}
-	k := kernel.New(prof, log, provider.NewClient(prof), opts.Egress)
+	k := kernel.New(prof, log, opts.Provider, opts.Egress)
 	hdr := log.Header()
 	e := &Engine{k: k}
 	var leafPtr *string

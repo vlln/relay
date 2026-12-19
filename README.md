@@ -12,26 +12,27 @@ Layer 2 — External Application Harnesses & Outer Kit (`ext/relay-*` or custom 
           external tool binaries (`relay-tool-{shell,fs,pty,subagent,web}`), or custom host apps
   │
   ▼  Go narrow waist (`pkg/relay` + `ext/driver`) or JSONL RPC (`relay rpc`)
-Layer 1 — Composable User-Space Runtime & CLI (`ext/{driver,runtime,chat,compiler,rpcclient,toolhost,toolschema}`)
+Layer 1 — Composable User-Space Runtime & CLI (`ext/{provider,driver,runtime,chat,compiler,rpcclient,toolhost,toolschema}`)
           Turn loop (`ext/driver`: retry/Retry-After, compact_retry, reset fence, AbortPendingTools),
           tool dispatch (`ext/runtime`: `resident-jsonl` + LSP-style soft cancel, `ApprovalFunc`, `<runtime>` envelope),
           build-time profile compiler (`ext/compiler`), reference CLI (`relay chat`)
   │
   ▼  4 Control Verbs (`append` / `run` / `abort` / `checkout`)
-Layer 0 — Pure Effect-Yielding Microkernel (`internal/{kernel,trace,profile,provider}` + `pkg/relay`)
-          Zero `os/exec`, zero callbacks, AHS v4 multi-branch trace (`manifest.json` + `records/<branch>.jsonl` + CAS `blobs/`),
-          deterministic `Project()`, OS-agnostic `EffectiveProfile`, 3 direct SSE providers, `awaiting_tool` yield
+Layer 0 — Pure Effect-Yielding Microkernel (`internal/{kernel,trace,profile}` + `pkg/relay`)
+          Zero `os/exec`, zero `net/http`, zero callbacks, AHS v4 multi-branch trace (`manifest.json` + `records/<branch>.jsonl` + CAS `blobs/`),
+          deterministic `Project()`, OS-agnostic `EffectiveProfile`, `StreamProvider` seam, `awaiting_tool` yield
 ```
 
 ### Core Components
 
-- **Layer 0 Core** (`internal/{kernel,trace,profile,provider}` + `pkg/relay`, Pareto-ratcheted `L_sloc <= 3420`, `L_api_cross <= 118`):
+- **Layer 0 Core** (`internal/{kernel,trace,profile}` + `pkg/relay`, Pareto-ratcheted `L_sloc <= 2600`, `L_api_cross <= 124`):
   - **AHS v4-Aligned Storage**: OS-locked (`<session-dir>/.lock`) multi-branch trace (`manifest.json` + tear-safe `records/<branch>.jsonl` + 64 KiB CAS `blobs/sha256-<hex>`), zero `manifest.json` rewrites on normal append hot paths.
   - **4 Control Verbs**: `append` (`observation` | `compaction`), `run`, `abort`, `checkout` over full-duplex JSONL RPC (`relay rpc`) or in-process Go API (`pkg/relay.Engine`).
   - **OS-Agnostic v3 `EffectiveProfile`**: SHA-256 fingerprinted `manifest.json` (provider, `modalities`, `options`, `ToolDeclaration` schemas — zero local paths or secrets) + `system.md`. Profile drift fails closed with `relay.ErrProfileMismatch` (resolved offline via `relay fork` / `relay.Fork`).
   - **Pure Effect-Yielding Loop**: On `tool_use`, Layer 0 commits the `action` and yields `turn_end(status="awaiting_tool", pending_tool_uses=[...])` without spawning OS processes.
-  - **3 Direct Streaming Providers**: `anthropic`, `openai_chat`, and `openai_responses` with `tool_use` argument deltas, RFC `Retry-After` parsing, and fail-closed malformed JSON handling.
+  - **Transport-Agnostic `StreamProvider` Seam**: Single-method `Stream(ctx, ModelRequest, onDelta) (ActionResult, error)` interface + `ProviderError` keeps `net/http`, `crypto/tls`, and vendor wire dialects completely out of Layer 0.
 - **Layer 1 Reusable Libraries & CLI** (`ext/` + `cmd/relay`):
+  - **`ext/provider`**: 3 direct HTTP/SSE provider adapters (`anthropic`, `openai_chat`, `openai_responses`) with `tool_use` argument deltas, RFC `Retry-After` parsing, `WithTransport` / `WithHTTPClient` injection, and fail-closed malformed JSON handling.
   - **`ext/driver`**: Reusable Go turn driver over `pkg/relay` with bounded tool loops, `Retry-After` exponential backoff, single-attempt `CompactFunc` overflow recovery, non-blocking `Reset()` fence, and fail-closed `AbortPendingTools()` crash recovery.
   - **`ext/runtime` & `ext/toolhost`**: `resident-jsonl` process manager with LSP-style soft cancel (`{"type":"cancel","call_id":"..."}`) before process-group kill, `ApprovalFunc` hook, ephemeral `progress` streaming, and canonical `<runtime event="...">` control-plane envelopes.
   - **`ext/compiler`, `ext/chat`, `ext/rpcclient`, `ext/toolschema`**: Profile compilation (`relay build`), reference CLI (`relay chat`), JSONL RPC client, and unified tool schemas.

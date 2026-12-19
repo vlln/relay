@@ -17,17 +17,14 @@ import (
 
 	"relay/internal/profile"
 	"relay/internal/trace"
+	"relay/pkg/relay"
 )
 
-type Delta struct {
-	BlockIndex int    `json:"block_index"`
-	BlockType  string `json:"block_type"`
-	Text       string `json:"text"`
-	ToolUseID  string `json:"tool_use_id,omitempty"`
-	ToolName   string `json:"tool_name,omitempty"`
-}
+type Delta = relay.Delta
+type ActionResult = relay.ActionResult
 
-// HTTPError preserves the upstream HTTP status code for kernel error classification.
+// HTTPError preserves the upstream HTTP status code and unwraps to a classified
+// relay.ProviderError so Layer 0 remains completely HTTP-agnostic.
 type HTTPError struct {
 	StatusCode int
 	Body       string
@@ -38,11 +35,23 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("provider HTTP %d: %s", e.StatusCode, e.Body)
 }
 
-type ActionResult struct {
-	Content    []trace.Block
-	StopReason string
-	ResponseID string
-	Usage      *trace.Usage
+func (e *HTTPError) Unwrap() error {
+	code, retryable := "provider_error", false
+	switch {
+	case e.StatusCode == 429:
+		code, retryable = "rate_limit", true
+	case e.StatusCode == 401 || e.StatusCode == 403:
+		code, retryable = "auth_error", false
+	case e.StatusCode == 408 || e.StatusCode == 409 || e.StatusCode >= 500:
+		code, retryable = "upstream_error", true
+	case e.StatusCode >= 400 && e.StatusCode < 500:
+		code, retryable = "invalid_request", false
+	}
+	var retryMs int
+	if retryable && e.RetryAfter > 0 {
+		retryMs = int(e.RetryAfter.Milliseconds())
+	}
+	return &relay.ProviderError{Code: code, Message: e.Error(), Retryable: retryable, RetryAfterMs: retryMs}
 }
 
 type Client struct {
@@ -50,17 +59,54 @@ type Client struct {
 	http *http.Client
 }
 
-func NewClient(prof *profile.EffectiveProfile) *Client {
+// ClientOption customizes an HTTP/SSE provider Client.
+type ClientOption func(*Client)
+
+// WithTransport injects a custom http.RoundTripper (e.g. key rotation, auth, proxies).
+func WithTransport(rt http.RoundTripper) ClientOption {
+	return func(c *Client) {
+		if rt != nil {
+			c.http = &http.Client{Transport: rt}
+		}
+	}
+}
+
+// WithHTTPClient injects a custom *http.Client.
+func WithHTTPClient(hc *http.Client) ClientOption {
+	return func(c *Client) {
+		if hc != nil {
+			c.http = hc
+		}
+	}
+}
+
+func NewClient(prof *profile.EffectiveProfile, opts ...ClientOption) *Client {
 	timeout := 120 * time.Second
 	if prof.Manifest.Options.TimeoutMs > 0 {
 		timeout = time.Duration(prof.Manifest.Options.TimeoutMs) * time.Millisecond
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = timeout
-	return &Client{
+	c := &Client{
 		cfg:  prof.Manifest.Provider,
 		http: &http.Client{Transport: tr},
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(c)
+		}
+	}
+	return c
+}
+
+// NewClientFromProfileDir loads a frozen EffectiveProfile directory and constructs
+// the matching Layer 1 HTTP/SSE StreamProvider.
+func NewClientFromProfileDir(profileDir string, opts ...ClientOption) (*Client, error) {
+	prof, err := profile.Load(profileDir)
+	if err != nil {
+		return nil, err
+	}
+	return NewClient(prof, opts...), nil
 }
 
 func (c *Client) apiKey() string {

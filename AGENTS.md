@@ -7,12 +7,12 @@ Relay v3 is a Kolmogorov-minimal, pure effect-yielding Agent microkernel (**Laye
 - **Zero external Go dependencies**: `go.mod` MUST contain zero `require` directives (Go standard library only). `tests/integration/external_pkg/go.mod` may only `require relay v0.0.0` via `replace relay => ../../..`.
 - **Zero internal mock unit tests**: Never add `*_test.go` under `cmd/`, `ext/`, `internal/`, or `pkg/`. All verification lives under `tests/{unit,integration,conformance,verification,bench}` run with `-race`.
 - **Zero backward-compatibility baggage**: Prefer one canonical design, schema, and wire field name over legacy aliases, dual fallbacks, or dead shims.
-- **Layer 0 Core (`internal/kernel`, `internal/trace`, `internal/provider`, `internal/profile`)**:
-  - MUST NOT import `os/exec` or spawn subprocesses.
+- **Layer 0 Core (`internal/kernel`, `internal/trace`, `internal/profile`, `pkg/relay`)**:
+  - MUST NOT import `os/exec` or `net/http` (zero subprocesses, zero network/TLS/vendor wire dialects in L0; model transport enters only via the single-method `StreamProvider` interface and transport-agnostic `ProviderError`).
   - MUST NOT hardcode model-specific tables, magic limits, or policy overrides in L0; declare capabilities and tuning parameters via `EffectiveProfile` (`manifest.json`) or CLI flags.
   - Session storage MUST remain AHS v4-aligned (`manifest.json` + `records/<branch>.jsonl` + `blobs/sha256-<hex>`), with zero `manifest.json` rewrites on normal append hot paths and zero-disk-read Level-1 `first_kept_id` / unsupported-media degradation in `Project`.
-- **Layer 1 (`ext/driver`, `ext/runtime`, `ext/chat`, `ext/compiler`, `cmd/relay`) & Layer 2 (`ext/relay-*`)**:
-  - All tool execution, approvals, heavy media/OCR/STT transforms, compaction summarization, spend ceilings, and channel integrations belong in Layer 1 / Layer 2—never inside L0.
+- **Layer 1 (`ext/provider`, `ext/driver`, `ext/runtime`, `ext/chat`, `ext/compiler`, `cmd/relay`) & Layer 2 (`ext/relay-*`)**:
+  - All HTTP/SSE vendor adapters, tool execution, approvals, heavy media/OCR/STT transforms, compaction summarization, spend ceilings, and channel integrations belong in Layer 1 / Layer 2—never inside L0.
 
 ## Canonical Primitives (Single Source of Truth)
 
@@ -27,8 +27,9 @@ Reuse these existing primitives instead of re-implementing local helpers (enforc
 | Atomic file write (`tmp -> Sync -> Close -> Rename`) in `trace` | `internal/trace.writeAtomicFile` |
 | Short random hex IDs | `trace.NewID()` |
 | Software version string (build-injected via `-ldflags`) | `ext/toolhost.Version` (`-X relay/ext/toolhost.Version=...`) |
+| Official HTTP/SSE model provider adapters (`anthropic`, `openai_chat`, `openai_responses`) | `ext/provider` (`NewClient`, `NewClientFromProfileDir`, `WithTransport`, `WithHTTPClient`) |
 | Embedded Go turn loop, `Retry-After` backoff, `compact_retry`, reset fence, crash abort | `ext/driver` (`Driver`, `AbortPendingTools`, `RetryDelay`, `SleepContext`, `IsContextOverflow`) |
-| Read-only session/blob inspection, profile-drift sentinel & cross-model fork | `pkg/relay` (`Header`, `ActivePath`, `ReadBlob`, `Fork`, `ErrProfileMismatch`) |
+| Read-only session/blob inspection, profile-drift sentinel & cross-model fork | `pkg/relay` (`Header`, `ActivePath`, `ReadBlob`, `Fork`, `ErrProfileMismatch`, `StreamProvider`) |
 
 ## Repro-First Bug Fixing
 
@@ -42,7 +43,7 @@ For any bug or edge case:
 When optimizing kernel or runtime architecture, never rely on subjective scoring—close the loop against hard, automated measurements:
 
 - **Physical Coordinates `P = (L, T, S)`**:
-  - **Description Length `L`**: Non-blank, non-comment SLOC, `gzip -9` bytes, AST size (`tools/pareto-l`), and cross-package API count of `internal/{kernel,trace,provider,profile}` + `pkg/relay` (Kolmogorov proxy).
+  - **Description Length `L`**: Non-blank, non-comment SLOC, `gzip -9` bytes, AST size (`tools/pareto-l`), and cross-package API count of `internal/{kernel,trace,profile}` + `pkg/relay` (Kolmogorov proxy).
   - **Time `T`**: Latency (`ns/op`) across multi-scale benchmarks (`N = 10^2, 10^4, 10^6`).
   - **Space `S`**: Heap allocations (`B/op`) and disk/IO bytes across `N = 10^2, 10^4, 10^6`.
 - **Prior-Free Proportionally Fair Utility**:
@@ -59,19 +60,19 @@ Before committing any change, run the gates for every layer touched (plus Global
 
 ### Global Guards (Always Required)
 ```bash
-make guard   # zero require, test layout, zero os/exec in L0, single-source invariants, L0 Pareto ratchet
+make guard   # zero require, test layout, zero os/exec & net/http in L0, single-source invariants, L0 Pareto ratchet
 make vet     # go vet ./...
 ```
 
-### Layer 0 (`internal/kernel/`, `internal/trace/`, `internal/provider/`, `internal/profile/`) & `pkg/relay/`
+### Layer 0 (`internal/kernel/`, `internal/trace/`, `internal/profile/`) & `pkg/relay/`
 1. `make guard vet`
 2. Full black-box race suite & fuzzers: `make test fuzz`
 3. Long-tail & multi-scale benchmarks: `make bench` and `make pareto`
 4. **TLA+ Formal Verification**: Whenever changing worker state transitions, mailbox draining, `HEAD`/branch minting, compaction cuts, or crash recovery, update `docs/spec/kernel.tla` / `kernel.cfg` and run `make tlc` (0 invariant violations required).
 
-### Layer 1 (`ext/driver/`, `ext/runtime/`, `ext/chat/`, `ext/compiler/`, `cmd/relay/`)
+### Layer 1 (`ext/provider/`, `ext/driver/`, `ext/runtime/`, `ext/chat/`, `ext/compiler/`, `cmd/relay/`)
 1. `make guard vet test`
-2. Add or verify end-to-end coverage under `tests/` for tool dispatch, streaming, cancellation, or session replay.
+2. Add or verify end-to-end coverage under `tests/` for provider streaming, tool dispatch, cancellation, or session replay.
 
 ### Layer 2 (`ext/relay-*`: `relay-tool-shell`, `relay-tool-fs`, `relay-tool-pty`, `relay-tool-subagent`, `relay-tool-web`, `relay-compact`, `relay-mcp`, `relay-acp`)
 1. `make guard vet test`

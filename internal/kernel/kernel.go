@@ -8,13 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"sort"
 	"strings"
 	"sync"
 
 	"relay/internal/profile"
-	"relay/internal/provider"
 	"relay/internal/trace"
 )
 
@@ -24,6 +22,41 @@ type Entry = trace.Entry
 type Block = trace.Block
 type Usage = trace.Usage
 type BlobRef = trace.BlobRef
+type ModelRequest = trace.ModelRequest
+type ModelMessage = trace.ModelMessage
+
+// Delta is a single incremental streaming chunk emitted by a StreamProvider.
+type Delta struct {
+	BlockIndex int    `json:"block_index"`
+	BlockType  string `json:"block_type"`
+	Text       string `json:"text"`
+	ToolUseID  string `json:"tool_use_id,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
+}
+
+// ActionResult is the completed assistant response returned by a StreamProvider.
+type ActionResult struct {
+	Content    []Block
+	StopReason string
+	ResponseID string
+	Usage      *Usage
+}
+
+// ProviderError carries transport-agnostic error classification from a StreamProvider to Layer 0.
+type ProviderError struct {
+	Code         string
+	Message      string
+	Retryable    bool
+	RetryAfterMs int
+}
+
+func (e *ProviderError) Error() string { return e.Message }
+
+// StreamProvider is the single-method inference seam injected into Layer 0 Core.
+// Layer 0 never imports net/http or vendor protocols; hosts/Layer 1 provide implementations.
+type StreamProvider interface {
+	Stream(ctx context.Context, req ModelRequest, onDelta func(Delta)) (ActionResult, error)
+}
 
 // Event is the Kolmogorov-minimal typed egress event emitted by Kernel
 // ("delta", "trace", "turn_end", "error"), matching the NDJSON wire schema 1-to-1.
@@ -53,7 +86,7 @@ type EgressSink interface {
 type Kernel struct {
 	Profile  *profile.EffectiveProfile
 	Log      *trace.Log
-	Provider *provider.Client
+	Provider StreamProvider
 	Egress   EgressSink
 
 	mu            sync.Mutex
@@ -66,7 +99,7 @@ type Kernel struct {
 	pump          *egressPump
 }
 
-func New(prof *profile.EffectiveProfile, log *trace.Log, prov *provider.Client, egress EgressSink) *Kernel {
+func New(prof *profile.EffectiveProfile, log *trace.Log, prov StreamProvider, egress EgressSink) *Kernel {
 	return &Kernel{Profile: prof, Log: log, Provider: prov, Egress: egress}
 }
 
@@ -282,7 +315,13 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		// Pure deterministic projection & streaming inference.
 		req := k.Log.Project(k.Profile)
 		partials := make(map[partialKey]*partialBlock)
-		res, err := k.Provider.Stream(ctx, req, func(d provider.Delta) {
+		if k.Provider == nil {
+			errMsg := "no provider configured"
+			k.emit(Event{Type: "error", Code: "provider_error", Message: errMsg})
+			finish("error", nil, &errMsg)
+			return
+		}
+		res, err := k.Provider.Stream(ctx, req, func(d Delta) {
 			if d.BlockType == trace.BlockText || d.BlockType == trace.BlockThinking {
 				pk := partialKey{idx: d.BlockIndex, blockType: d.BlockType}
 				pb := partials[pk]
@@ -399,25 +438,20 @@ func nullableID(id string) any {
 }
 
 func classifyProviderError(err error) (string, bool, int) {
-	var httpErr *provider.HTTPError
-	if errors.As(err, &httpErr) {
-		var retryMs int
-		if httpErr.RetryAfter > 0 {
-			retryMs = int(httpErr.RetryAfter.Milliseconds())
+	var pe *ProviderError
+	if errors.As(err, &pe) {
+		code := pe.Code
+		if code == "" {
+			code = "provider_error"
 		}
-		switch {
-		case httpErr.StatusCode == 429:
-			return "rate_limit", true, retryMs
-		case httpErr.StatusCode == 401 || httpErr.StatusCode == 403:
-			return "auth_error", false, 0
-		case httpErr.StatusCode == 408 || httpErr.StatusCode == 409 || httpErr.StatusCode >= 500:
-			return "upstream_error", true, retryMs
-		case httpErr.StatusCode >= 400 && httpErr.StatusCode < 500:
-			return "invalid_request", false, 0
+		retryMs := pe.RetryAfterMs
+		if !pe.Retryable {
+			retryMs = 0
 		}
+		return code, pe.Retryable, retryMs
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) {
+	var timeoutErr interface{ Timeout() bool }
+	if errors.As(err, &timeoutErr) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return "network_error", true, 0
 	}
 	return "provider_error", false, 0

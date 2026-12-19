@@ -21,7 +21,7 @@ import (
 	"relay/ext/toolhost"
 	"relay/internal/kernel"
 	"relay/internal/profile"
-	"relay/internal/provider"
+	"relay/ext/provider"
 	"relay/internal/trace"
 )
 

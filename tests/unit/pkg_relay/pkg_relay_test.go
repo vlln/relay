@@ -1,6 +1,7 @@
 package pkg_relay_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"relay/ext/provider"
 	"relay/pkg/relay"
 )
 
@@ -63,6 +65,11 @@ func TestPkgRelayEmbeddedNarrowWaist(t *testing.T) {
 	}
 	t.Setenv("RELAY_TEST_KEY", "k")
 
+	prov, err := provider.NewClientFromProfileDir(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var mu sync.Mutex
 	var reply strings.Builder
 	sink := relay.SinkFunc(func(ev relay.Event) {
@@ -75,7 +82,7 @@ func TestPkgRelayEmbeddedNarrowWaist(t *testing.T) {
 		}
 	})
 
-	eng, ready, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Egress: sink})
+	eng, ready, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Provider: prov, Egress: sink})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +98,7 @@ func TestPkgRelayEmbeddedNarrowWaist(t *testing.T) {
 	eng.Close()
 
 	// Reopen in-process: PendingToolUses must recover tc_emb_1.
-	eng2, ready2, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Egress: sink})
+	eng2, ready2, err := relay.Open(relay.OpenOptions{ProfileDir: profDir, SessionDir: sessDir, Provider: prov, Egress: sink})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +172,16 @@ func TestPkgRelayReadViewsAndFork(t *testing.T) {
 	writeManifest(profB, "model-b")
 	t.Setenv("RELAY_TEST_KEY", "k")
 
-	eng, ready, err := relay.Open(relay.OpenOptions{ProfileDir: profA, SessionDir: sessA})
+	provA, err := provider.NewClientFromProfileDir(profA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provB, err := provider.NewClientFromProfileDir(profB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng, ready, err := relay.Open(relay.OpenOptions{ProfileDir: profA, SessionDir: sessA, Provider: provA})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +229,7 @@ func TestPkgRelayReadViewsAndFork(t *testing.T) {
 	if fres.ParentSession != ready.SessionID || fres.ParentProfileFingerprint != ready.ProfileFingerprint || fres.ProfileFingerprint == ready.ProfileFingerprint {
 		t.Fatalf("unexpected ForkResult: %+v", fres)
 	}
-	engB, _, err := relay.Open(relay.OpenOptions{ProfileDir: profB, SessionDir: sessB})
+	engB, _, err := relay.Open(relay.OpenOptions{ProfileDir: profB, SessionDir: sessB, Provider: provB})
 	if err != nil {
 		t.Fatalf("Open forked session: %v", err)
 	}
@@ -265,11 +281,17 @@ func TestPkgRelayRetryAfterHeader(t *testing.T) {
 	}
 	t.Setenv("RELAY_TEST_KEY", "k")
 
+	prov, err := provider.NewClientFromProfileDir(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	var mu sync.Mutex
 	var errEvents []relay.Event
 	eng, _, err := relay.Open(relay.OpenOptions{
 		ProfileDir: profDir,
 		SessionDir: filepath.Join(tmp, "sess"),
+		Provider:   prov,
 		Egress: relay.SinkFunc(func(ev relay.Event) {
 			if ev.Type == "error" {
 				mu.Lock()
@@ -304,5 +326,89 @@ func TestPkgRelayRetryAfterHeader(t *testing.T) {
 	}
 	if errEvents[2].Code != "invalid_request" || errEvents[2].Retryable || errEvents[2].RetryAfterMs != 0 || !strings.Contains(errEvents[2].Message, "context_length_exceeded") {
 		t.Fatalf("case 3 unexpected: %+v", errEvents[2])
+	}
+}
+
+type inProcessProvider struct {
+	fn func(ctx context.Context, req relay.ModelRequest, onDelta func(relay.Delta)) (relay.ActionResult, error)
+}
+
+func (p inProcessProvider) Stream(ctx context.Context, req relay.ModelRequest, onDelta func(relay.Delta)) (relay.ActionResult, error) {
+	return p.fn(ctx, req, onDelta)
+}
+
+// TestPkgRelayCustomInProcessStreamProvider verifies that Layer 0 (pkg/relay)
+// operates end-to-end with a custom zero-HTTP StreamProvider implementation,
+// including streaming text deltas and transport-agnostic ProviderError classification.
+func TestPkgRelayCustomInProcessStreamProvider(t *testing.T) {
+	tmp := t.TempDir()
+	profDir := filepath.Join(tmp, "prof")
+	if err := os.MkdirAll(profDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := `{"version":3,"name":"inproc","provider":{"protocol":"anthropic","base_url":"http://unused","api_key_env":"RELAY_TEST_KEY","model":"local-inproc"}}`
+	if err := os.WriteFile(filepath.Join(profDir, "manifest.json"), []byte(m), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls int
+	custom := inProcessProvider{
+		fn: func(ctx context.Context, req relay.ModelRequest, onDelta func(relay.Delta)) (relay.ActionResult, error) {
+			calls++
+			if calls == 1 {
+				onDelta(relay.Delta{BlockIndex: 0, BlockType: "text", Text: "zero_http_ok"})
+				return relay.ActionResult{
+					Content:    []relay.Block{{Type: "text", Text: "zero_http_ok"}},
+					StopReason: "end_turn",
+				}, nil
+			}
+			return relay.ActionResult{}, &relay.ProviderError{
+				Code:         "rate_limit",
+				Message:      "local quota hit",
+				Retryable:    true,
+				RetryAfterMs: 1234,
+			}
+		},
+	}
+
+	var mu sync.Mutex
+	var gotText strings.Builder
+	var gotErr relay.Event
+	eng, _, err := relay.Open(relay.OpenOptions{
+		ProfileDir: profDir,
+		SessionDir: filepath.Join(tmp, "sess"),
+		Provider:   custom,
+		Egress: relay.SinkFunc(func(ev relay.Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			if ev.Type == "delta" && ev.BlockType == "text" {
+				gotText.WriteString(ev.Text)
+			}
+			if ev.Type == "error" {
+				gotErr = ev
+			}
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	if _, err := eng.AppendObservation("user", false, []relay.Block{{Type: "text", Text: "ping"}}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Run()
+	eng.WaitIdle()
+	if gotText.String() != "zero_http_ok" {
+		t.Fatalf("expected zero_http_ok, got %q", gotText.String())
+	}
+
+	if _, err := eng.AppendObservation("user", false, []relay.Block{{Type: "text", Text: "trigger error"}}); err != nil {
+		t.Fatal(err)
+	}
+	eng.Run()
+	eng.WaitIdle()
+	if gotErr.Code != "rate_limit" || !gotErr.Retryable || gotErr.RetryAfterMs != 1234 {
+		t.Fatalf("unexpected ProviderError event: %+v", gotErr)
 	}
 }

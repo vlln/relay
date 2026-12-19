@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"relay/ext/provider"
 	"relay/pkg/relay"
 )
 
@@ -61,6 +62,11 @@ func TestHostPatternsConcurrentSessionsAndHeartbeatRollback(t *testing.T) {
 	}
 	t.Setenv("RELAY_TEST_KEY", "k")
 
+	prov, err := provider.NewClientFromProfileDir(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	sessRoot := filepath.Join(tmp, "sessions")
 	var sessMu sync.Mutex
 	sessLocks := map[string]*sync.Mutex{}
@@ -85,6 +91,7 @@ func TestHostPatternsConcurrentSessionsAndHeartbeatRollback(t *testing.T) {
 		eng, ready, err := relay.Open(relay.OpenOptions{
 			ProfileDir: profDir,
 			SessionDir: filepath.Join(sessRoot, sessKey),
+			Provider:   prov,
 			Egress: relay.SinkFunc(func(ev relay.Event) {
 				if ev.Type == "delta" && ev.BlockType == "text" {
 					if ev.Text != "" {

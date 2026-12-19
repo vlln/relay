@@ -17,7 +17,6 @@ import (
 var pkgs = []string{
 	"internal/kernel",
 	"internal/trace",
-	"internal/provider",
 	"internal/profile",
 	"pkg/relay",
 }
