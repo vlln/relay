@@ -1,12 +1,13 @@
 # `pi` Parity Profile (`@mariozechner/pi-coding-agent` 0.73.1)
 
-A declarative `relay` v3 profile that emits the exact same model-facing `system` prompt and `tools` JSON schemas (`read`, `bash`, `edit`, `write`) as `pi 0.73.1`, with **zero L0/L1 code changes**.
+A declarative `relay` v3 profile plus an opt-in Layer 2 tool server (`ext/relay-tool-pi/`) matching `pi 0.73.1` with **zero L0/L1 code changes**.
 
 ## What matches verbatim
 
 - **System prompt (`system.md`)**: exact output of `pi`'s `buildSystemPrompt(...)` for the 4 default tools (`read`, `bash`, `edit`, `write`), including intro, `Available tools:` snippets, deduplicated `Guidelines:`, and the `Pi documentation` section.
 - **Tool definitions (`manifest.json`)**: exact `name`, `description`, and JSON Schema `parameters` (including `required`, `properties`, `description`, and `additionalProperties: false` on `edit`) extracted from `create{Read,Bash,Edit,Write}ToolDefinition(...)`.
 - **Wire projection**: `relay`'s `internal/trace/project.go` and `ext/provider/{openai,anthropic}.go` forward `prof.System` and `prof.Manifest.Tools` unchanged.
+- **Tool runtime (`ext/relay-tool-pi/`)**: standalone `resident-jsonl` server built on `ext/toolhost` implementing `read` (1-indexed `offset`/`limit`, 2000-line / 50KB head truncation), `bash` (`timeout` in seconds, 2000-line / 50KB tail truncation to temp file), `edit` (non-overlapping unique `edits[].oldText` matched against the original file, preserving BOM/CRLF), and `write` (auto `MkdirAll`). `relay-tool-pi --list-tools` matches `manifest.json` `tools` identically.
 
 ## Dynamic fields
 
@@ -14,6 +15,7 @@ A declarative `relay` v3 profile that emits the exact same model-facing `system`
 
 ```bash
 ./relay build --src /path/to/rendered-pi-profile --out /tmp/pi.profile
+go build -o /tmp/relay-tool-pi ./ext/relay-tool-pi
 ```
 
 ## Verify parity
@@ -26,7 +28,3 @@ python3 examples/profiles/pi/verify_parity.py \
   --node /path/to/node \
   --pi-pkg /path/to/@mariozechner/pi-coding-agent
 ```
-
-## Scope note (prompt parity vs. tool runtime)
-
-This profile guarantees **model-facing input parity** (system prompt + tool schemas). Executing tool calls live inside `relay` still requires tool handlers matching `read`, `bash`, `edit`, and `write` (e.g., via `toolhost` or a thin name/arg adapter).

@@ -56,7 +56,7 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 | --- | --- | --- |
 | **Branch DAG** | `append`, `run`, `abort`, `checkout`; zero-copy forks from any point. | Parallel search, rewind/retry, MCTS & RL sampling. |
 | **Deterministic core** | No disk, net, clock, or RNG in L0; identical requests from identical history. | Reproducible evals, `dataset` exports, white-box RL replay. |
-| **Declarative profiles** | Plain files (`manifest.json`, `system.md`, `AGENTS.md`, `skills/`)—not a workflow DSL. | One binary, many harnesses ([presets](examples/profiles/README.md)) for side-by-side evals. |
+| **Declarative profiles** | Plain files (`manifest.json`, `system.md`, `AGENTS.md`, `skills/`)—not a workflow DSL. | One binary, many harnesses—incl. byte-exact [`pi` parity](examples/profiles/pi/README.md) (`ext/relay-tool-pi`). |
 | **Composable & trimmable** | Embed L0 alone, or build core-only with `-tags no_ext`. | Lightweight embedding & lean rollout workers. |
 | **Fast long sessions** | Reads backwards and stops at the latest summary snapshot. | Sub-ms startup on million-event agents. |
 | **Crash-safe & parallel** | Repairs half-written lines on open; batches read-only tools in parallel. | Reliable unattended runs & faster I/O turns. |
