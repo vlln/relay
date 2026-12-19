@@ -5,9 +5,57 @@
   <img src="docs/assets/kpi-strip.svg" alt="0 deps, 7.7 MiB static, 1.2k-line core, TLA+ verified" width="560" />
 </p>
 
-**relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Sessions are stored as a **Git-style branch DAG** on disk—lossless branching, crash-safe logs, and reproducible prompt projection verified with TLA+.
+**relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB** static binary (use `-tags no_ext` for a core-only build).
 
-Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB** static binary (with `-tags no_ext` for a core-only build).
+## How it works
+
+<p align="center">
+  <img src="docs/assets/primitives-dag.svg" alt="relay 4 core control verbs DAG" width="100%" />
+</p>
+<p align="center"><em>Every session change reduces to four verbs over a Git-style append-only branch DAG—<code>checkout</code> + <code>append</code> forks without copying history.</em></p>
+
+<details>
+<summary>Time-travel branching diagram</summary>
+<p align="center">
+  <img src="docs/assets/branching.svg" alt="Time-travel branching DAG with zero-copy fork" width="100%" />
+</p>
+</details>
+
+## Quick start
+
+```bash
+make build build-ext
+./relay build --src examples/profiles/coding --out ./my-agent.profile --context ./AGENTS.md # or freehand, pty, readonly
+./relay chat --profile ./my-agent.profile --session ./sess -p "Summarize README.md"
+```
+
+<p align="center">
+  <img src="docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
+</p>
+<p align="center"><em>Tool call, <code>/checkout</code>, and fork in <code>relay chat</code> (local SSE mock).</em></p>
+
+<details>
+<summary>More modes (RPC, MCP, ACP, verify)</summary>
+
+```bash
+./relay rpc --profile ./my-agent.profile --session ./sess
+./bin/relay-mcp --list-tools -- npx -y @modelcontextprotocol/server-filesystem .
+./bin/relay-acp --relay ./relay --profile ./my-agent.profile
+./relay verify --session ./sess --profile ./my-agent.profile
+```
+</details>
+
+### Embed in Go
+
+```go
+drv, _, err := driver.Open(driver.OpenOptions{
+	Profile:  prof,
+	Provider: prov, // Anthropic, OpenAI, or custom StreamProvider
+	Tool:     executeTool,
+})
+res, err := drv.Prompt(ctx, "Summarize README.md")
+_, _, _ = drv.Checkout(earlierEntryID)
+```
 
 ## Benchmarks
 
@@ -30,37 +78,29 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 | `10⁶` branch / fork | **9.4 ms** / `335 B` | `10⁵`: 592 ms / `18 MiB` | `10⁵`: 754 ms / `19 MiB` | `10⁵`: 1.0 s / `42 MiB` |
 | `10k` crash-cut repair | **auto-repaired** | auto-repaired (copy) | auto-repaired | lost append |
 
+<details>
+<summary>Micro-benchmarks (concurrency, append, MCTS forks, deep tree)</summary>
+
 | Micro-benchmark | `relay` | `fx` | `dsh` | `pi` |
 | --- | ---: | ---: | ---: | ---: |
 | Concurrent workers (RSS/w) | 50: 62 ms · `6.9 MiB` | 50: 64 ms · **`6.0 MiB`** | 25: 28.6 s · `237 MiB` *(acp)* | 25: 15.5 s · `142 MiB` *(50: timeout)* |
 | Append `10k` base (p50 / p99) | **2 / 7 µs** | `13 / 22 µs` *(fmt)* | `93 / 126 µs` | `7 / 15 µs` |
 | `1,000` MCTS forks (×10 writes) | 126 ms / `1.7 KiB` | 2.3 s / `18.3 KiB` | 1.8 s / `19.7 KiB` | **77 ms** / `1.6 KiB` *(in-mem ptr)* |
 | Deep tree (`20` levels) | `0.4 ms` open · **10 µs** walk | `223 KiB` · `1.1 ms` | `206 KiB` · `2.4 ms` | `0.4 ms` open · `10 µs` walk |
+</details>
 
 *Full methodology, exact decimals, and raw JSON: [`REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json) · [`fx`](benchmarks/evidence/fx-micro-latest.json) · [`dsh`](benchmarks/evidence/dsh-micro-latest.json) · [`pi`](benchmarks/evidence/pi-micro-latest.json).*
 
-## Four control verbs
-
-<p align="center">
-  <img src="docs/assets/primitives-dag.svg" alt="relay 4 core control verbs DAG" width="100%" />
-</p>
-<p align="center"><em>Every session change reduces to four verbs over an append-only branch DAG. Checkout + append forks without copying history.</em></p>
-
-<p align="center">
-  <img src="docs/assets/branching.svg" alt="Time-travel branching DAG with zero-copy fork" width="100%" />
-</p>
-
 ## Why relay
 
-| Property | How it works | Enables |
-| --- | --- | --- |
-| **Branch DAG** | `append`, `run`, `abort`, `checkout`; zero-copy forks from any point. | Parallel search, rewind/retry, MCTS & RL sampling. |
-| **Deterministic core** | No disk, net, clock, or RNG in L0; identical requests from identical history. | Reproducible evals, `dataset` exports, white-box RL replay. |
-| **Declarative profiles** | Plain files (`manifest.json`, `system.md`, `AGENTS.md`, `skills/`)—not a workflow DSL. | One binary, many harnesses—incl. byte-exact [`pi` parity](examples/profiles/pi/README.md) (`ext/relay-tool-pi`). |
-| **Composable & trimmable** | Embed L0 alone, or build core-only with `-tags no_ext`. | Lightweight embedding & lean rollout workers. |
-| **Fast long sessions** | Reads backwards and stops at the latest summary snapshot. | Sub-ms startup on million-event agents. |
-| **Crash-safe & parallel** | Repairs half-written lines on open; batches read-only tools in parallel. | Reliable unattended runs & faster I/O turns. |
-| **Verified** | TLA+ (`kernel.tla`, `driver_policy.tla`), diff test, **11 native Go fuzzers**, `-race`. | Checked invariants across core, concurrency, and storage. |
+| Property | How it works |
+| --- | --- |
+| **Branch DAG** | Zero-copy forks from any point (`append`, `run`, `abort`, `checkout`) for rewind, MCTS, and RL sampling. |
+| **Deterministic core** | No disk, net, clock, or RNG in L0; identical history produces identical requests. |
+| **Declarative profiles** | Plain files (`manifest.json`, `system.md`, `AGENTS.md`, `skills/`)—incl. byte-exact [`pi` parity](examples/profiles/pi/README.md) (`ext/relay-tool-pi`). |
+| **Fast long sessions** | Backward scan stops at the latest summary snapshot for sub-ms startup on million-event logs. |
+| **Crash-safe & parallel** | Auto-repairs half-written lines on open; batches read-only tools in parallel. |
+| **Formally verified** | TLA+ (`kernel.tla`, `driver_policy.tla`), differential tests, **11 native Go fuzzers**, and `-race`. |
 
 ## Architecture
 
@@ -68,36 +108,6 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
   <img src="docs/assets/architecture.svg" alt="relay L2 L1 L0 architecture" width="100%" />
 </p>
 <p align="center"><em>Inward dependency flow: L0 is zero-dep and WASM-pure; L1 owns disk, HTTP, and execution; L2 dispatches all commands from one binary.</em></p>
-
-## Embed in Go
-
-```go
-drv, _, err := driver.Open(driver.OpenOptions{
-	Profile:  prof,
-	Provider: prov, // Anthropic, OpenAI, or custom StreamProvider
-	Tool:     executeTool,
-})
-res, err := drv.Prompt(ctx, "Summarize README.md")
-_, _, _ = drv.Checkout(earlierEntryID)
-```
-
-## Quick start
-
-```bash
-make build build-ext
-
-./relay build --src examples/profiles/coding --out ./my-agent.profile --context ./AGENTS.md # or freehand, pty, readonly
-./relay chat --profile ./my-agent.profile --session ./sess -p "Summarize README.md"
-./relay rpc --profile ./my-agent.profile --session ./sess
-./bin/relay-mcp --list-tools -- npx -y @modelcontextprotocol/server-filesystem .
-./bin/relay-acp --relay ./relay --profile ./my-agent.profile
-./relay verify --session ./sess --profile ./my-agent.profile
-```
-
-<p align="center">
-  <img src="docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
-</p>
-<p align="center"><em>Tool call, <code>/checkout</code>, and fork in <code>relay chat</code> (local SSE mock).</em></p>
 
 ## Non-goals
 
