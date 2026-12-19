@@ -4,7 +4,7 @@
 
 **relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero third-party dependencies**. It models every session as a **Git-style multi-branch causal DAG** on disk—lossless `checkout` branching, content-addressed blobs, tear-safe recovery, and pure-function prompt projection backed by TLA+ model checking.
 
-Ship it as a **1,209-line** Go/WASM library (`< 200 KB` added to a host) or a single **7.69 MiB** static BusyBox executable (`relay` core + `relay-tool-{shell,fs,pty,subagent,web}` + `relay-compact` + `relay-mcp` + `relay-acp`).
+Ship it as a **1,209-line** Go/WASM library (`< 200 KB` added to a host) or a single **7.69 MiB** multi-command static binary (`relay` core + `relay-tool-{shell,fs,pty,subagent,web}` + `relay-compact` + `relay-mcp` + `relay-acp`).
 
 ## Benchmarks
 
@@ -23,11 +23,11 @@ Ship it as a **1,209-line** Go/WASM library (`< 200 KB` added to a host) or a si
 | Packaging & deps | Static ELF, `0` deps | Static ELF, `0` deps | Node + `737` pkgs | Node + `196` pkgs |
 | Total size (w/ runtime) | **7.69 MiB** (`1` file) | 17.55 MiB (`1` file) | 826.56 MiB (`43,437` files) | 263.07 MiB (`19,659` files) |
 | CLI `--version` p50 | 1.947 ms (`9.62 MiB`) | **0.344 ms** (`9.62 MiB`) | 104.523 ms (`62.07 MiB`) | 612.779 ms (`148.70 MiB`) |
-| `N = 10⁶` cold open (evicted) | **0.289 ms** (checkpoint) | 0.525 ms (`fx sessions`) | 4,937.689 ms (`zstd` full) | timeout (`> 60 s`) |
+| `N = 10⁶` cold disk read | **0.289 ms** (summary snapshot) | 0.525 ms (`fx sessions`) | 4,937.689 ms (`zstd` full) | timeout (`> 60 s`) |
 | `N = 10⁶` branch / fork | **9.449 ms** / `335 B` | — | — | `N=10⁵`: 1,007.863 ms / `41.98 MiB` |
-| `10k` torn-tail recovery | **auto-repaired** (`43.04 ms`) | — | auto-repaired (`58.74 ms`) | lost append (`43.80 ms`) |
+| `10k` crash-cut line repair | **auto-repaired** (`43.04 ms`) | — | auto-repaired (`58.74 ms`) | lost append (`43.80 ms`) |
 
-*Measured on `Intel(R) Xeon(R) 6985P-C` (2 vCPU, `7.76 GiB` RAM, `Linux 6.12.117+ x86_64`, `xfs`, `go1.27.5`, `node v24.24.0`). `relay` and `dsh` issue `fdatasync` per append (`relay` `N=10⁶`: `1.995 ms` p50); `pi` uses buffered writes without `fsync`. Additional `relay` metrics at `N=10⁶`: `Project()` `0.010 ms`, 128 KiB CAS offload `4.956 ms` (`601 B` log delta). Full methodology and ablations: [`benchmarks/evidence/REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json).*
+*Measured on `Intel(R) Xeon(R) 6985P-C` (2 vCPU, `7.76 GiB` RAM, `Linux 6.12.117+ x86_64`, `xfs`, `go1.27.5`, `node v24.24.0`). `relay` and `dsh` issue `fdatasync` per append (`relay` `N=10⁶`: `1.995 ms` p50); `pi` uses buffered writes without `fsync`. Additional `relay` metrics at `N=10⁶`: `Project()` `0.010 ms`, 128 KiB large-output storage `4.956 ms` (`601 B` log delta). Full methodology and ablations: [`benchmarks/evidence/REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json).*
 
 ## Four control verbs
 
@@ -41,12 +41,12 @@ Ship it as a **1,209-line** Go/WASM library (`< 200 KB` added to a host) or a si
 | Property | Design | Enables |
 | --- | --- | --- |
 | **Causal DAG** | 4 control verbs (`append`, `run`, `abort`, `checkout`) over an append-only branch DAG; zero-copy forks from any interior entry. | Parallel search, rewind/retry, MCTS & RL branch sampling, full audit trails. |
-| **Determinism** | Pure L0 bans `os`, `syscall`, `net/http`, `os/exec`, `time`, and `crypto/rand`; same `(EffectiveProfile, ActivePath)` yields byte-identical requests. | Reproducible evals, offline `relay project --mode dataset` exports, white-box RL replay. |
-| **Declarative profiles** | Plain files (`manifest.json`, `system.md`, `AGENTS.md`, `skills/*/SKILL.md`) compiled to a fingerprinted `EffectiveProfile` (not a workflow DSL). | One binary running diverse harnesses ([`coding`, `freehand`, `pty`, `readonly`](examples/profiles/README.md)) for side-by-side evals & RL rollouts. |
-| **Composable & trimmable** | Strict L0 → L1 → L2 layering: embed L0 (`1,209` lines, `< 200 KB`), or strip applets with `-tags no_ext` (`6.61 MiB` core vs `7.19 MiB` 9-in-1 on `go1.26.1`). | Lightweight host embedding and low-overhead distributed rollout workers. |
-| **Compaction** | Compaction entry anchors summary + `FirstKeptID`; `Open()` scans backwards and stops at the anchor (`O(tail)`) without rewriting old JSONL. | Sub-millisecond cold open on million-event, long-running agents. |
-| **Crash safety** | CAS blobs `> 64 KiB` `fsync`ed before reference; torn trailing JSON truncated & synced on open; `ReplaySafe` recovery for pending tools. | Safe unattended batch runs and reliable recovery after `SIGKILL`/power loss. |
-| **Wave concurrency** | Contiguous `ParallelSafe` tool calls run concurrently up to `MaxParallelTools`; non-`ParallelSafe` tools act as serial barriers with panic isolation. | Faster I/O-bound tool turns without racing mutating actions. |
+| **Determinism** | Pure L0 bans `os`, `syscall`, `net/http`, `os/exec`, `time`, and `crypto/rand`; same compiled profile + branch history yields byte-identical requests. | Reproducible evals, offline `relay project --mode dataset` exports, white-box RL replay. |
+| **Declarative profiles** | Plain files (`manifest.json`, `system.md`, `AGENTS.md`, `skills/*/SKILL.md`) compiled to a fingerprinted profile (`EffectiveProfile`, not a workflow DSL). | One binary running diverse harnesses ([`coding`, `freehand`, `pty`, `readonly`](examples/profiles/README.md)) for side-by-side evals & RL rollouts. |
+| **Composable & trimmable** | Strict L0 → L1 → L2 layering: embed L0 (`1,209` lines, `< 200 KB`), or drop bundled tools with `-tags no_ext` (`6.61 MiB` core vs `7.19 MiB` full binary on `go1.26.1`). | Lightweight host embedding and low-overhead distributed rollout workers. |
+| **Compaction** | Appending a summary snapshot marks a cut point; `Open()` reads backwards and stops at that snapshot without rewriting old history. | Sub-millisecond startup on million-event, long-running agents. |
+| **Crash safety** | Outputs `> 64 KiB` are stored separately and `fsync`ed before reference; half-written trailing lines are repaired on open; idempotent tools (`ReplaySafe`) replay safely. | Safe unattended batch runs and reliable recovery after `SIGKILL`/power loss. |
+| **Batched parallel tools** | Contiguous read-only (`ParallelSafe`) calls run concurrently up to `MaxParallelTools`; mutating calls act as serial barriers with panic isolation. | Faster I/O-bound tool turns without racing mutating actions. |
 | **Verification** | `kernel.tla` (`1,631,872` distinct states), `driver_policy.tla` (`222` states), 4+1 rejected mutants, `MemStore`↔disk diff test, **11 Go fuzzers**, `-race`. | High-confidence invariants across kernel state, wave barriers, and storage parity. |
 
 ## Architecture
@@ -54,7 +54,7 @@ Ship it as a **1,209-line** Go/WASM library (`< 200 KB` added to a host) or a si
 <p align="center">
   <img src="docs/assets/architecture.svg" alt="relay L2 L1 L0 architecture" width="100%" />
 </p>
-<p align="center"><em>Strict inward dependency flow: Layer 0 stays zero-dep and WASM-pure; Layer 1 owns disk, HTTP, and turn execution; Layer 2 dispatches from the single BusyBox binary.</em></p>
+<p align="center"><em>Strict inward dependency flow: Layer 0 stays zero-dep and WASM-pure; Layer 1 owns disk, HTTP, and turn execution; Layer 2 dispatches all commands from one binary.</em></p>
 
 ## Embed in Go
 
