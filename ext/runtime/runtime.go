@@ -97,7 +97,12 @@ func (r *Registry) registerToolBinary(setName, envKey, binName string, defaultTi
 	}
 	bin := FindExtBinary(envKey, binName)
 	if bin == "" {
-		return
+		if exe, err := os.Executable(); err == nil && strings.TrimSuffix(filepath.Base(exe), ".exe") == "relay" {
+			bin = exe
+			args = append([]string{"_ext", binName}, args...)
+		} else {
+			return
+		}
 	}
 	decls, err := toolschema.Set(setName)
 	if err != nil {

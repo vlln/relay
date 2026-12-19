@@ -1,10 +1,11 @@
-.PHONY: guard vet test fuzz downstream-check bench pareto test-lock tlc build build-ext cross-check all
+.PHONY: guard vet test fuzz downstream-check bench pareto test-lock tlc build build-ext build-ext-standalone cross-check all
 
 # Layer 0 Pareto complexity ratchet (raise only with explicit justification).
 L0_MAX_SLOC ?= 1230
 L0_MAX_API_CROSS ?= 118
 VERSION ?= 3.0.0-dev
-LDFLAGS ?= -X relay/ext/toolhost.Version=$(VERSION)
+BUILDFLAGS ?= -trimpath
+LDFLAGS ?= -s -w -X relay/ext/toolhost.Version=$(VERSION)
 
 guard:
 	@! grep -q '^require' go.mod || (echo "ERROR: go.mod must have zero third-party dependencies" && exit 1)
@@ -40,18 +41,19 @@ tlc:
 	cd docs/spec && java -XX:+UseParallelGC -cp "$(TLA2TOOLS)" tlc2.TLC -workers auto -cleanup kernel.tla
 
 build:
-	go build -ldflags "$(LDFLAGS)" -o relay ./cmd/relay
+	go build $(BUILDFLAGS) -ldflags "$(LDFLAGS)" -o relay ./cmd/relay
 
-build-ext:
+build-ext: build
 	@mkdir -p bin
-	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-shell ./ext/relay-tool-shell
-	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-fs ./ext/relay-tool-fs
-	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-pty ./ext/relay-tool-pty
-	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-subagent ./ext/relay-tool-subagent
-	go build -ldflags "$(LDFLAGS)" -o bin/relay-tool-web ./ext/relay-tool-web
-	go build -ldflags "$(LDFLAGS)" -o bin/relay-compact ./ext/relay-compact
-	go build -ldflags "$(LDFLAGS)" -o bin/relay-mcp ./ext/relay-mcp
-	go build -ldflags "$(LDFLAGS)" -o bin/relay-acp ./ext/relay-acp
+	@for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
+		ln -sf ../relay "bin/$$p"; \
+	done
+
+build-ext-standalone:
+	@mkdir -p bin
+	@for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
+		go build $(BUILDFLAGS) -ldflags "$(LDFLAGS)" -o "bin/$$p" "./ext/$$p"; \
+	done
 
 cross-check:
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \

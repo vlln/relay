@@ -40,6 +40,9 @@ func (s *stringSliceFlag) Set(v string) error {
 }
 
 func main() {
+	if dispatchMulticall() {
+		return
+	}
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
