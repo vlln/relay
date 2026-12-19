@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 282" width="760" height="282" role="img" aria-label="relay 4 core control verbs DAG diagrams">
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    </style>
+    <marker id="arrG" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 7 4 L 0 7 Z" fill="#9CA3AF"/>
+    </marker>
+    <marker id="arrR" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 7 4 L 0 7 Z" fill="#DC2626"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="758" height="280" rx="12" fill="#FAFAFB" stroke="#E5E7EB" stroke-width="1.5"/>
+
+  <!-- Panel 1: append -->
+  <g transform="translate(20, 20)">
+    <rect x="0" y="0" width="350" height="114" rx="9" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.3"/>
+    <rect x="14" y="12" width="66" height="20" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+    <text x="47" y="25.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#991B1B">append</text>
+    <text x="90" y="26" class="sans" font-size="11" fill="#6B7280">add entry at HEAD</text>
+
+    <!-- DAG: e1 -> e2 -> e3 (new) -->
+    <line x1="88" y1="72" x2="144" y2="72" stroke="#9CA3AF" stroke-width="2" marker-end="url(#arrG)"/>
+    <line x1="194" y1="72" x2="250" y2="72" stroke="#DC2626" stroke-width="2.2" marker-end="url(#arrR)"/>
+
+    <circle cx="64" cy="72" r="21" fill="#F3F4F6" stroke="#6B7280" stroke-width="1.8"/>
+    <text x="64" y="76" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#374151">e1</text>
+
+    <circle cx="170" cy="72" r="21" fill="#F3F4F6" stroke="#6B7280" stroke-width="1.8"/>
+    <text x="170" y="76" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#374151">e2</text>
+
+    <circle cx="276" cy="72" r="21" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.2"/>
+    <text x="276" y="76" text-anchor="middle" class="mono" font-size="11.5" font-weight="800" fill="#991B1B">e3</text>
+
+    <text x="276" y="106" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#DC2626">HEAD</text>
+  </g>
+
+  <!-- Panel 2: run -->
+  <g transform="translate(390, 20)">
+    <rect x="0" y="0" width="350" height="114" rx="9" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.3"/>
+    <rect x="14" y="12" width="46" height="20" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+    <text x="37" y="25.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#991B1B">run</text>
+    <text x="70" y="26" class="sans" font-size="11" fill="#6B7280">step model → yield tool call</text>
+
+    <!-- DAG: e3 -> action -> awaiting_tool -->
+    <line x1="88" y1="72" x2="140" y2="72" stroke="#DC2626" stroke-width="2.2" marker-end="url(#arrR)"/>
+    <line x1="192" y1="72" x2="226" y2="72" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arrR)"/>
+
+    <circle cx="64" cy="72" r="21" fill="#F3F4F6" stroke="#6B7280" stroke-width="1.8"/>
+    <text x="64" y="76" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#374151">e3</text>
+
+    <circle cx="166" cy="72" r="22" fill="#DC2626"/>
+    <text x="166" y="76" text-anchor="middle" class="mono" font-size="10.5" font-weight="800" fill="#FFFFFF">LLM</text>
+
+    <rect x="232" y="54" width="98" height="36" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="4 2"/>
+    <text x="281" y="70" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#991B1B">awaiting</text>
+    <text x="281" y="82" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#991B1B">tool_use</text>
+  </g>
+
+  <!-- Panel 3: abort -->
+  <g transform="translate(20, 148)">
+    <rect x="0" y="0" width="350" height="114" rx="9" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.3"/>
+    <rect x="14" y="12" width="58" height="20" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+    <text x="43" y="25.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#991B1B">abort</text>
+    <text x="82" y="26" class="sans" font-size="11" fill="#6B7280">cancel stream, keep partial</text>
+
+    <!-- DAG: e3 -> X -> partial(aborted) -->
+    <line x1="88" y1="72" x2="148" y2="72" stroke="#9CA3AF" stroke-width="2"/>
+    <!-- Cut gate X -->
+    <circle cx="164" cy="72" r="13" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
+    <path d="M 159 67 L 169 77 M 169 67 L 159 77" stroke="#DC2626" stroke-width="2.2" stroke-linecap="round"/>
+    <line x1="178" y1="72" x2="232" y2="72" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3" marker-end="url(#arrR)"/>
+
+    <circle cx="64" cy="72" r="21" fill="#F3F4F6" stroke="#6B7280" stroke-width="1.8"/>
+    <text x="64" y="76" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#374151">e3</text>
+
+    <rect x="238" y="54" width="90" height="36" rx="7" fill="#F3F4F6" stroke="#6B7280" stroke-width="1.6"/>
+    <text x="283" y="70" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#374151">partial</text>
+    <text x="283" y="82" text-anchor="middle" class="mono" font-size="9" fill="#6B7280">aborted</text>
+  </g>
+
+  <!-- Panel 4: checkout (zero-copy branch fork) -->
+  <g transform="translate(390, 148)">
+    <rect x="0" y="0" width="350" height="114" rx="9" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.3"/>
+    <rect x="14" y="12" width="76" height="20" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+    <text x="52" y="25.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#991B1B">checkout</text>
+    <text x="100" y="26" class="sans" font-size="11" fill="#6B7280">zero-copy branch fork</text>
+
+    <!-- Main branch: e1 -> e2 -> e3 -->
+    <line x1="82" y1="60" x2="146" y2="60" stroke="#9CA3AF" stroke-width="2" marker-end="url(#arrG)"/>
+    <line x1="186" y1="60" x2="250" y2="60" stroke="#9CA3AF" stroke-width="2" marker-end="url(#arrG)"/>
+
+    <!-- Fork branch: e1 -> b1 (new crimson branch) -->
+    <path d="M 76 74 Q 108 98 148 94" fill="none" stroke="#DC2626" stroke-width="2.2" marker-end="url(#arrR)"/>
+
+    <circle cx="64" cy="60" r="17" fill="#F3F4F6" stroke="#DC2626" stroke-width="2"/>
+    <text x="64" y="64" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#991B1B">e1</text>
+
+    <circle cx="168" cy="60" r="17" fill="#F3F4F6" stroke="#9CA3AF" stroke-width="1.6"/>
+    <text x="168" y="64" text-anchor="middle" class="mono" font-size="10.5" fill="#6B7280">e2</text>
+
+    <circle cx="272" cy="60" r="17" fill="#F3F4F6" stroke="#9CA3AF" stroke-width="1.6"/>
+    <text x="272" y="64" text-anchor="middle" class="mono" font-size="10.5" fill="#6B7280">e3</text>
+
+    <circle cx="170" cy="94" r="15" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.2"/>
+    <text x="170" y="98" text-anchor="middle" class="mono" font-size="10" font-weight="800" fill="#991B1B">b1</text>
+    <text x="218" y="98" class="mono" font-size="9.5" font-weight="700" fill="#DC2626">new HEAD · 335 B</text>
+  </g>
+</svg>

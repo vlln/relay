@@ -29,6 +29,13 @@ Ship it as a **1,209-line** Go/WASM library (`< 200 KB` added to a host) or a si
 
 *Measured on `Intel(R) Xeon(R) 6985P-C` (2 vCPU, `7.76 GiB` RAM, `Linux 6.12.117+ x86_64`, `xfs`, `go1.27.5`, `node v24.24.0`). `relay` and `dsh` issue `fdatasync` per append (`relay` `N=10⁶`: `1.995 ms` p50); `pi` uses buffered writes without `fsync`. Additional `relay` metrics at `N=10⁶`: `Project()` `0.010 ms`, 128 KiB CAS offload `4.956 ms` (`601 B` log delta). Full methodology and ablations: [`benchmarks/evidence/REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json).*
 
+## Four control verbs
+
+<p align="center">
+  <img src="docs/assets/primitives-dag.svg" alt="relay 4 core control verbs DAG" width="100%" />
+</p>
+<p align="center"><em>Every session mutation reduces to four verbs over an append-only causal DAG. Checking out an interior entry and appending forks a new branch without copying history.</em></p>
+
 ## Why relay
 
 | Property | Design |
