@@ -6,6 +6,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"fmt"
 	"io"
 	"os"
@@ -33,6 +34,8 @@ type Log struct {
 	branchPrefixOffset map[string]int64
 	byID               map[string]entryLoc
 	activeLeafID       string
+	branchesFile       *os.File
+	nextBranchSeq      int
 }
 
 type entryLoc struct {
@@ -68,9 +71,14 @@ func (l *Log) Close() error {
 	af := l.activeFile
 	l.activeFile = nil
 	l.activeFileBranch = ""
+	bf := l.branchesFile
+	l.branchesFile = nil
 	l.mu.Unlock()
 	if af != nil {
 		_ = af.Close()
+	}
+	if bf != nil {
+		_ = bf.Close()
 	}
 	return releaseSessionLock(f)
 }
@@ -145,8 +153,17 @@ func Open(path string) (*Log, error) {
 	if err := json.Unmarshal(manifestBytes, &hdr); err != nil || hdr.Type != TypeSession {
 		return nil, fmt.Errorf("invalid session manifest in %s", dir)
 	}
+	if hdr.Branches == nil {
+		hdr.Branches = make(map[string]BranchMeta)
+	}
 	if len(hdr.Branches) == 0 {
-		hdr.Branches = map[string]BranchMeta{"main": {ParentBranch: nil, ParentRecordID: nil, CreatedAt: hdr.TS}}
+		hdr.Branches["main"] = BranchMeta{ParentBranch: nil, ParentRecordID: nil, CreatedAt: hdr.TS}
+	}
+	if err := loadBranchesLog(dir, hdr.Branches); err != nil {
+		return nil, fmt.Errorf("load branches.jsonl in %s: %w", dir, err)
+	}
+	if head, ok := readHeadFile(dir); ok {
+		hdr.HEAD = head
 	}
 	if hdr.HEAD.Branch == "" {
 		hdr.HEAD.Branch = "main"
@@ -154,6 +171,7 @@ func Open(path string) (*Log, error) {
 	if _, ok := hdr.Branches[hdr.HEAD.Branch]; !ok {
 		return nil, fmt.Errorf("HEAD branch %q not found in manifest %s", hdr.HEAD.Branch, dir)
 	}
+	nextSeq := maxBranchSeq(hdr.Branches)
 
 	l := &Log{
 		dir:                dir,
@@ -165,6 +183,7 @@ func Open(path string) (*Log, error) {
 		branchCompactions:  make(map[string][]int),
 		branchPrefixOffset: make(map[string]int64),
 		byID:               make(map[string]entryLoc),
+		nextBranchSeq:      nextSeq,
 	}
 
 	// Load only the active branch ancestry chain on Open() so dead branches are never scanned.
@@ -538,12 +557,14 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 			pRec := parentRec
 			meta = BranchMeta{ParentBranch: &pBranch, ParentRecordID: &pRec, CreatedAt: NowTS()}
 		}
+		if err := l.appendBranchMetaLocked(newBranch, meta); err != nil {
+			return nil, fmt.Errorf("register branch %s: %w", newBranch, err)
+		}
 		l.header.Branches[newBranch] = meta
 		l.header.HEAD = HeadPointer{Branch: newBranch, RecordID: nil}
-		if err := writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header); err != nil {
-			delete(l.header.Branches, newBranch)
+		if err := writeHeadAtomic(l.dir, l.header.HEAD); err != nil {
 			l.header.HEAD = prevHead
-			return nil, fmt.Errorf("register branch %s: %w", newBranch, err)
+			return nil, fmt.Errorf("write HEAD for branch %s: %w", newBranch, err)
 		}
 		l.branches[newBranch] = nil
 		l.branchLoaded[newBranch] = true
@@ -557,7 +578,7 @@ func (l *Log) Append(entries ...Entry) ([]Entry, error) {
 			delete(l.branches, mintedBranch)
 			delete(l.branchLoaded, mintedBranch)
 			l.header.HEAD = prevHead
-			_ = writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header)
+			_ = writeHeadAtomic(l.dir, prevHead)
 		}
 		return nil, err
 	}
@@ -613,8 +634,128 @@ func (l *Log) appendBranchEntriesLocked(branch string, entries []Entry) error {
 	return syncData(l.activeFile)
 }
 
+type branchLogRecord struct {
+	Name           string  `json:"name"`
+	ParentBranch   *string `json:"parent_branch"`
+	ParentRecordID *string `json:"parent_record_id"`
+	CreatedAt      string  `json:"created_at"`
+}
+
+func headFilePath(dir string) string { return filepath.Join(dir, "HEAD") }
+func branchesLogPath(dir string) string { return filepath.Join(dir, "branches.jsonl") }
+
+func readHeadFile(dir string) (HeadPointer, bool) {
+	data, err := os.ReadFile(headFilePath(dir))
+	if err != nil {
+		return HeadPointer{}, false
+	}
+	var h HeadPointer
+	if err := json.Unmarshal(bytes.TrimSpace(data), &h); err != nil || h.Branch == "" {
+		return HeadPointer{}, false
+	}
+	return h, true
+}
+
+func writeHeadAtomic(dir string, h HeadPointer) error {
+	data, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return writeAtomicFile(headFilePath(dir), func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+func loadBranchesLog(dir string, dst map[string]BranchMeta) error {
+	path := branchesLogPath(dir)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var validEnd int64
+	var off int64
+	for off < int64(len(data)) {
+		nl := bytes.IndexByte(data[off:], '\n')
+		var line []byte
+		var nextOff int64
+		if nl < 0 {
+			line = data[off:]
+			nextOff = int64(len(data))
+		} else {
+			line = data[off : off+int64(nl)]
+			nextOff = off + int64(nl) + 1
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			off = nextOff
+			if nl >= 0 {
+				validEnd = nextOff
+			}
+			continue
+		}
+		var rec branchLogRecord
+		if err := json.Unmarshal(trimmed, &rec); err != nil || rec.Name == "" {
+			// Torn trailing line: truncate cleanly on recovery.
+			break
+		}
+		dst[rec.Name] = BranchMeta{
+			ParentBranch:   rec.ParentBranch,
+			ParentRecordID: rec.ParentRecordID,
+			CreatedAt:      rec.CreatedAt,
+		}
+		off = nextOff
+		if nl >= 0 {
+			validEnd = nextOff
+		}
+	}
+	if validEnd < int64(len(data)) {
+		_ = os.Truncate(path, validEnd)
+	}
+	return nil
+}
+
+func (l *Log) appendBranchMetaLocked(name string, meta BranchMeta) error {
+	if l.branchesFile == nil {
+		f, err := os.OpenFile(branchesLogPath(l.dir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		l.branchesFile = f
+	}
+	rec := branchLogRecord{
+		Name:           name,
+		ParentBranch:   meta.ParentBranch,
+		ParentRecordID: meta.ParentRecordID,
+		CreatedAt:      meta.CreatedAt,
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	_, err = l.branchesFile.Write(data)
+	return err
+}
+
+func maxBranchSeq(branches map[string]BranchMeta) int {
+	maxSeq := 0
+	for name := range branches {
+		if strings.HasPrefix(name, "b") && len(name) > 1 {
+			if n, err := strconv.Atoi(name[1:]); err == nil && n > maxSeq {
+				maxSeq = n
+			}
+		}
+	}
+	return maxSeq
+}
+
 func writeManifestAtomic(path string, hdr SessionHeader) error {
-	data, err := json.MarshalIndent(hdr, "", "  ")
+	data, err := json.Marshal(hdr)
 	if err != nil {
 		return err
 	}

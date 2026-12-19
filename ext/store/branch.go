@@ -121,7 +121,7 @@ func (l *Log) Checkout(targetID *string) error {
 	if targetID == nil || *targetID == "" {
 		empty := ""
 		l.header.HEAD = HeadPointer{Branch: "main", RecordID: &empty}
-		if err := writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header); err != nil {
+		if err := writeHeadAtomic(l.dir, l.header.HEAD); err != nil {
 			return err
 		}
 		l.activeLeafID = ""
@@ -143,7 +143,7 @@ func (l *Log) Checkout(targetID *string) error {
 		idCopy := tid
 		l.header.HEAD = HeadPointer{Branch: loc.branch, RecordID: &idCopy}
 	}
-	if err := writeManifestAtomic(filepath.Join(l.dir, "manifest.json"), l.header); err != nil {
+	if err := writeHeadAtomic(l.dir, l.header.HEAD); err != nil {
 		return err
 	}
 	l.activeLeafID = tid
@@ -158,8 +158,9 @@ func (l *Log) Checkout(targetID *string) error {
 // 3. Compaction cut (first_kept_id) must exist on the active causal path.
 
 func (l *Log) nextBranchNameLocked() string {
-	for i := 1; ; i++ {
-		name := fmt.Sprintf("b%03d", i)
+	for {
+		l.nextBranchSeq++
+		name := fmt.Sprintf("b%03d", l.nextBranchSeq)
 		if _, exists := l.header.Branches[name]; !exists {
 			return name
 		}
