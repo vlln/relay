@@ -1,0 +1,948 @@
+{
+  "schema_version": 1,
+  "host": {
+    "captured_at_utc": "2026-12-19T13:51:41Z",
+    "os": "Linux",
+    "os_release": "6.12.117+",
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) 6985P-C",
+    "cpu_logical_cores": 2,
+    "memory_total_gib": 7.76,
+    "workdir_filesystem": "xfs",
+    "toolchains": {
+      "go": "go version go1.27.5 linux/amd64",
+      "node": "v24.24.0",
+      "python": "3.11.2",
+      "git": "git version 2.39.5"
+    }
+  },
+  "corpus": {
+    "generator": "benchmarks/corpus/generate.py",
+    "prng": "SplitMix64",
+    "seed": 20261219,
+    "base_timestamp_ms": 1797638400000,
+    "compaction_tail_events": 50,
+    "scales": {
+      "100": {
+        "event_count": 100,
+        "compaction_at_index": 50,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 178.9,
+        "boundary_sha256": "edf1541aed1ae2883b0ce2cb382154944012316c7da03cca2b7409105a52f7f2"
+      },
+      "10000": {
+        "event_count": 10000,
+        "compaction_at_index": 9950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 180.2,
+        "boundary_sha256": "ff99b8b6d2602d31ad7e01a027b650f15c2130fec3b45074bb17bccd284e9f08"
+      },
+      "100000": {
+        "event_count": 100000,
+        "compaction_at_index": 99950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 180.8,
+        "boundary_sha256": "160f6d815349c68cda11dc75610601e3e3e4ae24d4a2c2af7fc39b9bbba18950"
+      },
+      "1000000": {
+        "event_count": 1000000,
+        "compaction_at_index": 999950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 181.4,
+        "boundary_sha256": "514863f46212f7492da5d03853ab5b43fba88417452737eeb797050e90610a1c"
+      }
+    }
+  },
+  "targets": {
+    "relay": {
+      "version": {
+        "id": "relay",
+        "name": "Relay",
+        "language": "Go",
+        "pinned_version": "3.0.0-dev",
+        "observed_version": "relay 3.0.0-dev",
+        "git_sha": "24622570abb385b1ad9554f82cfdb14f3f1837e0",
+        "git_dirty": false,
+        "runtime": "none",
+        "session_engine": "ext/store (append-only JSONL branch log + O(tail) compaction tail reader)"
+      },
+      "footprint": {
+        "delivery_model": "single_static_binary",
+        "binary_bytes": 8110343,
+        "installed_closure_bytes": 8110343,
+        "installed_file_count": 1,
+        "runtime_binary_bytes": 0,
+        "total_with_runtime_bytes": 8110343,
+        "direct_dependencies": 0,
+        "transitive_packages": 0,
+        "layer0_core_sloc": 1209
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/relay/relay",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 1.8903,
+            "p50": 2.0754,
+            "p95": 2.2231,
+            "p99": 2.2453,
+            "max": 2.2509,
+            "mean": 2.0645
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9472.0,
+            "p50": 9472.0,
+            "p95": 9472.0,
+            "p99": 9472.0,
+            "max": 9472.0,
+            "mean": 9472.0
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/relay/relay",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 1.9615,
+            "p50": 2.0647,
+            "p95": 2.2739,
+            "p99": 2.3985,
+            "max": 2.4297,
+            "mean": 2.0977
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9472.0,
+            "p50": 9472.0,
+            "p95": 9472.0,
+            "p99": 9472.0,
+            "max": 9472.0,
+            "mean": 9472.0
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "ext/store (append-only JSONL branch log + O(tail) compaction tail reader)",
+        "compaction_supported": true,
+        "durable_append_fsync": true,
+        "scales": {
+          "100": {
+            "append_durable": {
+              "n": 20,
+              "unit": "ms",
+              "min": 1.589328,
+              "p50": 2.0953239999999997,
+              "p95": 2.695445800000001,
+              "p99": 3.234662759999999,
+              "max": 3.369467,
+              "mean": 2.1560217500000003
+            },
+            "cold_open": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.193845,
+              "p50": 0.2073515,
+              "p95": 0.2613751999999999,
+              "p99": 0.28537424,
+              "max": 0.291374,
+              "mean": 0.2168339
+            },
+            "event_count": 100,
+            "fixture_bytes": 23612,
+            "go_heap_alloc_kib": 2648,
+            "go_sys_kib": 12246,
+            "project": {
+              "n": 20,
+              "unit": "ms",
+              "min": 0.012385,
+              "p50": 0.020097499999999997,
+              "p95": 0.031862800000000004,
+              "p99": 0.03397256,
+              "max": 0.0345,
+              "mean": 0.0217607
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          },
+          "10000": {
+            "append_durable": {
+              "n": 20,
+              "unit": "ms",
+              "min": 1.312661,
+              "p50": 1.77972,
+              "p95": 3.0349403000000024,
+              "p99": 5.7832264599999945,
+              "max": 6.470298,
+              "mean": 2.1796523
+            },
+            "cold_open": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.15217,
+              "p50": 0.1626245,
+              "p95": 0.18869019999999997,
+              "p99": 0.19556044,
+              "max": 0.197278,
+              "mean": 0.1656063
+            },
+            "event_count": 10000,
+            "fixture_bytes": 2372283,
+            "go_heap_alloc_kib": 3408,
+            "go_sys_kib": 12054,
+            "project": {
+              "n": 20,
+              "unit": "ms",
+              "min": 0.007174,
+              "p50": 0.008265999999999999,
+              "p95": 0.021793600000000003,
+              "p99": 0.026408319999999992,
+              "max": 0.027562,
+              "mean": 0.00984405
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          },
+          "100000": {
+            "append_durable": {
+              "n": 20,
+              "unit": "ms",
+              "min": 1.279998,
+              "p50": 1.7115405,
+              "p95": 2.99697135000001,
+              "p99": 13.817856669999983,
+              "max": 16.523078,
+              "mean": 2.4658027500000004
+            },
+            "cold_open": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.153048,
+              "p50": 0.16781,
+              "p95": 0.1687676,
+              "p99": 0.16885512,
+              "max": 0.168877,
+              "mean": 0.16408679999999998
+            },
+            "event_count": 100000,
+            "fixture_bytes": 23747842,
+            "go_heap_alloc_kib": 2791,
+            "go_sys_kib": 12458,
+            "project": {
+              "n": 20,
+              "unit": "ms",
+              "min": 0.006421,
+              "p50": 0.0078525,
+              "p95": 0.01900530000000001,
+              "p99": 0.03115465999999998,
+              "max": 0.034192,
+              "mean": 0.009877700000000001
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          },
+          "1000000": {
+            "append_durable": {
+              "n": 20,
+              "unit": "ms",
+              "min": 1.446518,
+              "p50": 1.964185,
+              "p95": 6.9588038500000655,
+              "p99": 76.70900236999988,
+              "max": 94.146552,
+              "mean": 6.53835215
+            },
+            "cold_open": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.172681,
+              "p50": 0.186962,
+              "p95": 0.5714671999999998,
+              "p99": 0.63026144,
+              "max": 0.64496,
+              "mean": 0.29248419999999997
+            },
+            "event_count": 1000000,
+            "fixture_bytes": 237729689,
+            "go_heap_alloc_kib": 1495,
+            "go_sys_kib": 12390,
+            "project": {
+              "n": 20,
+              "unit": "ms",
+              "min": 0.006202,
+              "p50": 0.008135,
+              "p95": 0.011923450000000026,
+              "p99": 0.04036948999999995,
+              "max": 0.047481,
+              "mean": 0.01010025
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          }
+        }
+      }
+    },
+    "fx": {
+      "version": {
+        "id": "fx",
+        "name": "Vercel fx",
+        "language": "Zig",
+        "pinned_version": "0.0.21",
+        "observed_version": "0.0.21",
+        "pinned_ref": "a34b7c700de90d2aa019d1377809cd10994cd26a",
+        "repo_url": "https://github.com/vercel-labs/fx",
+        "download_url": "https://github.com/vercel-labs/fx/releases/download/v0.0.21/fx-linux-x86_64.tar.gz",
+        "runtime": "none",
+        "session_engine": "native schema-v3 projected session.json + events.jsonl + commit watermark"
+      },
+      "footprint": {
+        "delivery_model": "single_native_binary",
+        "binary_bytes": 18405032,
+        "installed_closure_bytes": 18405032,
+        "installed_file_count": 1,
+        "runtime_binary_bytes": 0,
+        "total_with_runtime_bytes": 18405032,
+        "direct_dependencies": 0,
+        "transitive_packages": 0
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 0.1815,
+            "p50": 0.2,
+            "p95": 0.3799,
+            "p99": 0.4758,
+            "max": 0.4997,
+            "mean": 0.2316
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9472.0,
+            "p50": 9472.0,
+            "p95": 9472.0,
+            "p99": 9472.0,
+            "max": 9472.0,
+            "mean": 9472.0
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 0.1859,
+            "p50": 0.2001,
+            "p95": 0.2943,
+            "p99": 0.3722,
+            "max": 0.3917,
+            "mean": 0.2199
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9472.0,
+            "p50": 9472.0,
+            "p95": 9472.0,
+            "p99": 9472.0,
+            "max": 9472.0,
+            "mean": 9472.0
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "native schema-v3 projected session.json + events.jsonl + commit watermark",
+        "compaction_supported": true,
+        "scales": {
+          "100": {
+            "status": "ok",
+            "event_count": 100,
+            "sparse_log_bytes": 24000,
+            "cli_sessions_list": {
+              "status": "ok",
+              "command": [
+                "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+                "sessions"
+              ],
+              "warmup_runs": 2,
+              "latency": {
+                "n": 7,
+                "unit": "ms",
+                "min": 0.4544,
+                "p50": 0.5001,
+                "p95": 0.5899,
+                "p99": 0.603,
+                "max": 0.6063,
+                "mean": 0.5098
+              },
+              "peak_rss_kib": {
+                "n": 7,
+                "unit": "KiB",
+                "min": 9472.0,
+                "p50": 9472.0,
+                "p95": 9472.0,
+                "p99": 9472.0,
+                "max": 9472.0,
+                "mean": 9472.0
+              }
+            },
+            "in_process_open_project_append": {
+              "status": "unsupported",
+              "reason": "fx is shipped as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead."
+            }
+          },
+          "10000": {
+            "status": "ok",
+            "event_count": 10000,
+            "sparse_log_bytes": 2400000,
+            "cli_sessions_list": {
+              "status": "ok",
+              "command": [
+                "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+                "sessions"
+              ],
+              "warmup_runs": 2,
+              "latency": {
+                "n": 7,
+                "unit": "ms",
+                "min": 0.463,
+                "p50": 0.479,
+                "p95": 0.5084,
+                "p99": 0.5162,
+                "max": 0.5181,
+                "mean": 0.4811
+              },
+              "peak_rss_kib": {
+                "n": 7,
+                "unit": "KiB",
+                "min": 9472.0,
+                "p50": 9472.0,
+                "p95": 9472.0,
+                "p99": 9472.0,
+                "max": 9472.0,
+                "mean": 9472.0
+              }
+            },
+            "in_process_open_project_append": {
+              "status": "unsupported",
+              "reason": "fx is shipped as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead."
+            }
+          },
+          "100000": {
+            "status": "ok",
+            "event_count": 100000,
+            "sparse_log_bytes": 24000000,
+            "cli_sessions_list": {
+              "status": "ok",
+              "command": [
+                "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+                "sessions"
+              ],
+              "warmup_runs": 2,
+              "latency": {
+                "n": 7,
+                "unit": "ms",
+                "min": 0.4396,
+                "p50": 0.4958,
+                "p95": 0.6312,
+                "p99": 0.6726,
+                "max": 0.6829,
+                "mean": 0.5066
+              },
+              "peak_rss_kib": {
+                "n": 7,
+                "unit": "KiB",
+                "min": 9472.0,
+                "p50": 9472.0,
+                "p95": 9472.0,
+                "p99": 9472.0,
+                "max": 9472.0,
+                "mean": 9472.0
+              }
+            },
+            "in_process_open_project_append": {
+              "status": "unsupported",
+              "reason": "fx is shipped as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead."
+            }
+          },
+          "1000000": {
+            "status": "ok",
+            "event_count": 1000000,
+            "sparse_log_bytes": 240000000,
+            "cli_sessions_list": {
+              "status": "ok",
+              "command": [
+                "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+                "sessions"
+              ],
+              "warmup_runs": 2,
+              "latency": {
+                "n": 7,
+                "unit": "ms",
+                "min": 0.4496,
+                "p50": 0.4862,
+                "p95": 0.979,
+                "p99": 1.1296,
+                "max": 1.1672,
+                "mean": 0.5906
+              },
+              "peak_rss_kib": {
+                "n": 7,
+                "unit": "KiB",
+                "min": 9472.0,
+                "p50": 9472.0,
+                "p95": 9472.0,
+                "p99": 9472.0,
+                "max": 9472.0,
+                "mean": 9472.0
+              }
+            },
+            "in_process_open_project_append": {
+              "status": "unsupported",
+              "reason": "fx is shipped as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead."
+            }
+          }
+        }
+      }
+    },
+    "pi": {
+      "version": {
+        "id": "pi",
+        "name": "Pi Coding Agent",
+        "language": "TypeScript (Node.js)",
+        "npm_package": "@mariozechner/pi-coding-agent",
+        "pinned_version": "0.73.1",
+        "observed_version": "0.73.1",
+        "resolved_package_version": "0.73.1",
+        "repo_url": "https://github.com/pi0/pi-mono",
+        "runtime": "node v24.24.0",
+        "session_engine": "SessionManager (JSONL parentId tree + compaction entry)"
+      },
+      "footprint": {
+        "delivery_model": "npm_package_tree_plus_node_runtime",
+        "binary_bytes": null,
+        "installed_closure_bytes": 148893135,
+        "installed_file_count": 19659,
+        "runtime_binary_bytes": 126954960,
+        "total_with_runtime_bytes": 275848095,
+        "direct_dependencies": 21,
+        "transitive_packages": 196
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/pi/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 642.4128,
+            "p50": 661.5458,
+            "p95": 701.1722,
+            "p99": 716.9286,
+            "max": 720.8677,
+            "mean": 662.782
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 150300.0,
+            "p50": 154812.0,
+            "p95": 155591.2,
+            "p99": 155783.84,
+            "max": 155832.0,
+            "mean": 154319.4667
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/pi/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 577.8054,
+            "p50": 633.8453,
+            "p95": 654.6867,
+            "p99": 658.9527,
+            "max": 660.0192,
+            "mean": 627.3953
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 149776.0,
+            "p50": 156260.0,
+            "p95": 157015.2,
+            "p99": 157163.04,
+            "max": 157200.0,
+            "mean": 155176.2667
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "SessionManager (JSONL parentId tree + compaction entry)",
+        "compaction_supported": true,
+        "durable_append_fsync": false,
+        "scales": {
+          "100": {
+            "status": "ok",
+            "event_count": 100,
+            "fixture_bytes": 43774,
+            "projected_messages": 50,
+            "cold_open": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.304,
+              "p50": 0.435,
+              "p95": 0.7601,
+              "p99": 0.9145,
+              "max": 0.953,
+              "mean": 0.4763
+            },
+            "project": {
+              "n": 20,
+              "unit": "ms",
+              "min": 0.0241,
+              "p50": 0.0296,
+              "p95": 0.2788,
+              "p99": 0.4906,
+              "max": 0.5435,
+              "mean": 0.0702
+            },
+            "append": {
+              "n": 20,
+              "unit": "ms",
+              "min": 0.0075,
+              "p50": 0.0157,
+              "p95": 0.3611,
+              "p99": 0.4539,
+              "max": 0.4771,
+              "mean": 0.0563
+            },
+            "node_rss_kib": 55116,
+            "node_heap_used_kib": 8026
+          },
+          "10000": {
+            "status": "ok",
+            "event_count": 10000,
+            "fixture_bytes": 4399674,
+            "projected_messages": 50,
+            "cold_open": {
+              "n": 10,
+              "unit": "ms",
+              "min": 38.0448,
+              "p50": 47.7141,
+              "p95": 58.8336,
+              "p99": 59.9934,
+              "max": 60.2834,
+              "mean": 49.2573
+            },
+            "project": {
+              "n": 20,
+              "unit": "ms",
+              "min": 5.6341,
+              "p50": 5.9655,
+              "p95": 7.3798,
+              "p99": 8.6186,
+              "max": 8.9283,
+              "mean": 6.1563
+            },
+            "append": {
+              "n": 20,
+              "unit": "ms",
+              "min": 0.0092,
+              "p50": 0.0197,
+              "p95": 0.1288,
+              "p99": 0.8395,
+              "max": 1.0171,
+              "mean": 0.0736
+            },
+            "node_rss_kib": 222912,
+            "node_heap_used_kib": 95512
+          },
+          "100000": {
+            "status": "ok",
+            "event_count": 100000,
+            "fixture_bytes": 44022735,
+            "projected_messages": 50,
+            "cold_open": {
+              "n": 5,
+              "unit": "ms",
+              "min": 674.8481,
+              "p50": 875.5813,
+              "p95": 1224.9816,
+              "p99": 1269.2947,
+              "max": 1280.373,
+              "mean": 930.5144
+            },
+            "project": {
+              "n": 20,
+              "unit": "ms",
+              "min": 670.612,
+              "p50": 700.3749,
+              "p95": 766.3826,
+              "p99": 800.514,
+              "max": 809.0469,
+              "mean": 700.075
+            },
+            "append": {
+              "n": 20,
+              "unit": "ms",
+              "min": 0.0084,
+              "p50": 0.012,
+              "p95": 0.0914,
+              "p99": 0.8074,
+              "max": 0.9864,
+              "mean": 0.0661
+            },
+            "node_rss_kib": 604032,
+            "node_heap_used_kib": 73762
+          },
+          "1000000": {
+            "status": "error",
+            "exit_code": -6,
+            "stderr_head": "<--- Last few GCs --->\n\n[91379:0xb49d000]    46059 ms: Scavenge (interleaved) 2042.3 (2046.4) -> 2042.3 (2051.4) MB, pooled: 0 MB, 25.39 / 0.00 ms  (average mu = 0.330, current mu = 0.337) allocation failure; \n[91379:0xb49d000]    47327 ms: Mark-Compact (reduce) 2042.3 (2051.4) -> 2042.3 (2045.4) MB, pooled: 0 MB, 878.14 / 0.00 ms  (+ 1.9 ms in 1 steps since start of marking, biggest step 1.9 ms, walltime since start of marking 886 ms) (average mu = 0.343, curr\nFATAL ERROR: Ineffective mark-compacts near heap limit Allocation failed - JavaScript heap out of memory\n----- Native stack trace ----"
+          }
+        }
+      }
+    },
+    "dsh": {
+      "version": {
+        "id": "dsh",
+        "name": "DeepSeek Harness (dsh)",
+        "language": "TypeScript (Node.js)",
+        "npm_package": "@deepseek-ai/dsh",
+        "pinned_version": "0.3.0-rc.4",
+        "observed_version": "0.3.0-rc.4",
+        "resolved_package_version": "0.3.0-rc.4",
+        "repo_url": "https://github.com/deepseek-ai/deepseek-harness",
+        "runtime": "node v24.24.0",
+        "session_engine": "@deepseek-ai/dsh-session-persistence-jsonl (checksummed zstd / plain JSONL generations)"
+      },
+      "footprint": {
+        "delivery_model": "npm_package_tree_plus_node_runtime",
+        "binary_bytes": null,
+        "installed_closure_bytes": 739751562,
+        "installed_file_count": 43437,
+        "runtime_binary_bytes": 126954960,
+        "total_with_runtime_bytes": 866706522,
+        "direct_dependencies": 98,
+        "transitive_packages": 737
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 83.4702,
+            "p50": 91.367,
+            "p95": 98.617,
+            "p99": 99.2596,
+            "max": 99.4203,
+            "mean": 91.732
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 64732.0,
+            "p50": 65188.0,
+            "p95": 65456.0,
+            "p99": 65456.0,
+            "max": 65456.0,
+            "mean": 65160.2667
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 90.2544,
+            "p50": 96.5178,
+            "p95": 102.4767,
+            "p99": 102.6841,
+            "max": 102.7359,
+            "mean": 96.6585
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 64988.0,
+            "p50": 65332.0,
+            "p95": 65690.0,
+            "p99": 65746.0,
+            "max": 65760.0,
+            "mean": 65336.0
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "@deepseek-ai/dsh-session-persistence-jsonl (checksummed zstd / plain JSONL generations)",
+        "compression": "zstd (shipped default)",
+        "durable_append_fsync": true,
+        "scales": {
+          "100": {
+            "status": "ok",
+            "compression": "zstd",
+            "event_count": 100,
+            "loaded_events": 120,
+            "fixture_bytes": 3331,
+            "cold_open_read": {
+              "n": 10,
+              "unit": "ms",
+              "min": 3.204,
+              "p50": 5.2729,
+              "p95": 16.3317,
+              "p99": 20.5865,
+              "max": 21.6502,
+              "mean": 7.1271
+            },
+            "append_durable": {
+              "n": 20,
+              "unit": "ms",
+              "min": 2.4236,
+              "p50": 2.8475,
+              "p95": 5.2445,
+              "p99": 5.6954,
+              "max": 5.8081,
+              "mean": 3.2555
+            },
+            "node_rss_kib": 89184,
+            "node_heap_used_kib": 11194
+          },
+          "10000": {
+            "status": "ok",
+            "compression": "zstd",
+            "event_count": 10000,
+            "loaded_events": 10020,
+            "fixture_bytes": 289177,
+            "cold_open_read": {
+              "n": 10,
+              "unit": "ms",
+              "min": 51.1838,
+              "p50": 64.0125,
+              "p95": 89.7283,
+              "p99": 90.0807,
+              "max": 90.1688,
+              "mean": 66.8899
+            },
+            "append_durable": {
+              "n": 20,
+              "unit": "ms",
+              "min": 2.2321,
+              "p50": 2.5946,
+              "p95": 3.6331,
+              "p99": 5.7169,
+              "max": 6.2379,
+              "mean": 2.8905
+            },
+            "node_rss_kib": 260232,
+            "node_heap_used_kib": 93320
+          },
+          "100000": {
+            "status": "ok",
+            "compression": "zstd",
+            "event_count": 100000,
+            "loaded_events": 100020,
+            "fixture_bytes": 2865860,
+            "cold_open_read": {
+              "n": 5,
+              "unit": "ms",
+              "min": 424.2787,
+              "p50": 510.2162,
+              "p95": 545.4925,
+              "p99": 546.433,
+              "max": 546.6682,
+              "mean": 498.5536
+            },
+            "append_durable": {
+              "n": 20,
+              "unit": "ms",
+              "min": 2.2537,
+              "p50": 2.6683,
+              "p95": 3.212,
+              "p99": 4.3695,
+              "max": 4.6588,
+              "mean": 2.7722
+            },
+            "node_rss_kib": 463988,
+            "node_heap_used_kib": 268408
+          },
+          "1000000": {
+            "status": "ok",
+            "compression": "zstd",
+            "event_count": 1000000,
+            "loaded_events": 1000020,
+            "fixture_bytes": 28651105,
+            "cold_open_read": {
+              "n": 3,
+              "unit": "ms",
+              "min": 4494.0224,
+              "p50": 4594.4245,
+              "p95": 4850.1493,
+              "p99": 4872.8804,
+              "max": 4878.5631,
+              "mean": 4655.67
+            },
+            "append_durable": {
+              "n": 20,
+              "unit": "ms",
+              "min": 2.1693,
+              "p50": 3.2953,
+              "p95": 4.1335,
+              "p99": 5.8003,
+              "max": 6.217,
+              "mean": 3.3285
+            },
+            "node_rss_kib": 1417668,
+            "node_heap_used_kib": 942782
+          }
+        }
+      }
+    }
+  }
+}
