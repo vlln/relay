@@ -16,6 +16,17 @@ A declarative `relay` v3 profile that emits the exact same model-facing `system`
 ./relay build --src /path/to/rendered-pi-profile --out /tmp/pi.profile
 ```
 
+## Verify parity
+
+`verify_parity.py` captures the live HTTP request emitted by `relay chat` against a local mock `/v1/chat/completions` endpoint and asserts byte-for-byte `system` prompt equality and canonical JSON equality for all 4 `tools`:
+
+```bash
+python3 examples/profiles/pi/verify_parity.py \
+  --relay ./relay \
+  --node /path/to/node \
+  --pi-pkg /path/to/@mariozechner/pi-coding-agent
+```
+
 ## Scope note (prompt parity vs. tool runtime)
 
 This profile guarantees **model-facing input parity** (system prompt + tool schemas). Executing tool calls live inside `relay` still requires tool handlers matching `read`, `bash`, `edit`, and `write` (e.g., via `toolhost` or a thin name/arg adapter).
