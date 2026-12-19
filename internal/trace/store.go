@@ -9,7 +9,7 @@ import (
 )
 
 // Store is the minimal causal-DAG persistence seam required by Layer 0 Kernel.
-// *Log implements Store over AHS v4 POSIX files; *MemStore implements Store purely in memory.
+// ext/store.*Log implements Store over AHS v4 POSIX files; *MemStore implements Store purely in memory.
 type Store interface {
 	Header() SessionHeader
 	ActiveBranch() string
@@ -23,12 +23,10 @@ type Store interface {
 	Close() error
 }
 
-var (
-	_ Store = (*MemStore)(nil)
-)
+var _ Store = (*MemStore)(nil)
 
 // MemStore is a zero-disk, thread-safe in-memory Store implementing the exact
-// same multi-branch causal DAG and compaction projection algebra as *Log.
+// same multi-branch causal DAG and compaction projection algebra as ext/store.Log.
 type MemStore struct {
 	mu           sync.RWMutex
 	header       SessionHeader
@@ -50,10 +48,8 @@ func NewMemStore(sessionID, profileFingerprint string) *MemStore {
 			ID:                 sessionID,
 			TS:                 now,
 			ProfileFingerprint: profileFingerprint,
-			Branches: map[string]BranchMeta{
-				"main": {CreatedAt: now},
-			},
-			HEAD: HeadPointer{Branch: "main"},
+			Branches:           map[string]BranchMeta{"main": {CreatedAt: now}},
+			HEAD:               HeadPointer{Branch: "main"},
 		},
 		branches: map[string][]Entry{"main": nil},
 		byID:     map[string]entryLoc{},
@@ -104,10 +100,7 @@ func (m *MemStore) walkLocked(leafID string) []Entry {
 	if leafID == "" {
 		return nil
 	}
-	type seg struct {
-		entries []Entry
-	}
-	var segs []seg
+	var segs [][]Entry
 	curID := leafID
 	seen := map[string]bool{}
 	for {
@@ -116,7 +109,7 @@ func (m *MemStore) walkLocked(leafID string) []Entry {
 			break
 		}
 		seen[loc.branch] = true
-		segs = append(segs, seg{entries: m.branches[loc.branch][:loc.idx+1]})
+		segs = append(segs, m.branches[loc.branch][:loc.idx+1])
 		meta, ok := m.header.Branches[loc.branch]
 		if !ok || meta.ParentBranch == nil || meta.ParentRecordID == nil {
 			break
@@ -125,11 +118,11 @@ func (m *MemStore) walkLocked(leafID string) []Entry {
 	}
 	var total int
 	for _, s := range segs {
-		total += len(s.entries)
+		total += len(s)
 	}
 	out := make([]Entry, 0, total)
 	for i := len(segs) - 1; i >= 0; i-- {
-		out = append(out, segs[i].entries...)
+		out = append(out, segs[i]...)
 	}
 	return out
 }
@@ -147,32 +140,19 @@ func (m *MemStore) Append(entries ...Entry) ([]Entry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	curBranch := m.header.HEAD.Branch
-	needNewBranch := false
-	var parentBranch *string
-	var parentRecordID *string
-	if m.header.HEAD.RecordID != nil {
-		bEntries := m.branches[curBranch]
-		if len(bEntries) == 0 || bEntries[len(bEntries)-1].ID != *m.header.HEAD.RecordID {
-			needNewBranch = true
-			pb := curBranch
-			pr := *m.header.HEAD.RecordID
-			parentBranch = &pb
-			parentRecordID = &pr
+	var activeIDs map[string]bool
+	for _, e := range entries {
+		if e.Type == TypeCompaction {
+			path := m.walkLocked(m.activeLeafID)
+			activeIDs = make(map[string]bool, len(path)+len(entries))
+			for _, ae := range path {
+				activeIDs[ae.ID] = true
+			}
+			break
 		}
-	}
-	if needNewBranch {
-		newBranch := "b-" + NewID()
-		m.header.Branches[newBranch] = BranchMeta{
-			ParentBranch:   parentBranch,
-			ParentRecordID: parentRecordID,
-			CreatedAt:      time.Now().UTC().Format(time.RFC3339Nano),
-		}
-		m.header.HEAD = HeadPointer{Branch: newBranch}
-		curBranch = newBranch
 	}
 
-	out := make([]Entry, 0, len(entries))
+	committed := make([]Entry, 0, len(entries))
 	for _, e := range entries {
 		if e.ID == "" {
 			e.ID = NewID()
@@ -180,20 +160,50 @@ func (m *MemStore) Append(entries ...Entry) ([]Entry, error) {
 		if e.TS == "" {
 			e.TS = time.Now().UTC().Format(time.RFC3339Nano)
 		}
+		if e.Type == TypeObservation && e.Ephemeral == nil {
+			e.Ephemeral = BoolPtr(false)
+		}
+		if e.Type == TypeCompaction && e.FirstKeptID != "" && !activeIDs[e.FirstKeptID] {
+			if _, existsElsewhere := m.byID[e.FirstKeptID]; existsElsewhere {
+				return nil, fmt.Errorf("compaction first_kept_id %q belongs to a non-active branch", e.FirstKeptID)
+			}
+		}
+		if activeIDs != nil {
+			activeIDs[e.ID] = true
+		}
+		committed = append(committed, e)
+	}
+
+	curBranch := m.header.HEAD.Branch
+	if m.header.HEAD.RecordID != nil {
+		bEntries := m.branches[curBranch]
+		if len(bEntries) == 0 || bEntries[len(bEntries)-1].ID != *m.header.HEAD.RecordID {
+			newBranch := "b-" + NewID()
+			pb, pr := curBranch, *m.header.HEAD.RecordID
+			m.header.Branches[newBranch] = BranchMeta{
+				ParentBranch:   &pb,
+				ParentRecordID: &pr,
+				CreatedAt:      time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			m.header.HEAD = HeadPointer{Branch: newBranch}
+			curBranch = newBranch
+		}
+	}
+
+	for _, e := range committed {
 		idx := len(m.branches[curBranch])
 		m.branches[curBranch] = append(m.branches[curBranch], e)
 		m.byID[e.ID] = entryLoc{branch: curBranch, idx: idx}
 		m.activeLeafID = e.ID
-		out = append(out, e)
 	}
 	m.header.HEAD.RecordID = nil
-	return out, nil
+	return committed, nil
 }
 
 func (m *MemStore) Checkout(targetID *string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if targetID == nil {
+	if targetID == nil || *targetID == "" {
 		newBranch := "b-" + NewID()
 		m.header.Branches[newBranch] = BranchMeta{CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 		m.header.HEAD = HeadPointer{Branch: newBranch}

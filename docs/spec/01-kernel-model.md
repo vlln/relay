@@ -40,7 +40,7 @@ A session directory consists of a root `manifest.json` (`type: "session"`, `vers
 | :--- | :--- | :--- |
 | `manifest.json` (`session`) | Root header & branch table | Declares immutable `profile_fingerprint`, `branches` (`parentBranch`, `parentRecordId`), `HEAD` (`branch`, `recordId`), and optional fork lineage (`parent_session`, `parent_profile_fingerprint`, `forked_from`, `fork_boundary`). Not rewritten on normal append hot paths. |
 | `observation` | External input | Any fact entering the Agent's view: human input (`user`), tool results (`tool`), or custom sources. Carries `source`, `content` (`[]Block`), and 1-bit `ephemeral`. |
-| `action` | Model output | One LLM inference response: `content` (`thinking`, `text`, `tool_use`), `stop_reason`, `usage`, `response_id`, `error`. |
+| `action` | Model output | One LLM inference response: `content` (`thinking`, `text`, `tool_use`), `stop_reason`, `usage`, `opaque`, `error`. |
 | `compaction` | Projection cut | Declares `summary` and `first_kept_id`. Truncates projected history prior to `first_kept_id` without deleting historical entries. |
 
 **Active Path & Branching**: `HEAD.branch` selects the active branch file; `HEAD.recordId == nil` means the tail of that branch. `checkout(target_id)` updates `HEAD` (and on subsequent append from a non-tail record, mints a new branch `records/b00N.jsonl` anchored at `parentBranch`/`parentRecordId`), preserving prior branches losslessly.

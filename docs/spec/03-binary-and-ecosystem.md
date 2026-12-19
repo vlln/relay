@@ -57,8 +57,8 @@ Relay forbids internal mock unit tests (`cmd/`, `ext/`, `internal/`, `pkg/` cont
 
 - **Global Guards (`make guard vet`)**: Enforces zero `require`, test directory layout, zero `os/exec` and zero `net/http` in Layer 0, single-source protocol invariants (`<runtime event=...>`, `ext/toolhost.Serve`, `trace.Project`), and Layer 0 Pareto ratchets (`L0_MAX_SLOC`, `L0_MAX_API_CROSS`).
 - **Race Test Suite (`make test`)**: Runs `go test -count=1 -race ./tests/...` (unit, integration, black-box conformance, verification/soak/chaos) plus `tests/integration/external_pkg` verifying external Go module embedding.
-- **Go Native Fuzzing (`make fuzz`)**: Runs all 10 fuzz targets covering trace tear-safety, RPC framing, manifest strict loading, SSE/Retry-After parsing, backoff arithmetic, event coalescing, and arbitrary session fork recovery:
-  - `FuzzTraceOpenAndProject` (`tests/unit/trace`)
+- **Go Native Fuzzing (`make fuzz`)**: Runs all 11 fuzz targets covering trace tear-safety, RPC framing, manifest strict loading, SSE/Retry-After parsing, backoff arithmetic, event coalescing, and arbitrary session fork recovery:
+  - `FuzzTraceOpenAndProject`, `FuzzMemStoreEquivalence` (`tests/unit/trace`)
   - `FuzzTraceOpenTearSafe`, `FuzzRPCFrameHandling` (`tests/verification`)
   - `FuzzProviderSSEAndToolJSON`, `FuzzManifestLoadStrict` (`tests/unit/kernel`)
   - `FuzzProviderAllProtocolsSSE`, `FuzzProviderRetryAfterHeader` (`tests/unit/provider`)

@@ -112,7 +112,7 @@ Normal appends write only to `records/<branch>.jsonl` (and `blobs/` when externa
 
 Every record carries `type`, `id`, and `ts` (RFC 3339 Nano UTC):
 - **`observation`**: `source` (`"user" | "tool" | "<custom>"`), `ephemeral` (`bool`), `content` (`[]Block`: `text`, `tool_result`, `image`, `blob_ref`).
-- **`action`**: `content` (`[]Block`: `thinking`, `text`, `tool_use`), `stop_reason`, `response_id`, `usage`, `error`.
+- **`action`**: `content` (`[]Block`: `thinking`, `text`, `tool_use`), `stop_reason`, `opaque`, `usage`, `error`.
 - **`compaction`**: `summary`, `first_kept_id`.
 
 ### 2.3 Content-Addressed Blobs (`BlobRef`)
