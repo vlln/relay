@@ -1,88 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="relay 3-layer architecture schematic">
-  <defs>
-    <clipPath id="cardClip">
-      <rect x="2" y="2" width="876" height="336" rx="11"/>
-    </clipPath>
-    <pattern id="pxg" width="16" height="16" patternUnits="userSpaceOnUse">
-      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#ECEEF1" stroke-width="1"/>
-    </pattern>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 248" width="760" height="248" role="img" aria-label="relay L2 L1 L0 architecture">
+  <rect x="1" y="1" width="758" height="246" rx="12" fill="#FAFAFB" stroke="#E5E7EB" stroke-width="1.5"/>
 
-  <rect x="1" y="1" width="878" height="338" rx="12" fill="#FAFAFB" stroke="#DFE2E7" stroke-width="2"/>
-  <g clip-path="url(#cardClip)">
-    <rect x="2" y="2" width="876" height="336" fill="url(#pxg)" opacity="0.55"/>
-    <rect x="0" y="333" width="880" height="7" fill="#ECEEF1"/>
-    <rect x="0" y="333" width="160" height="7" fill="#DC2626"/>
+  <!-- L2 -->
+  <g transform="translate(28, 22)">
+    <rect x="0" y="0" width="704" height="50" rx="6" fill="#FFFFFF" stroke="#9CA3AF" stroke-width="1.4"/>
+    <rect x="0" y="0" width="76" height="50" rx="6" fill="#F3F4F6"/>
+    <rect x="70" y="0" width="6" height="50" fill="#F3F4F6"/>
+    <line x1="76" y1="0" x2="76" y2="50" stroke="#E5E7EB" stroke-width="1"/>
+    <text x="38" y="30" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="14" font-weight="800" fill="#374151">L2</text>
+    <text x="96" y="30" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12" fill="#374151">relay-acp · relay-mcp · relay-compact · relay-tool-{shell,fs,pty,subagent,web}</text>
   </g>
 
-  <!-- Header -->
-  <g transform="translate(26, 20)">
-    <rect x="0" y="0" width="22" height="22" rx="3" fill="#D1D5DB" stroke="#4B5056" stroke-width="1.5"/>
-    <rect x="3" y="9" width="16" height="4" fill="#32363C"/>
-    <rect x="4" y="10" width="14" height="2" fill="#DC2626"/>
-    <rect x="5" y="7" width="4" height="8" fill="#DC2626"/>
-    <rect x="13" y="7" width="4" height="8" fill="#DC2626"/>
-  </g>
-  <text x="58" y="32" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2328">Layered Microkernel Architecture</text>
-  <text x="58" y="49" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#57606A">Single 7.69 MiB 9-in-1 static ELF · Strict inward dependency flow · WASM-pure L0</text>
-
-  <!-- Layer 2 -->
-  <g transform="translate(40, 72)">
-    <rect x="0" y="0" width="800" height="62" rx="6" fill="#FFFFFF" stroke="#9CA3AF" stroke-width="1.5"/>
-    <rect x="0" y="0" width="112" height="62" rx="6" fill="#F3F4F6"/>
-    <rect x="106" y="0" width="6" height="62" fill="#F3F4F6"/>
-    <line x1="112" y1="0" x2="112" y2="62" stroke="#D1D5DB" stroke-width="1"/>
-    <text x="56" y="29" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="14" font-weight="800" fill="#374151">LAYER 2</text>
-    <text x="56" y="46" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.5" fill="#6B7280">Hosts &amp; Kit</text>
-    <text x="130" y="25" font-family="-apple-system, sans-serif" font-size="13" font-weight="700" fill="#1F2328">External Hosts &amp; BusyBox Applets</text>
-    <text x="130" y="45" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#4B5563">relay-acp  ·  relay-mcp  ·  relay-compact  ·  relay-tool-{shell,fs,pty,subagent,web}  ·  your app</text>
+  <!-- L2 -> L1 -->
+  <g transform="translate(28, 72)">
+    <line x1="168" y1="0" x2="168" y2="22" stroke="#6B7280" stroke-width="2.2"/>
+    <polygon points="163,18 173,18 168,26" fill="#6B7280"/>
+    <text x="184" y="17" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#6B7280">pkg/relay · ext/driver · relay rpc</text>
   </g>
 
-  <!-- Connector L2 -> L1 (aligned vertically with L1 -> L0 signal bus at x=240) -->
-  <g transform="translate(40, 134)">
-    <line x1="200" y1="0" x2="200" y2="21" stroke="#6B7280" stroke-width="2.5"/>
-    <polygon points="194,17 206,17 200,25" fill="#6B7280"/>
-    <text x="220" y="16" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#57606A">Go narrow waist (pkg/relay + ext/driver) or JSONL RPC</text>
+  <!-- L1 -->
+  <g transform="translate(28, 99)">
+    <rect x="0" y="0" width="704" height="50" rx="6" fill="#FFFFFF" stroke="#6B7280" stroke-width="1.4"/>
+    <rect x="0" y="0" width="76" height="50" rx="6" fill="#E5E7EB"/>
+    <rect x="70" y="0" width="6" height="50" fill="#E5E7EB"/>
+    <line x1="76" y1="0" x2="76" y2="50" stroke="#D1D5DB" stroke-width="1"/>
+    <text x="38" y="30" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="14" font-weight="800" fill="#1F2328">L1</text>
+    <text x="96" y="30" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12" fill="#1F2328">ext/driver · ext/store (AHS v4) · ext/provider · ext/rpc · ext/chat</text>
   </g>
 
-  <!-- Layer 1 -->
-  <g transform="translate(40, 160)">
-    <rect x="0" y="0" width="800" height="62" rx="6" fill="#FFFFFF" stroke="#6B7280" stroke-width="1.5"/>
-    <rect x="0" y="0" width="112" height="62" rx="6" fill="#E5E7EB"/>
-    <rect x="106" y="0" width="6" height="62" fill="#E5E7EB"/>
-    <line x1="112" y1="0" x2="112" y2="62" stroke="#D1D5DB" stroke-width="1"/>
-    <text x="56" y="29" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="14" font-weight="800" fill="#1F2328">LAYER 1</text>
-    <text x="56" y="46" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.5" fill="#4B5563">User-Space</text>
-    <text x="130" y="25" font-family="-apple-system, sans-serif" font-size="13" font-weight="700" fill="#1F2328">Composable Runtime &amp; Adapters</text>
-    <text x="130" y="45" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#4B5563">ext/driver (ToolPolicy wave, ReplaySafe)  ·  ext/store (AHS v4, fdatasync, CAS)  ·  ext/provider</text>
-  </g>
-
-  <!-- Connector L1 -> L0 (aligned Redstone signal bus + 4-tick control verb rail) -->
-  <g transform="translate(40, 222)">
-    <line x1="200" y1="0" x2="200" y2="21" stroke="#DC2626" stroke-width="3"/>
-    <polygon points="194,17 206,17 200,26" fill="#DC2626"/>
-    <g transform="translate(220, 4)">
-      <rect x="0" y="0" width="76" height="19" rx="3" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
-      <text x="38" y="13" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#991B1B">append</text>
-      <rect x="86" y="0" width="56" height="19" rx="3" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
-      <text x="114" y="13" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#991B1B">run</text>
-      <rect x="152" y="0" width="66" height="19" rx="3" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
-      <text x="185" y="13" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#991B1B">abort</text>
-      <rect x="228" y="0" width="88" height="19" rx="3" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
-      <text x="272" y="13" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#991B1B">checkout</text>
-      <text x="330" y="13.5" font-family="-apple-system, sans-serif" font-size="10.5" fill="#991B1B">4-tick control verbs</text>
+  <!-- L1 -> L0 (4-tick bus) -->
+  <g transform="translate(28, 149)">
+    <line x1="168" y1="0" x2="168" y2="22" stroke="#DC2626" stroke-width="2.6"/>
+    <polygon points="163,18 173,18 168,26" fill="#DC2626"/>
+    <g transform="translate(184, 5)">
+      <rect x="0" y="0" width="68" height="18" rx="3" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+      <text x="34" y="12.5" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#991B1B">append</text>
+      <rect x="76" y="0" width="48" height="18" rx="3" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+      <text x="100" y="12.5" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#991B1B">run</text>
+      <rect x="132" y="0" width="58" height="18" rx="3" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+      <text x="161" y="12.5" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#991B1B">abort</text>
+      <rect x="198" y="0" width="78" height="18" rx="3" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+      <text x="237" y="12.5" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#991B1B">checkout</text>
     </g>
   </g>
 
-  <!-- Layer 0 (Redstone core) -->
-  <g transform="translate(40, 249)">
-    <rect x="0" y="0" width="800" height="68" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
-    <rect x="0" y="0" width="112" height="68" rx="6" fill="#DC2626"/>
-    <rect x="106" y="0" width="6" height="68" fill="#DC2626"/>
-    <text x="56" y="31" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="14" font-weight="800" fill="#FFFFFF">LAYER 0</text>
-    <text x="56" y="49" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="10.5" fill="#FEE2E2">Pure Core</text>
-    <text x="130" y="25" font-family="-apple-system, sans-serif" font-size="13.5" font-weight="800" fill="#7F1D1D">Deterministic Effect-Yielding Microkernel · 1,209 SLOC</text>
-    <text x="130" y="45" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#991B1B">internal/{kernel,trace,profile} + pkg/relay · causal DAG · pure Project() · SHA-256 profile</text>
-    <text x="130" y="60" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#B91C1C">0 third-party deps · bans os/syscall/net/time/rand · TLA+ 1,631,872 states · GOOS=js GOARCH=wasm</text>
+  <!-- L0 -->
+  <g transform="translate(28, 176)">
+    <rect x="0" y="0" width="704" height="50" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8"/>
+    <rect x="0" y="0" width="76" height="50" rx="6" fill="#DC2626"/>
+    <rect x="70" y="0" width="6" height="50" fill="#DC2626"/>
+    <text x="38" y="30" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="14" font-weight="800" fill="#FFFFFF">L0</text>
+    <text x="96" y="30" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#7F1D1D">internal/{kernel,trace,profile} + pkg/relay · 1,209 SLOC · WASM-pure</text>
   </g>
 </svg>

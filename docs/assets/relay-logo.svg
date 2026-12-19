@@ -1,99 +1,58 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 180" width="880" height="180" role="img" aria-label="relay — Minecraft Redstone Repeater inspired emblem">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 148" width="640" height="148" role="img" aria-label="relay">
   <defs>
-    <clipPath id="cardClip">
-      <rect x="2" y="2" width="876" height="176" rx="11"/>
-    </clipPath>
-    <pattern id="pxgrid" width="16" height="16" patternUnits="userSpaceOnUse">
-      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#ECEEF1" stroke-width="1"/>
-    </pattern>
-    <linearGradient id="stoneTop" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="stone" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#D8DCE2"/>
       <stop offset="100%" stop-color="#BEC4CC"/>
     </linearGradient>
-    <linearGradient id="glowRed" x1="0" y1="0" x2="0" y2="1">
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#FF5C5C"/>
       <stop offset="100%" stop-color="#B91C1C"/>
     </linearGradient>
     <radialGradient id="halo" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.34"/>
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.32"/>
       <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
     </radialGradient>
   </defs>
 
-  <!-- Crisp light stone card -->
-  <rect x="1" y="1" width="878" height="178" rx="12" fill="#FAFAFB" stroke="#DFE2E7" stroke-width="2"/>
-  <g clip-path="url(#cardClip)">
-    <rect x="2" y="2" width="876" height="176" fill="url(#pxgrid)" opacity="0.65"/>
-    <!-- Redstone pulse rail across bottom, cleanly clipped to card radius -->
-    <rect x="0" y="173" width="880" height="7" fill="#ECEEF1"/>
-    <rect x="0" y="173" width="196" height="7" fill="#DC2626"/>
-    <rect x="206" y="173" width="28" height="7" fill="#EF4444"/>
-    <rect x="242" y="173" width="14" height="7" fill="#F87171"/>
+  <rect x="1" y="1" width="638" height="146" rx="12" fill="#FAFAFB" stroke="#E5E7EB" stroke-width="1.5"/>
+
+  <!-- Redstone Repeater emblem -->
+  <g transform="translate(88, 20)">
+    <rect x="4" y="7" width="100" height="100" rx="7" fill="#1F2328" opacity="0.12"/>
+    <rect x="0" y="0" width="108" height="108" rx="7" fill="#4B5056" stroke="#2D3136" stroke-width="2.5"/>
+    <rect x="8" y="8" width="92" height="92" rx="3" fill="url(#stone)"/>
+    <path d="M 9.5 97 L 9.5 9.5 L 97 9.5" fill="none" stroke="#F3F4F6" stroke-width="2.2"/>
+    <path d="M 98.5 11 L 98.5 98.5 L 11 98.5" fill="none" stroke="#8C939C" stroke-width="2.2"/>
+
+    <polygon points="31,30 79,54 31,78" fill="#6F767F" opacity="0.28"/>
+    <path d="M 34 35 L 72 54 L 34 73 Z" fill="none" stroke="#575D66" stroke-width="2.5"/>
+
+    <rect x="17" y="48.5" width="74" height="11" rx="1" fill="#32363C"/>
+    <rect x="19" y="51" width="70" height="6" fill="#DC2626"/>
+    <rect x="30" y="47" width="3.5" height="14" fill="#23262A"/>
+    <rect x="47" y="47" width="3.5" height="14" fill="#23262A"/>
+    <rect x="64" y="47" width="3.5" height="14" fill="#23262A"/>
+    <rect x="81" y="47" width="3.5" height="14" fill="#23262A"/>
+
+    <circle cx="32" cy="54" r="20" fill="url(#halo)"/>
+    <circle cx="83" cy="54" r="22" fill="url(#halo)"/>
+
+    <rect x="24.5" y="42.5" width="15" height="23" rx="1.5" fill="#23262A"/>
+    <rect x="27.5" y="45.5" width="9" height="17" fill="#991B1B"/>
+    <rect x="27.5" y="41" width="9" height="11" fill="url(#red)"/>
+    <rect x="29.5" y="43" width="3.5" height="3.5" fill="#FEE2E2"/>
+
+    <rect x="75.5" y="42.5" width="15" height="23" rx="1.5" fill="#23262A"/>
+    <rect x="78.5" y="45.5" width="9" height="17" fill="#991B1B"/>
+    <rect x="78.5" y="41" width="9" height="11" fill="url(#red)"/>
+    <rect x="80.5" y="43" width="3.5" height="3.5" fill="#FEE2E2"/>
+
+    <rect x="0" y="50" width="10" height="8" fill="#DC2626"/>
+    <rect x="98" y="50" width="10" height="8" fill="#EF4444"/>
   </g>
 
-  <!-- Emblem: Top-down Pixel-Grid Redstone Repeater -->
-  <g transform="translate(36, 30)">
-    <!-- Soft ground shadow -->
-    <rect x="5" y="9" width="114" height="114" rx="8" fill="#1F2328" opacity="0.13"/>
-
-    <!-- Outer dark stone frame -->
-    <rect x="2" y="2" width="116" height="116" rx="7" fill="#4B5056" stroke="#2D3136" stroke-width="2.5"/>
-    <!-- Inner beveled stone slab -->
-    <rect x="10" y="10" width="100" height="100" rx="3" fill="url(#stoneTop)"/>
-    <!-- Symmetrical crisp pixel bevel highlights -->
-    <path d="M 11.5 107 L 11.5 11.5 L 107 11.5" fill="none" stroke="#F3F4F6" stroke-width="2.5"/>
-    <path d="M 108.5 13 L 108.5 108.5 L 13 108.5" fill="none" stroke="#8C939C" stroke-width="2.5"/>
-
-    <!-- Subtle MC stone speckles -->
-    <rect x="19" y="19" width="8" height="8" fill="#AEB5BE" opacity="0.6"/>
-    <rect x="91" y="23" width="8" height="8" fill="#AEB5BE" opacity="0.5"/>
-    <rect x="23" y="91" width="12" height="8" fill="#AEB5BE" opacity="0.55"/>
-    <rect x="85" y="89" width="8" height="8" fill="#AEB5BE" opacity="0.55"/>
-
-    <!-- Directional arrow triangle (causal DAG direction) -->
-    <polygon points="35,34 86,60 35,86" fill="#6F767F" opacity="0.28"/>
-    <path d="M 38 39 L 79 60 L 38 81 Z" fill="none" stroke="#575D66" stroke-width="2.8" stroke-linejoin="miter"/>
-
-    <!-- Recessed central 4-tick repeater track -->
-    <rect x="20" y="54" width="80" height="12" rx="1" fill="#32363C"/>
-    <!-- Active redstone wire inside track -->
-    <rect x="22" y="57" width="76" height="6" fill="#DC2626"/>
-    <!-- 4 discrete tick notches -->
-    <rect x="34" y="52" width="4" height="16" fill="#23262A"/>
-    <rect x="52" y="52" width="4" height="16" fill="#23262A"/>
-    <rect x="70" y="52" width="4" height="16" fill="#23262A"/>
-    <rect x="88" y="52" width="4" height="16" fill="#23262A"/>
-
-    <!-- Ambient redstone glows -->
-    <circle cx="36" cy="60" r="22" fill="url(#halo)"/>
-    <circle cx="90" cy="60" r="24" fill="url(#halo)"/>
-
-    <!-- Rear Torch -->
-    <rect x="28" y="48" width="16" height="24" rx="1.5" fill="#23262A"/>
-    <rect x="31" y="51" width="10" height="18" fill="#991B1B"/>
-    <rect x="31" y="46" width="10" height="12" fill="url(#glowRed)"/>
-    <rect x="33" y="48" width="4" height="4" fill="#FEE2E2"/>
-
-    <!-- Front Output Torch -->
-    <rect x="82" y="48" width="16" height="24" rx="1.5" fill="#23262A"/>
-    <rect x="85" y="51" width="10" height="18" fill="#991B1B"/>
-    <rect x="85" y="46" width="10" height="12" fill="url(#glowRed)"/>
-    <rect x="87" y="48" width="4" height="4" fill="#FEE2E2"/>
-
-    <!-- Input/output wire stubs on left & right edges -->
-    <rect x="2" y="56" width="12" height="8" fill="#DC2626"/>
-    <rect x="106" y="56" width="12" height="8" fill="#EF4444"/>
-  </g>
-
-  <!-- Wordmark & engineering tagline -->
-  <g transform="translate(186, 0)">
-    <text x="0" y="96" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="68" font-weight="800" letter-spacing="-2" fill="#1F2328">relay</text>
-    <!-- Redstone pulse badge (generous right padding so G never touches border) -->
-    <rect x="220" y="57" width="114" height="26" rx="5" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
-    <circle cx="235" cy="70" r="3.5" fill="#DC2626"/>
-    <text x="246" y="74.5" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#991B1B">4-TICK DAG</text>
-
-    <text x="2" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="500" fill="#4B5563">The SQLite of AI Agents — zero-dependency, TLA+-verified Go microkernel.</text>
-    <text x="2" y="152" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13" fill="#6B7280">L0: 1,209 SLOC  ·  9-in-1 static ELF: 7.69 MiB  ·  verbs: append | run | abort | checkout</text>
-  </g>
+  <text x="228" y="95" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="72" font-weight="800" letter-spacing="-2.5" fill="#1F2328">relay</text>
+  <rect x="458" y="61" width="104" height="24" rx="5" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+  <circle cx="472" cy="73" r="3.5" fill="#DC2626"/>
+  <text x="483" y="77.5" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#991B1B">4-TICK DAG</text>
 </svg>
