@@ -1,0 +1,622 @@
+{
+  "schema_version": 2,
+  "host": {
+    "captured_at_utc": "2026-12-19T14:30:47Z",
+    "os": "Linux",
+    "os_release": "6.12.117+",
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) 6985P-C",
+    "cpu_logical_cores": 2,
+    "memory_total_gib": 7.76,
+    "workdir_filesystem": "xfs",
+    "toolchains": {
+      "go": "go version go1.27.5 linux/amd64",
+      "node": "v24.24.0",
+      "python": "3.11.2",
+      "git": "git version 2.39.5"
+    }
+  },
+  "corpus": {
+    "generator": "benchmarks/corpus/generate.py",
+    "prng": "SplitMix64",
+    "seed": 20261219,
+    "base_timestamp_ms": 1797638400000,
+    "compaction_tail_events": 50,
+    "scales": {
+      "100": {
+        "event_count": 100,
+        "compaction_at_index": 50,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 178.9,
+        "boundary_sha256": "edf1541aed1ae2883b0ce2cb382154944012316c7da03cca2b7409105a52f7f2"
+      },
+      "10000": {
+        "event_count": 10000,
+        "compaction_at_index": 9950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 180.2,
+        "boundary_sha256": "ff99b8b6d2602d31ad7e01a027b650f15c2130fec3b45074bb17bccd284e9f08"
+      },
+      "100000": {
+        "event_count": 100000,
+        "compaction_at_index": 99950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 180.8,
+        "boundary_sha256": "160f6d815349c68cda11dc75610601e3e3e4ae24d4a2c2af7fc39b9bbba18950"
+      },
+      "1000000": {
+        "event_count": 1000000,
+        "compaction_at_index": 999950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 181.4,
+        "boundary_sha256": "514863f46212f7492da5d03853ab5b43fba88417452737eeb797050e90610a1c"
+      }
+    }
+  },
+  "targets": {
+    "relay": {
+      "version": {
+        "id": "relay",
+        "name": "Relay",
+        "language": "Go",
+        "pinned_version": "3.0.0-dev",
+        "observed_version": "relay 3.0.0-dev",
+        "git_sha": "ceb26412241f5a3328d4df97a8001d871da4bc24",
+        "git_dirty": false,
+        "runtime": "none",
+        "session_engine": "ext/store (append-only JSONL branch log + O(tail) compaction tail reader)"
+      },
+      "footprint": {
+        "delivery_model": "single_static_binary",
+        "binary_bytes": 8061088,
+        "installed_closure_bytes": 8061088,
+        "installed_file_count": 1,
+        "runtime_binary_bytes": 0,
+        "total_with_runtime_bytes": 8061088,
+        "direct_dependencies": 0,
+        "transitive_packages": 0,
+        "layer0_core_sloc": 1209
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/relay/relay",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 1.6776,
+            "p50": 1.9375,
+            "p95": 2.082,
+            "p99": 2.1309,
+            "max": 2.1431,
+            "mean": 1.9176,
+            "iqr": 0.1531
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9856.0,
+            "p50": 9856.0,
+            "p95": 9856.0,
+            "p99": 9856.0,
+            "max": 9856.0,
+            "mean": 9856.0,
+            "iqr": 0.0
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/relay/relay",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 1.5489,
+            "p50": 1.9285,
+            "p95": 2.3319,
+            "p99": 2.7327,
+            "max": 2.8329,
+            "mean": 1.9585,
+            "iqr": 0.2778
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9856.0,
+            "p50": 9856.0,
+            "p95": 9856.0,
+            "p99": 9856.0,
+            "max": 9856.0,
+            "mean": 9856.0,
+            "iqr": 0.0
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "ext/store (append-only JSONL branch log + O(tail) compaction tail reader)",
+        "compaction_supported": true,
+        "durable_append_fsync": true,
+        "scales": {
+          "100": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.693029,
+              "p50": 1.900513,
+              "p95": 2.0903934,
+              "p99": 2.09968268,
+              "max": 2.102005,
+              "mean": 1.9223091333333333,
+              "iqr": 0.17055749999999992
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 12.484245
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.219986,
+              "p50": 0.2530355,
+              "p95": 0.41192364999999975,
+              "p99": 0.48499033,
+              "max": 0.503257,
+              "mean": 0.277603,
+              "iqr": 0.03275950000000005
+            },
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.173365,
+              "p50": 0.190906,
+              "p95": 0.22612429999999997,
+              "p99": 0.23411126000000002,
+              "max": 0.236108,
+              "mean": 0.1942409,
+              "iqr": 0.018488749999999998
+            },
+            "event_count": 100,
+            "fixture_bytes": 23612,
+            "go_heap_alloc_kib": 335,
+            "go_sys_kib": 12070,
+            "mode": "compacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.011206,
+              "p50": 0.020084,
+              "p95": 0.1371509999999997,
+              "p99": 0.3082365999999998,
+              "max": 0.351008,
+              "mean": 0.046166733333333335,
+              "iqr": 0.0186575
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          },
+          "10000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.755422,
+              "p50": 1.894954,
+              "p95": 2.2617121,
+              "p99": 2.27097282,
+              "max": 2.273288,
+              "mean": 1.9605598666666666,
+              "iqr": 0.30603950000000024
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 9.397978
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.179708,
+              "p50": 0.25123,
+              "p95": 0.4215472999999998,
+              "p99": 0.48417506,
+              "max": 0.499832,
+              "mean": 0.27661440000000004,
+              "iqr": 0.03411700000000001
+            },
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.154743,
+              "p50": 0.1749255,
+              "p95": 0.6275723499999994,
+              "p99": 0.80103367,
+              "max": 0.844399,
+              "mean": 0.26613950000000003,
+              "iqr": 0.07933725
+            },
+            "event_count": 10000,
+            "fixture_bytes": 2372283,
+            "go_heap_alloc_kib": 9759,
+            "go_sys_kib": 24934,
+            "large_append_128k": {
+              "delta_log_bytes": 131262,
+              "delta_total_bytes": 131262,
+              "elapsed_ms": 3.22679,
+              "payload_bytes": 131072,
+              "status": "ok"
+            },
+            "mode": "compacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.006993,
+              "p50": 0.011854,
+              "p95": 0.026058799999999993,
+              "p99": 0.03046376,
+              "max": 0.031565,
+              "mean": 0.014482133333333334,
+              "iqr": 0.012341500000000002
+            },
+            "projected_messages": 49,
+            "status": "ok",
+            "torn_tail_recovery": {
+              "entries_after": 10001,
+              "expected_count": 10001,
+              "recovery_ms": 44.940263,
+              "status": "auto_repaired_and_appended"
+            }
+          },
+          "100000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.735643,
+              "p50": 1.91033,
+              "p95": 2.3941635999999993,
+              "p99": 2.7717559199999995,
+              "max": 2.866154,
+              "mean": 1.9768866666666667,
+              "iqr": 0.09161750000000013
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 16.480366
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.184833,
+              "p50": 0.289845,
+              "p95": 0.5133464,
+              "p99": 0.51597408,
+              "max": 0.516631,
+              "mean": 0.33607,
+              "iqr": 0.31137499999999996
+            },
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.156288,
+              "p50": 0.170232,
+              "p95": 0.18642199999999998,
+              "p99": 0.1888076,
+              "max": 0.189404,
+              "mean": 0.170071,
+              "iqr": 0.014557000000000014
+            },
+            "event_count": 100000,
+            "fixture_bytes": 23747842,
+            "go_heap_alloc_kib": 1896,
+            "go_sys_kib": 16810,
+            "mode": "compacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.006516,
+              "p50": 0.008043,
+              "p95": 0.08631689999999978,
+              "p99": 0.20295537999999988,
+              "max": 0.232115,
+              "mean": 0.02469993333333333,
+              "iqr": 0.004287000000000001
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          },
+          "1000000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.134874,
+              "p50": 2.332436,
+              "p95": 2.6551581,
+              "p99": 2.67687882,
+              "max": 2.682309,
+              "mean": 2.3616553999999996,
+              "iqr": 0.20361450000000003
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 199.970142
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.138804,
+              "p50": 0.162328,
+              "p95": 0.4539999999999999,
+              "p99": 0.5120984,
+              "max": 0.526623,
+              "mean": 0.22721019999999997,
+              "iqr": 0.018719999999999987
+            },
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.140624,
+              "p50": 0.14956,
+              "p95": 0.1699704,
+              "p99": 0.17382768,
+              "max": 0.174792,
+              "mean": 0.1528752,
+              "iqr": 0.0019680000000000253
+            },
+            "event_count": 1000000,
+            "fixture_bytes": 237729689,
+            "go_heap_alloc_kib": 2841,
+            "go_sys_kib": 12390,
+            "mode": "compacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.005987,
+              "p50": 0.006854,
+              "p95": 0.014946299999999989,
+              "p99": 0.020630859999999994,
+              "max": 0.022052,
+              "mean": 0.008549466666666667,
+              "iqr": 0.002463999999999999
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          }
+        },
+        "uncompacted_scales": {
+          "100": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.260803,
+              "p50": 1.677504,
+              "p95": 2.343921399999999,
+              "p99": 2.929265879999999,
+              "max": 3.075602,
+              "mean": 1.7940754666666667,
+              "iqr": 0.22521999999999998
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 9.990095
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.231594,
+              "p50": 0.257909,
+              "p95": 0.48163074999999966,
+              "p99": 0.6048029500000001,
+              "max": 0.635596,
+              "mean": 0.2949934,
+              "iqr": 0.021516250000000015
+            },
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.183273,
+              "p50": 0.20188099999999998,
+              "p95": 0.21736255,
+              "p99": 0.22114291,
+              "max": 0.222088,
+              "mean": 0.20035369999999997,
+              "iqr": 0.01211799999999999
+            },
+            "event_count": 100,
+            "fixture_bytes": 23678,
+            "go_heap_alloc_kib": 651,
+            "go_sys_kib": 12326,
+            "mode": "uncompacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.029809,
+              "p50": 0.066034,
+              "p95": 0.19918479999999972,
+              "p99": 0.35247695999999984,
+              "max": 0.3908,
+              "mean": 0.08608193333333335,
+              "iqr": 0.046641500000000016
+            },
+            "projected_messages": 100,
+            "status": "ok"
+          },
+          "10000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.686968,
+              "p50": 1.889773,
+              "p95": 3.1924117999999995,
+              "p99": 3.31128636,
+              "max": 3.341005,
+              "mean": 2.072487466666667,
+              "iqr": 0.28698349999999984
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 334,
+              "elapsed_ms": 96.3649
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 37.878553,
+              "p50": 41.362783,
+              "p95": 42.33834835,
+              "p99": 42.46150327,
+              "max": 42.492292,
+              "mean": 41.1601086,
+              "iqr": 0.8485962499999928
+            },
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 36.479884,
+              "p50": 37.3042395,
+              "p95": 39.37836235,
+              "p99": 39.48327967,
+              "max": 39.509509,
+              "mean": 37.6533708,
+              "iqr": 1.6813587500000011
+            },
+            "event_count": 10000,
+            "fixture_bytes": 2372347,
+            "go_heap_alloc_kib": 11982,
+            "go_sys_kib": 33126,
+            "mode": "uncompacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.352816,
+              "p50": 5.601188,
+              "p95": 11.5503194,
+              "p99": 11.79837028,
+              "max": 11.860383,
+              "mean": 5.937235666666667,
+              "iqr": 3.4154275
+            },
+            "projected_messages": 10000,
+            "status": "ok"
+          },
+          "100000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.774431,
+              "p50": 2.166797,
+              "p95": 2.6151608999999993,
+              "p99": 2.7784753799999997,
+              "max": 2.819304,
+              "mean": 2.1252094666666665,
+              "iqr": 0.42148200000000013
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 46.863402
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 212.980946,
+              "p50": 257.836694,
+              "p95": 271.580003,
+              "p99": 273.3872446,
+              "max": 273.839055,
+              "mean": 247.10192739999997,
+              "iqr": 34.23464799999999
+            },
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 220.530291,
+              "p50": 221.887031,
+              "p95": 247.6712542,
+              "p99": 251.85462524,
+              "max": 252.900468,
+              "mean": 228.59774740000003,
+              "iqr": 5.837851000000001
+            },
+            "event_count": 100000,
+            "fixture_bytes": 23747905,
+            "go_heap_alloc_kib": 116735,
+            "go_sys_kib": 249650,
+            "mode": "uncompacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 31.584602,
+              "p50": 51.290932,
+              "p95": 147.2859059,
+              "p99": 152.02781958,
+              "max": 153.213298,
+              "mean": 63.26426453333333,
+              "iqr": 19.484045500000008
+            },
+            "projected_messages": 100000,
+            "status": "ok"
+          },
+          "1000000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.658649,
+              "p50": 1.768185,
+              "p95": 2.293289499999999,
+              "p99": 2.8473282999999996,
+              "max": 2.985838,
+              "mean": 1.8656858000000003,
+              "iqr": 0.0654125000000001
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 334,
+              "elapsed_ms": 11.426347
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 2019.357855,
+              "p50": 2470.948325,
+              "p95": 3160.9505636,
+              "p99": 3282.67330632,
+              "max": 3313.103992,
+              "mean": 2553.3030274000002,
+              "iqr": 141.5687350000003
+            },
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 2011.000084,
+              "p50": 2255.757465,
+              "p95": 2511.25619,
+              "p99": 2534.6304964,
+              "max": 2540.474073,
+              "mean": 2256.2048664,
+              "iqr": 314.9766059999997
+            },
+            "event_count": 1000000,
+            "fixture_bytes": 237729751,
+            "go_heap_alloc_kib": 1714266,
+            "go_sys_kib": 2313427,
+            "mode": "uncompacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 365.283242,
+              "p50": 496.878389,
+              "p95": 1502.5186156999998,
+              "p99": 1676.66941434,
+              "max": 1720.207114,
+              "mean": 628.9686201333334,
+              "iqr": 223.86127750000003
+            },
+            "projected_messages": 1000000,
+            "status": "ok"
+          }
+        }
+      }
+    }
+  }
+}
