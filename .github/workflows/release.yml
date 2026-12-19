@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
-      - name: Build release binaries
+      - name: Build release binary (9-in-1 static BusyBox)
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -48,15 +48,18 @@ jobs:
           LDFLAGS="-s -w -X relay/ext/toolhost.Version=${VERSION}"
           mkdir -p dist
           go build -trimpath -ldflags="${LDFLAGS}" -o "dist/relay${{ matrix.ext }}" ./cmd/relay
-          for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do
-            go build -trimpath -ldflags="${LDFLAGS}" -o "dist/${p}${{ matrix.ext }}" "./ext/${p}"
-          done
+          if [ "${{ matrix.goos }}" != "windows" ]; then
+            mkdir -p dist/bin
+            for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do
+              ln -sf ../relay "dist/bin/${p}"
+            done
+          fi
           cp README.md dist/README.md
           if [ -f LICENSE ]; then cp LICENSE dist/LICENSE; fi
       - name: Package archive and checksum
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME:-dev}"
+          VERSION="${GITHUB_REF_NAME:-3.0.0-dev}"
           NAME="relay-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}"
           if [ "${{ matrix.archive }}" = "zip" ]; then
             ARCHIVE="${NAME}.zip"

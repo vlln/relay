@@ -88,5 +88,5 @@ make vet     # go vet ./...
 - **Commits, Branches & Tags**:
   - Use Conventional Commits: `feat|fix|refactor|test|docs|chore(scope): <summary>`.
   - Keep one active trunk (`v3` until merged into `main`); treat historical branches (`v2`, `develop`, `align-design-docs`) as read-only archives.
-  - Before tagging `v3.x.y`, update `CHANGELOG.md` and pass `make guard vet test fuzz cross-check`.
+  - Before tagging `v3.x.y`, update `CHANGELOG.md` and pass `make guard vet test fuzz tlc cross-check`.
 - **Go Module Path**: `go.mod` currently uses `module relay` for local `replace` embedding (e.g. `tests/integration/external_pkg`, downstream hosts); if published for remote `go get`, the module path must adopt Go v2+ semantic import versioning (`.../relay/v3`).
