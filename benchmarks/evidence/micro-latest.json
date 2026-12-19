@@ -1,0 +1,102 @@
+{
+  "timestamp": "2026-12-19T19:38:06Z",
+  "worker_density": [
+    {
+      "workers": 1,
+      "wall_ms": 2.712,
+      "ready_p50_ms": 2.563,
+      "ready_p99_ms": 2.563,
+      "total_rss_mib": 6.75390625,
+      "avg_rss_mib": 6.75390625
+    },
+    {
+      "workers": 10,
+      "wall_ms": 14.413,
+      "ready_p50_ms": 10.1,
+      "ready_p99_ms": 12.728,
+      "total_rss_mib": 68.63671875,
+      "avg_rss_mib": 6.863671875
+    },
+    {
+      "workers": 25,
+      "wall_ms": 33.151,
+      "ready_p50_ms": 16.923,
+      "ready_p99_ms": 22.92,
+      "total_rss_mib": 170.8203125,
+      "avg_rss_mib": 6.8328125
+    },
+    {
+      "workers": 50,
+      "wall_ms": 62.751,
+      "ready_p50_ms": 24.273,
+      "ready_p99_ms": 50.179,
+      "total_rss_mib": 342.02734375,
+      "avg_rss_mib": 6.840546875
+    }
+  ],
+  "append_latency": [
+    {
+      "base_entries": 100,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.002,
+        "p95_ms": 0.005,
+        "p99_ms": 0.012,
+        "max_ms": 0.154,
+        "avg_ms": 0.0030310000000000003
+      }
+    },
+    {
+      "base_entries": 1000,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.002,
+        "p95_ms": 0.003,
+        "p99_ms": 0.007,
+        "max_ms": 0.047,
+        "avg_ms": 0.002629
+      }
+    },
+    {
+      "base_entries": 10000,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.002,
+        "p95_ms": 0.004,
+        "p99_ms": 0.005,
+        "max_ms": 0.011,
+        "avg_ms": 0.002801
+      }
+    }
+  ],
+  "mcts_fork_throughput": [
+    {
+      "forks": 100,
+      "entries_per_fork": 10,
+      "total_ms": 26.99,
+      "per_fork_ms": 0.2699,
+      "base_bytes": 16315,
+      "delta_bytes": 173066,
+      "delta_bytes_per_fork": 1730
+    },
+    {
+      "forks": 1000,
+      "entries_per_fork": 10,
+      "total_ms": 1388.677,
+      "per_fork_ms": 1.388677,
+      "base_bytes": 16312,
+      "delta_bytes": 1740647,
+      "delta_bytes_per_fork": 1740
+    }
+  ],
+  "deep_branch_tree": {
+    "depth": 20,
+    "entries_per_level": 5,
+    "total_entries": 100,
+    "open_ms": 0.303,
+    "path_to_root_ms": 0.002,
+    "path_len": 100,
+    "checkout_root_ms": 0.054,
+    "checkout_tip_ms": 0.029
+  }
+}
