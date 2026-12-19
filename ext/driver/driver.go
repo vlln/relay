@@ -119,6 +119,7 @@ type activeStep struct {
 // Driver orchestrates single-session turns over a Layer 0 pkg/relay.Engine.
 type Driver struct {
 	eng              *relay.Engine
+	ready            relay.ReadyInfo
 	sink             *CoalescingSink
 	tools            ToolExecutor
 	tool             ToolHandler
@@ -156,11 +157,33 @@ func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
 		return nil, relay.ReadyInfo{}, err
 	}
 	d.eng = eng
+	d.ready = ready
 	return d, ready, nil
 }
 
 // Engine returns the underlying Layer 0 Engine for direct narrow-waist operations.
 func (d *Driver) Engine() *relay.Engine { return d.eng }
+
+// Ready returns the ReadyInfo captured when this Driver was opened.
+func (d *Driver) Ready() relay.ReadyInfo { return d.ready }
+
+// Checkout moves the active branch head to entryID without copying history.
+func (d *Driver) Checkout(entryID string) (*string, string, error) {
+	return d.eng.Checkout(&entryID)
+}
+
+// CheckoutRoot moves the active branch head back to the empty root state.
+func (d *Driver) CheckoutRoot() (*string, string, error) {
+	return d.eng.Checkout(nil)
+}
+
+// Prompt appends a user text observation and executes a default turn.
+func (d *Driver) Prompt(ctx context.Context, text string) (TurnResult, error) {
+	if _, err := d.eng.AppendObservation("user", false, []relay.Block{{Type: "text", Text: text}}); err != nil {
+		return TurnResult{}, err
+	}
+	return d.RunTurn(ctx, TurnOptions{})
+}
 
 func (d *Driver) bumpAndAbort() {
 	d.stateMu.Lock()

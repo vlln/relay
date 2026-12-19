@@ -46,7 +46,7 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 | **Composable & trimmable** | Embed L0 alone, or build core-only with `-tags no_ext`. | Lightweight embedding & lean rollout workers. |
 | **Fast long sessions** | Reads backwards and stops at the latest summary snapshot. | Sub-ms startup on million-event agents. |
 | **Crash-safe & parallel** | Repairs half-written lines on open; batches read-only tools in parallel. | Reliable unattended runs & faster I/O turns. |
-| **Verified** | TLA+ (`kernel.tla`, `driver_policy.tla`), diff test, 11 Go fuzzers, `-race`. | Checked invariants across core, concurrency, and storage. |
+| **Verified** | TLA+ (`kernel.tla`, `driver_policy.tla`), diff test, **11 native Go fuzzers**, `-race`. | Checked invariants across core, concurrency, and storage. |
 
 ## Architecture
 
@@ -59,20 +59,12 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 
 ```go
 drv, _, err := driver.Open(driver.OpenOptions{
-	Profile:          prof,
-	Store:            diskLog, // nil for in-memory
-	Provider:         prov,    // Anthropic, OpenAI, or custom StreamProvider
-	MaxParallelTools: 8,
-	ToolPolicies: map[string]driver.ToolPolicy{
-		"read_file":  {ParallelSafe: true, ReplaySafe: true},
-		"send_email": {ParallelSafe: false, ReplaySafe: false},
-	},
-	Tool: func(ctx context.Context, call relay.Block) relay.Block {
-		return executeTool(ctx, call)
-	},
+	Profile:  prof,
+	Provider: prov, // Anthropic, OpenAI, or custom StreamProvider
+	Tool:     executeTool,
 })
-res, err := drv.RunTurn(ctx, driver.TurnOptions{MaxIterations: 16})
-_, _, _ = drv.Engine().Checkout(&earlierEntryID)
+res, err := drv.Prompt(ctx, "Summarize README.md")
+_, _, _ = drv.Checkout(earlierEntryID)
 ```
 
 ## Quick start

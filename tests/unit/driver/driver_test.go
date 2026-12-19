@@ -538,3 +538,57 @@ func TestDriverPureInMemoryZeroHTTPZeroDisk(t *testing.T) {
 		t.Fatalf("unexpected in-memory turn result: res=%+v err=%v", res, err)
 	}
 }
+
+func TestDriverSemanticHelpers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeOpenAIStopJSON(w, "hello back")
+	}))
+	defer srv.Close()
+
+	profDir := writeOpenAIProfile(t, srv.URL)
+	sessDir := filepath.Join(t.TempDir(), "sess")
+	prof, err := store.LoadProfile(profDir)
+	if err != nil {
+		t.Fatalf("LoadProfile: %v", err)
+	}
+	st, err := store.OpenOrCreate(sessDir, filepath.Base(sessDir), prof.Fingerprint)
+	if err != nil {
+		t.Fatalf("OpenOrCreate: %v", err)
+	}
+	drv, ready, err := driver.Open(driver.OpenOptions{
+		Profile:  prof,
+		Store:    st,
+		Provider: mustHTTPProvider(t, profDir),
+	})
+	if err != nil {
+		t.Fatalf("driver.Open: %v", err)
+	}
+	defer drv.Close()
+
+	// Ready() returns the same ReadyInfo captured at Open().
+	if drv.Ready().SessionID != ready.SessionID || drv.Ready().ProfileFingerprint != ready.ProfileFingerprint {
+		t.Fatalf("Ready() mismatch: got=%+v want=%+v", drv.Ready(), ready)
+	}
+
+	// Prompt() appends a user observation and executes a default turn.
+	res, err := drv.Prompt(context.Background(), "hi")
+	if err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	if res.Text != "hello back" {
+		t.Fatalf("unexpected Prompt text: %q", res.Text)
+	}
+	leaf, ok := st.ActiveLeaf()
+	if !ok || leaf.ID == "" {
+		t.Fatalf("expected non-empty active leaf after Prompt")
+	}
+
+	// CheckoutRoot() resets active head to nil; Checkout(id) restores it.
+	if head, _, err := drv.CheckoutRoot(); err != nil || head != nil {
+		t.Fatalf("CheckoutRoot: head=%v err=%v", head, err)
+	}
+	head, _, err := drv.Checkout(leaf.ID)
+	if err != nil || head == nil || *head != leaf.ID {
+		t.Fatalf("Checkout(%s): head=%v err=%v", leaf.ID, head, err)
+	}
+}
