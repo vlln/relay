@@ -181,9 +181,9 @@ func (d *Driver) Close() {
 }
 
 // RecoverPendingTools resolves any dangling tool_use blocks on the active leaf.
-// When ToolPolicies are configured, each tool follows its ReplayPolicy: ReplaySafe
-// tools are automatically re-executed (honoring ParallelSafe), while ReplayNever
-// (the default) tools receive an "interrupted, outcome unknown" error result.
+// When ToolPolicies are configured, each tool follows its ReplaySafe flag:
+// ReplaySafe=true tools are automatically re-executed (honoring ParallelSafe),
+// while ReplaySafe=false (default) tools receive an "interrupted, outcome unknown" result.
 // Without ToolPolicies, preserves legacy behavior of re-executing all pending calls.
 func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 	d.turnMu.Lock()
@@ -203,8 +203,8 @@ func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 }
 
 // RecoverByPolicy resolves dangling tool_use blocks strictly according to per-tool
-// ReplayPolicy: tools explicitly marked ReplaySafe are re-executed (honoring
-// ParallelSafe), while all other tools (ReplayNever or undeclared) receive an
+// ReplaySafe: tools explicitly marked ReplaySafe=true are re-executed (honoring
+// ParallelSafe), while all other tools (false or undeclared) receive an
 // interrupted tool_result without being re-executed.
 func (d *Driver) RecoverByPolicy(ctx context.Context, interruptedReason string) (RecoveryReport, error) {
 	d.turnMu.Lock()
