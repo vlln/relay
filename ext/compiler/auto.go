@@ -39,7 +39,7 @@ type providerPreset struct {
 
 var providerPresets = []providerPreset{
 	{
-		protocol:   profile.ProtocolAnthropic,
+		protocol:   "anthropic",
 		aliases:    []string{"anthropic"},
 		prefixes:   []string{"claude"},
 		apiKeyEnv:  "ANTHROPIC_API_KEY",
@@ -49,7 +49,7 @@ var providerPresets = []providerPreset{
 		modalities: []string{"text/*", "image/*"},
 	},
 	{
-		protocol:   profile.ProtocolOpenAIChat,
+		protocol:   "openai_chat",
 		aliases:    []string{"deepseek"},
 		prefixes:   []string{"deepseek"},
 		apiKeyEnv:  "DEEPSEEK_API_KEY",
@@ -58,7 +58,7 @@ var providerPresets = []providerPreset{
 		modalities: []string{"text/*"},
 	},
 	{
-		protocol:   profile.ProtocolOpenAIChat,
+		protocol:   "openai_chat",
 		aliases:    []string{"openai", "openai_chat"},
 		prefixes:   []string{"gpt-", "o1", "o3", "o4"},
 		apiKeyEnv:  "OPENAI_API_KEY",
@@ -68,7 +68,7 @@ var providerPresets = []providerPreset{
 		modalities: []string{"text/*", "image/*"},
 	},
 	{
-		protocol:   profile.ProtocolOpenAIResponses,
+		protocol:   "openai_responses",
 		aliases:    []string{"openai_responses", "responses"},
 		apiKeyEnv:  "OPENAI_API_KEY",
 		baseURLEnv: "OPENAI_BASE_URL",

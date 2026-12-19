@@ -398,7 +398,7 @@ func FuzzProviderSSEAndToolJSON(f *testing.F) {
 	}))
 	f.Cleanup(srv.Close)
 
-	protos := []string{profile.ProtocolAnthropic, profile.ProtocolOpenAIChat, profile.ProtocolOpenAIResponses}
+	protos := []string{provider.ProtocolAnthropic, provider.ProtocolOpenAIChat, provider.ProtocolOpenAIResponses}
 	clients := make([]*provider.Client, len(protos))
 	for i, proto := range protos {
 		prof := &profile.EffectiveProfile{
@@ -524,7 +524,7 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 		defer srv.Close()
 
 		prof := testutil.MakeProfile(t, srv.URL, nil)
-		prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
+		prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
 		log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "fault-storm", prof.Fingerprint)
 		if err != nil {
 			t.Fatal(err)

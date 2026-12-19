@@ -16,8 +16,18 @@ import (
 	"time"
 
 	"relay/ext/driver"
+	"relay/ext/provider"
 	"relay/pkg/relay"
 )
+
+func mustHTTPProvider(t testing.TB, profDir string) relay.StreamProvider {
+	t.Helper()
+	p, err := provider.NewClientFromProfileDir(profDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
 
 func writeOpenAIProfile(t *testing.T, baseURL string) string {
 	t.Helper()
@@ -86,6 +96,7 @@ func TestDriverToolLoopAndMaxIterations(t *testing.T) {
 	drv, _, err := driver.Open(driver.OpenOptions{
 		ProfileDir: profDir,
 		SessionDir: sessDir,
+		Provider:   mustHTTPProvider(t, profDir),
 		Tools: func(ctx context.Context, calls []relay.Block) []relay.Block {
 			toolCalls.Add(int32(len(calls)))
 			out := make([]relay.Block, len(calls))
@@ -142,8 +153,10 @@ func TestDriverRetryHonorsRetryAfter(t *testing.T) {
 	defer srv.Close()
 
 	var retryWaits []time.Duration
+	profDir := writeOpenAIProfile(t, srv.URL)
 	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: writeOpenAIProfile(t, srv.URL),
+		ProfileDir: profDir,
+		Provider:   mustHTTPProvider(t, profDir),
 		SessionDir: filepath.Join(t.TempDir(), "sess"),
 		Retry: driver.RetryPolicy{
 			MaxRetries: 2,
@@ -190,8 +203,10 @@ func TestDriverCompactRetryBounded(t *testing.T) {
 		defer srv.Close()
 
 		var compactCalls atomic.Int32
+		profDir := writeOpenAIProfile(t, srv.URL)
 		drv, _, err := driver.Open(driver.OpenOptions{
-			ProfileDir: writeOpenAIProfile(t, srv.URL),
+			ProfileDir: profDir,
+			Provider:   mustHTTPProvider(t, profDir),
 			SessionDir: filepath.Join(t.TempDir(), "sess"),
 			Compact: func(ctx context.Context, eng *relay.Engine) (string, string, bool, error) {
 				compactCalls.Add(1)
@@ -230,8 +245,10 @@ func TestDriverCompactRetryBounded(t *testing.T) {
 		}))
 		defer srv.Close()
 
+		profDir := writeOpenAIProfile(t, srv.URL)
 		drv, _, err := driver.Open(driver.OpenOptions{
-			ProfileDir: writeOpenAIProfile(t, srv.URL),
+			ProfileDir: profDir,
+			Provider:   mustHTTPProvider(t, profDir),
 			SessionDir: filepath.Join(t.TempDir(), "sess"),
 			Compact: func(ctx context.Context, eng *relay.Engine) (string, string, bool, error) {
 				return "summary", "", true, nil
@@ -279,8 +296,10 @@ func TestDriverResetFenceNonBlockingAndNoResurrection(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	profDir := writeOpenAIProfile(t, srv.URL)
 	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: writeOpenAIProfile(t, srv.URL),
+		ProfileDir: profDir,
+		Provider:   mustHTTPProvider(t, profDir),
 		SessionDir: filepath.Join(t.TempDir(), "sess"),
 	})
 	if err != nil {
@@ -342,8 +361,10 @@ func TestDriverSlowDeltaConsumerCoalescesWithoutStall(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	profDir := writeOpenAIProfile(t, srv.URL)
 	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: writeOpenAIProfile(t, srv.URL),
+		ProfileDir: profDir,
+		Provider:   mustHTTPProvider(t, profDir),
 		SessionDir: filepath.Join(t.TempDir(), "sess"),
 	})
 	if err != nil {
@@ -405,8 +426,10 @@ func TestDriverAbortPendingToolsDoesNotReexecute(t *testing.T) {
 	defer srv.Close()
 
 	var executed atomic.Int32
+	profDir := writeOpenAIProfile(t, srv.URL)
 	drv, _, err := driver.Open(driver.OpenOptions{
-		ProfileDir: writeOpenAIProfile(t, srv.URL),
+		ProfileDir: profDir,
+		Provider:   mustHTTPProvider(t, profDir),
 		SessionDir: filepath.Join(t.TempDir(), "sess"),
 		Tools: func(_ context.Context, _ []relay.Block) []relay.Block {
 			executed.Add(1)
@@ -442,5 +465,79 @@ func TestDriverAbortPendingToolsDoesNotReexecute(t *testing.T) {
 	}
 	if !strings.Contains(seenBody, "tc_abort_1") || !strings.Contains(seenBody, "interrupted by crash") {
 		t.Fatalf("expected synthetic error tool_result in next request, got:\n%s", seenBody)
+	}
+}
+
+type memStreamProvider struct {
+	fn func(ctx context.Context, req relay.ModelRequest, onDelta func(relay.Delta)) (relay.ActionResult, error)
+}
+
+func (m memStreamProvider) Stream(ctx context.Context, req relay.ModelRequest, onDelta func(relay.Delta)) (relay.ActionResult, error) {
+	return m.fn(ctx, req, onDelta)
+}
+
+func TestDriverPureInMemoryZeroHTTPZeroDisk(t *testing.T) {
+	prof, err := relay.NewProfile(relay.Manifest{
+		Version:  3,
+		Name:     "pure-mem",
+		Provider: relay.ProviderConfig{Model: "local-mlx-7b"},
+		Tools:    []relay.ToolDeclaration{{Name: "ping", Description: "ping"}},
+	}, "You are a pure in-memory agent.")
+	if err != nil {
+		t.Fatalf("NewProfile without protocol/base_url failed: %v", err)
+	}
+	// Semantic fingerprint must be invariant to transport/deployment fields.
+	profWithHTTP, err := relay.NewProfile(relay.Manifest{
+		Version: 3,
+		Name:    "pure-mem",
+		Provider: relay.ProviderConfig{
+			Protocol:  "openai_chat",
+			BaseURL:   "https://proxy.example.com/v1",
+			APIKeyEnv: "SOME_KEY",
+			Headers:   map[string]string{"X-Trace": "1"},
+			Model:     "local-mlx-7b",
+		},
+		Options: relay.Options{TimeoutMs: 5000},
+		Tools:   []relay.ToolDeclaration{{Name: "ping", Description: "ping"}},
+	}, "You are a pure in-memory agent.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prof.Fingerprint != profWithHTTP.Fingerprint {
+		t.Fatalf("semantic fingerprint drifted on transport-only fields: %s != %s", prof.Fingerprint, profWithHTTP.Fingerprint)
+	}
+
+	var step atomic.Int32
+	drv, _, err := driver.Open(driver.OpenOptions{
+		Profile:  prof,
+		InMemory: true,
+		Provider: memStreamProvider{fn: func(ctx context.Context, req relay.ModelRequest, onDelta func(relay.Delta)) (relay.ActionResult, error) {
+			if step.Add(1) == 1 {
+				return relay.ActionResult{
+					Content:    []relay.Block{{Type: "tool_use", ID: "tc1", Name: "ping", Input: map[string]any{}}},
+					StopReason: "tool_use",
+				}, nil
+			}
+			onDelta(relay.Delta{BlockIndex: 0, BlockType: "text", Text: "pure_ok"})
+			return relay.ActionResult{
+				Content:    []relay.Block{{Type: "text", Text: "pure_ok"}},
+				StopReason: "end_turn",
+			}, nil
+		}},
+		Tools: func(ctx context.Context, calls []relay.Block) []relay.Block {
+			return []relay.Block{{Type: "tool_result", ToolUseID: calls[0].ID, Content: "pong"}}
+		},
+	})
+	if err != nil {
+		t.Fatalf("driver.Open(InMemory): %v", err)
+	}
+	defer drv.Close()
+
+	if _, err := drv.Engine().AppendObservation("user", false, []relay.Block{{Type: "text", Text: "go"}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := drv.RunTurn(context.Background(), driver.TurnOptions{MaxIterations: 4})
+	if err != nil || res.Status != "completed" || res.Text != "pure_ok" || res.Iterations != 1 {
+		t.Fatalf("unexpected in-memory turn result: res=%+v err=%v", res, err)
 	}
 }

@@ -165,7 +165,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 	}{
 		{
 			name:     "openai_chat_length_truncated",
-			protocol: profile.ProtocolOpenAIChat,
+			protocol: provider.ProtocolOpenAIChat,
 			writeTruncated: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, `data: {"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"side_effect","arguments":"{\"path\":\"/tmp/x"}}]},"finish_reason":null}]}`+"\n\n")
@@ -180,7 +180,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 		},
 		{
 			name:     "openai_responses_incomplete_truncated",
-			protocol: profile.ProtocolOpenAIResponses,
+			protocol: provider.ProtocolOpenAIResponses,
 			writeTruncated: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, `data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"side_effect","arguments":""}}`+"\n\n")
@@ -195,7 +195,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 		},
 		{
 			name:     "anthropic_max_tokens_truncated",
-			protocol: profile.ProtocolAnthropic,
+			protocol: provider.ProtocolAnthropic,
 			writeTruncated: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, `data: {"type":"message_start","message":{"id":"m1"}}`+"\n\n")
@@ -312,7 +312,7 @@ func TestAudit_OpenAIReasoningAbortSeparatesBlocks(t *testing.T) {
 	defer close(release)
 
 	prof := testutil.MakeProfile(t, srv.URL, nil)
-	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
+	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "audit-oa", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)

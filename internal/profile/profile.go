@@ -1,5 +1,5 @@
 // Package profile loads frozen, OS-agnostic EffectiveProfiles and verifies their
-// deterministic SHA-256 content fingerprints.
+// deterministic SHA-256 semantic content fingerprints.
 package profile
 
 import (
@@ -13,12 +13,6 @@ import (
 	"strings"
 )
 
-const (
-	ProtocolAnthropic       = "anthropic"
-	ProtocolOpenAIChat      = "openai_chat"
-	ProtocolOpenAIResponses = "openai_responses"
-)
-
 type Manifest struct {
 	Version  int               `json:"version"`
 	Name     string            `json:"name"`
@@ -28,8 +22,8 @@ type Manifest struct {
 }
 
 type ProviderConfig struct {
-	Protocol      string            `json:"protocol"`
-	BaseURL       string            `json:"base_url"`
+	Protocol      string            `json:"protocol,omitempty"`
+	BaseURL       string            `json:"base_url,omitempty"`
 	APIKeyEnv     string            `json:"api_key_env,omitempty"`
 	Model         string            `json:"model"`
 	Headers       map[string]string `json:"headers,omitempty"`
@@ -87,8 +81,29 @@ type EffectiveProfile struct {
 	Fingerprint string
 }
 
+// New constructs a validated, fingerprinted EffectiveProfile directly in memory
+// without touching the filesystem (ideal for zero-disk / custom StreamProvider hosts).
+func New(m Manifest, system string) (*EffectiveProfile, error) {
+	if err := validateManifest(&m); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("marshal manifest: %w", err)
+	}
+	fp, err := ComputeFingerprint(raw, []byte(system))
+	if err != nil {
+		return nil, err
+	}
+	return &EffectiveProfile{
+		Manifest:    m,
+		System:      strings.TrimRight(system, "\n"),
+		Fingerprint: fp,
+	}, nil
+}
+
 // Load reads a compiled EffectiveProfile directory (manifest.json + optional system.md)
-// and computes its deterministic profile_fingerprint.
+// and computes its deterministic semantic profile_fingerprint.
 func Load(dir string) (*EffectiveProfile, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
@@ -128,11 +143,27 @@ func Load(dir string) (*EffectiveProfile, error) {
 	}, nil
 }
 
-// ComputeFingerprint computes sha256("relay-profile-v3\n" || canonical(manifest) || "\n---\n" || system).
+// ComputeFingerprint computes sha256("relay-profile-v3\n" || canonical(semantic_manifest) || "\n---\n" || system).
+// Pure transport/deployment fields (protocol, base_url, api_key_env, headers, timeout_ms) are
+// excluded so swapping proxy URLs, timeouts, or StreamProvider transports preserves session identity.
 func ComputeFingerprint(manifestBytes, systemBytes []byte) (string, error) {
 	var generic any
 	if err := json.Unmarshal(manifestBytes, &generic); err != nil {
 		return "", fmt.Errorf("canonicalize manifest: %w", err)
+	}
+	if root, ok := generic.(map[string]any); ok {
+		if prov, ok := root["provider"].(map[string]any); ok {
+			delete(prov, "protocol")
+			delete(prov, "base_url")
+			delete(prov, "api_key_env")
+			delete(prov, "headers")
+		}
+		if opts, ok := root["options"].(map[string]any); ok {
+			delete(opts, "timeout_ms")
+			if len(opts) == 0 {
+				delete(root, "options")
+			}
+		}
 	}
 	canon, err := CanonicalJSON(generic)
 	if err != nil {
@@ -160,14 +191,6 @@ func CanonicalJSON(v any) ([]byte, error) {
 func validateManifest(m *Manifest) error {
 	if m.Version != 3 {
 		return fmt.Errorf("unsupported manifest version %d (expected 3)", m.Version)
-	}
-	switch m.Provider.Protocol {
-	case ProtocolAnthropic, ProtocolOpenAIChat, ProtocolOpenAIResponses:
-	default:
-		return fmt.Errorf("unsupported provider protocol %q", m.Provider.Protocol)
-	}
-	if strings.TrimSpace(m.Provider.BaseURL) == "" {
-		return fmt.Errorf("provider.base_url is required")
 	}
 	if strings.TrimSpace(m.Provider.Model) == "" {
 		return fmt.Errorf("provider.model is required")

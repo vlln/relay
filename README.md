@@ -25,12 +25,12 @@ Layer 0 — Pure Effect-Yielding Microkernel (`internal/{kernel,trace,profile}` 
 
 ### Core Components
 
-- **Layer 0 Core** (`internal/{kernel,trace,profile}` + `pkg/relay`, Pareto-ratcheted `L_sloc <= 2600`, `L_api_cross <= 124`):
+- **Layer 0 Core** (`internal/{kernel,trace,profile}` + `pkg/relay`, Pareto-ratcheted `L_sloc <= 2850`, `L_api_cross <= 143`):
   - **AHS v4-Aligned Storage**: OS-locked (`<session-dir>/.lock`) multi-branch trace (`manifest.json` + tear-safe `records/<branch>.jsonl` + 64 KiB CAS `blobs/sha256-<hex>`), zero `manifest.json` rewrites on normal append hot paths.
   - **4 Control Verbs**: `append` (`observation` | `compaction`), `run`, `abort`, `checkout` over full-duplex JSONL RPC (`relay rpc`) or in-process Go API (`pkg/relay.Engine`).
   - **OS-Agnostic v3 `EffectiveProfile`**: SHA-256 fingerprinted `manifest.json` (provider, `modalities`, `options`, `ToolDeclaration` schemas — zero local paths or secrets) + `system.md`. Profile drift fails closed with `relay.ErrProfileMismatch` (resolved offline via `relay fork` / `relay.Fork`).
   - **Pure Effect-Yielding Loop**: On `tool_use`, Layer 0 commits the `action` and yields `turn_end(status="awaiting_tool", pending_tool_uses=[...])` without spawning OS processes.
-  - **Transport-Agnostic `StreamProvider` Seam**: Single-method `Stream(ctx, ModelRequest, onDelta) (ActionResult, error)` interface + `ProviderError` keeps `net/http`, `crypto/tls`, and vendor wire dialects completely out of Layer 0.
+  - **Pure Orthogonal Seams (`StreamProvider`, `Store`, Semantic Profile, `Opaque`)**: Single-method `StreamProvider` + `ProviderError`, causal `Store` (`*trace.Log` or zero-disk `NewMemStore`), transport-free semantic fingerprinting (`NewProfile`), and vendor-agnostic `Opaque` continuation metadata keep `net/http`, `crypto/tls`, and `os/exec` completely out of Layer 0 and `ext/driver`.
 - **Layer 1 Reusable Libraries & CLI** (`ext/` + `cmd/relay`):
   - **`ext/provider`**: 3 direct HTTP/SSE provider adapters (`anthropic`, `openai_chat`, `openai_responses`) with `tool_use` argument deltas, RFC `Retry-After` parsing, `WithTransport` / `WithHTTPClient` injection, and fail-closed malformed JSON handling.
   - **`ext/driver`**: Reusable Go turn driver over `pkg/relay` with bounded tool loops, `Retry-After` exponential backoff, single-attempt `CompactFunc` overflow recovery, non-blocking `Reset()` fence, and fail-closed `AbortPendingTools()` crash recovery.

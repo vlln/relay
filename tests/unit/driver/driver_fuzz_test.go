@@ -137,6 +137,7 @@ func FuzzDriverEventQueueCoalescing(f *testing.F) {
 		drv, _, err := driver.Open(driver.OpenOptions{
 			ProfileDir: profDir,
 			SessionDir: filepath.Join(t.TempDir(), "sess"),
+			Provider:   mustHTTPProvider(t, profDir),
 		})
 		if err != nil {
 			t.Fatal(err)

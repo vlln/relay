@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"relay/internal/kernel"
+	"relay/ext/provider"
 	"relay/internal/profile"
 )
 
@@ -98,7 +99,7 @@ type FuncSink func(kernel.Event)
 func (f FuncSink) Emit(ev kernel.Event) { f(ev) }
 
 func MakeProfile(t testing.TB, baseURL string, tools []profile.ToolDeclaration) *profile.EffectiveProfile {
-	return MakeProfileForProtocol(t, string(profile.ProtocolAnthropic), baseURL, tools)
+	return MakeProfileForProtocol(t, string(provider.ProtocolAnthropic), baseURL, tools)
 }
 
 func MakeProfileForProtocol(t testing.TB, proto, baseURL string, tools []profile.ToolDeclaration) *profile.EffectiveProfile {

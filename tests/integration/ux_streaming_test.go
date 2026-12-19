@@ -32,7 +32,7 @@ func TestUXStreamingToolArgsAndToolDelta(t *testing.T) {
 	}{
 		{
 			name:     "openai_chat",
-			protocol: profile.ProtocolOpenAIChat,
+			protocol: provider.ProtocolOpenAIChat,
 			writeCall: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, `data: {"id":"c1","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_ux","type":"function","function":{"name":"prog_tool","arguments":"{\"step\":"}}]},"finish_reason":null}]}`+"\n\n")
@@ -47,7 +47,7 @@ func TestUXStreamingToolArgsAndToolDelta(t *testing.T) {
 		},
 		{
 			name:     "openai_responses",
-			protocol: profile.ProtocolOpenAIResponses,
+			protocol: provider.ProtocolOpenAIResponses,
 			writeCall: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, `data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_ux","name":"prog_tool","arguments":""}}`+"\n\n")
@@ -63,7 +63,7 @@ func TestUXStreamingToolArgsAndToolDelta(t *testing.T) {
 		},
 		{
 			name:     "anthropic",
-			protocol: profile.ProtocolAnthropic,
+			protocol: provider.ProtocolAnthropic,
 			writeCall: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(w, `data: {"type":"message_start","message":{"id":"m1"}}`+"\n\n")

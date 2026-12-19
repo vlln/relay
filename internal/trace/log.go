@@ -52,7 +52,7 @@ type BlobRef struct {
 type Block struct {
 	Type       string         `json:"type"`
 	Text       string         `json:"text,omitempty"`
-	Signature  string         `json:"signature,omitempty"`
+	Opaque     map[string]string `json:"opaque,omitempty"`
 	ID         string         `json:"id,omitempty"`
 	Name       string         `json:"name,omitempty"`
 	Input      map[string]any `json:"input,omitempty"`
@@ -108,7 +108,7 @@ type Entry struct {
 	Ephemeral   *bool   `json:"ephemeral,omitempty"`
 	Content     []Block `json:"content,omitempty"`
 	StopReason  string  `json:"stop_reason,omitempty"`
-	ResponseID  string  `json:"response_id,omitempty"`
+	Opaque      map[string]string `json:"opaque,omitempty"`
 	Usage       *Usage  `json:"usage,omitempty"`
 	Error       *string `json:"error,omitempty"`
 	Summary     string  `json:"summary,omitempty"`

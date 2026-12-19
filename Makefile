@@ -1,8 +1,8 @@
 .PHONY: guard vet test fuzz downstream-check bench pareto test-lock tlc build build-ext cross-check all
 
 # Layer 0 Pareto complexity ratchet (raise only with explicit justification).
-L0_MAX_SLOC ?= 2600
-L0_MAX_API_CROSS ?= 124
+L0_MAX_SLOC ?= 2850
+L0_MAX_API_CROSS ?= 143
 VERSION ?= 3.0.0-dev
 LDFLAGS ?= -X relay/ext/toolhost.Version=$(VERSION)
 
@@ -10,7 +10,7 @@ guard:
 	@! grep -q '^require' go.mod || (echo "ERROR: go.mod must have zero third-party dependencies" && exit 1)
 	@test -z "$$(find cmd ext internal pkg -name '*_test.go' 2>/dev/null)" || (echo "ERROR: *_test.go must live under tests/" && exit 1)
 	@! grep -rn '"os/exec"' internal/ || (echo "ERROR: os/exec is forbidden in Layer 0 Core" && exit 1)
-	@! grep -rn '"net/http"' internal/ pkg/ || (echo "ERROR: net/http is forbidden in Layer 0 Core" && exit 1)
+	@! grep -rn '"net/http"' internal/ pkg/ ext/driver/ || (echo "ERROR: net/http is forbidden in Layer 0 Core and ext/driver" && exit 1)
 	@! grep -rnE '"\.\./\.\./' tests/ --include='*.go' || (echo "ERROR: hardcoded ../../ paths forbidden in tests/; use testutil.BuildBinary or testutil.RepoRoot()" && exit 1)
 	@for d in tests/*/; do base=$$(basename "$$d"); case "$$base" in unit|integration|conformance|verification|bench|testutil) ;; *) echo "ERROR: invalid tests/ subdir: $$base" && exit 1;; esac; done
 	@for d in tests/unit/*/; do b=$$(basename "$$d"); m=$$(echo "$$b" | tr '_' '-'); [ "$$b" = "pkg_relay" ] && m="pkg/relay"; [ -d "internal/$$m" ] || [ -d "ext/$$m" ] || [ -d "$$m" ] || (echo "ERROR: tests/unit/$$b has no matching module" && exit 1); done

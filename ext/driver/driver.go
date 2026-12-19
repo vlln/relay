@@ -18,7 +18,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"relay/ext/provider"
 	"relay/pkg/relay"
 )
 
@@ -61,7 +60,10 @@ func (p RetryPolicy) Normalized() (maxRetries int, baseDelay, maxDelay time.Dura
 type OpenOptions struct {
 	ProfileDir string
 	SessionDir string
-	Provider   relay.StreamProvider // optional; defaults to ext/provider.NewClientFromProfileDir(ProfileDir)
+	Profile    *relay.Profile       // optional; overrides ProfileDir when set
+	Store      relay.Store          // optional; overrides SessionDir when set
+	InMemory   bool                 // optional; uses zero-disk MemStore when Store and SessionDir are empty
+	Provider   relay.StreamProvider // model transport implementation (e.g. ext/provider.NewClientFromProfileDir)
 	Tools      ToolExecutor
 	Compact    CompactFunc
 	Retry      RetryPolicy
@@ -131,19 +133,14 @@ type Driver struct {
 
 // Open opens a Layer 0 Engine and wraps it in a Layer 1 Driver.
 func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
-	prov := opts.Provider
-	if prov == nil {
-		var perr error
-		prov, perr = provider.NewClientFromProfileDir(opts.ProfileDir)
-		if perr != nil {
-			return nil, relay.ReadyInfo{}, perr
-		}
-	}
 	d := &Driver{tools: opts.Tools, compact: opts.Compact, retry: opts.Retry}
 	eng, ready, err := relay.Open(relay.OpenOptions{
 		ProfileDir: opts.ProfileDir,
 		SessionDir: opts.SessionDir,
-		Provider:   prov,
+		Profile:    opts.Profile,
+		Store:      opts.Store,
+		InMemory:   opts.InMemory,
+		Provider:   opts.Provider,
 		Egress:     relay.SinkFunc(d.onEvent),
 	})
 	if err != nil {

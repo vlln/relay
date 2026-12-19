@@ -239,8 +239,8 @@ func TestPkgRelayReadViewsAndFork(t *testing.T) {
 	}
 	for _, e := range engB.ActivePath() {
 		for _, b := range e.Content {
-			if b.Type == "thinking" && b.Signature != "" {
-				t.Fatalf("expected thinking signature to be stripped on Fork, got %q", b.Signature)
+			if b.Type == "thinking" && len(b.Opaque) > 0 {
+				t.Fatalf("expected thinking opaque metadata to be stripped on Fork, got %v", b.Opaque)
 			}
 		}
 	}

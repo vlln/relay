@@ -300,7 +300,7 @@ type ForkResult struct {
 
 // Fork creates a new immutable session directory by copying PathToRoot(targetID) from srcPath
 // into dstSessionDir bound to newProfileDir, hardlinking (or copying) referenced CAS blobs.
-func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingSignatures bool) (ForkResult, error) {
+func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripOpaque bool) (ForkResult, error) {
 	srcLog, err := Open(srcPath)
 	if err != nil {
 		return ForkResult{}, fmt.Errorf("open source trace: %w", err)
@@ -337,8 +337,8 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingS
 		if len(ne.Content) > 0 {
 			cleaned := make([]Block, len(ne.Content))
 			for i, b := range ne.Content {
-				if stripThinkingSignatures && ne.Type == TypeAction && b.Type == BlockThinking {
-					b.Signature = ""
+				if stripOpaque && ne.Type == TypeAction {
+					b.Opaque = nil
 				}
 				if b.BlobRef != nil && b.BlobRef.SHA256 != "" {
 					neededBlobs[b.BlobRef.SHA256] = true
@@ -346,6 +346,9 @@ func Fork(srcPath, dstSessionDir, targetID, newProfileDir string, stripThinkingS
 				cleaned[i] = b
 			}
 			ne.Content = cleaned
+		}
+		if stripOpaque && ne.Type == TypeAction {
+			ne.Opaque = nil
 		}
 		copied = append(copied, ne)
 		lastNewID = ne.ID

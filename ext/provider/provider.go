@@ -20,6 +20,12 @@ import (
 	"relay/pkg/relay"
 )
 
+const (
+	ProtocolAnthropic       = "anthropic"
+	ProtocolOpenAIChat      = "openai_chat"
+	ProtocolOpenAIResponses = "openai_responses"
+)
+
 type Delta = relay.Delta
 type ActionResult = relay.ActionResult
 
@@ -101,9 +107,24 @@ func NewClient(prof *profile.EffectiveProfile, opts ...ClientOption) *Client {
 
 // NewClientFromProfileDir loads a frozen EffectiveProfile directory and constructs
 // the matching Layer 1 HTTP/SSE StreamProvider.
+func validateHTTPConfig(cfg profile.ProviderConfig) error {
+	switch cfg.Protocol {
+	case ProtocolAnthropic, ProtocolOpenAIChat, ProtocolOpenAIResponses:
+	default:
+		return fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)
+	}
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		return fmt.Errorf("provider.base_url is required")
+	}
+	return nil
+}
+
 func NewClientFromProfileDir(profileDir string, opts ...ClientOption) (*Client, error) {
 	prof, err := profile.Load(profileDir)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateHTTPConfig(prof.Manifest.Provider); err != nil {
 		return nil, err
 	}
 	return NewClient(prof, opts...), nil
@@ -117,12 +138,15 @@ func (c *Client) apiKey() string {
 }
 
 func (c *Client) Stream(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
+	if err := validateHTTPConfig(c.cfg); err != nil {
+		return ActionResult{}, err
+	}
 	switch c.cfg.Protocol {
-	case profile.ProtocolAnthropic:
+	case ProtocolAnthropic:
 		return c.streamAnthropic(ctx, req, onDelta)
-	case profile.ProtocolOpenAIChat:
+	case ProtocolOpenAIChat:
 		return c.streamOpenAIChat(ctx, req, onDelta)
-	case profile.ProtocolOpenAIResponses:
+	case ProtocolOpenAIResponses:
 		return c.streamOpenAIResponses(ctx, req, onDelta)
 	default:
 		return ActionResult{}, fmt.Errorf("unsupported protocol %q", c.cfg.Protocol)

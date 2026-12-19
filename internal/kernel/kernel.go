@@ -38,7 +38,7 @@ type Delta struct {
 type ActionResult struct {
 	Content    []Block
 	StopReason string
-	ResponseID string
+	Opaque     map[string]string
 	Usage      *Usage
 }
 
@@ -85,7 +85,7 @@ type EgressSink interface {
 
 type Kernel struct {
 	Profile  *profile.EffectiveProfile
-	Log      *trace.Log
+	Log      trace.Store
 	Provider StreamProvider
 	Egress   EgressSink
 
@@ -99,7 +99,7 @@ type Kernel struct {
 	pump          *egressPump
 }
 
-func New(prof *profile.EffectiveProfile, log *trace.Log, prov StreamProvider, egress EgressSink) *Kernel {
+func New(prof *profile.EffectiveProfile, log trace.Store, prov StreamProvider, egress EgressSink) *Kernel {
 	return &Kernel{Profile: prof, Log: log, Provider: prov, Egress: egress}
 }
 
@@ -358,7 +358,7 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		}
 
 		committed, err := k.Log.Append(trace.Entry{
-			Type: trace.TypeAction, Content: res.Content, StopReason: res.StopReason, ResponseID: res.ResponseID, Usage: res.Usage,
+			Type: trace.TypeAction, Content: res.Content, StopReason: res.StopReason, Opaque: res.Opaque, Usage: res.Usage,
 		})
 		if err != nil {
 			k.emit(Event{Type: "error", Code: "storage_error", Message: err.Error()})

@@ -26,10 +26,11 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 			case trace.BlockThinking:
 				// Anthropic requires a valid cryptographic signature on thinking blocks;
 				// omit unsigned thinking blocks (e.g. stripped during relay fork).
-				if b.Signature == "" {
+				sig := b.Opaque["signature"]
+				if sig == "" {
 					continue
 				}
-				blocks = append(blocks, map[string]any{"type": "thinking", "thinking": b.Text, "signature": b.Signature})
+				blocks = append(blocks, map[string]any{"type": "thinking", "thinking": b.Text, "signature": sig})
 			case trace.BlockToolUse:
 				inp := b.Input
 				if inp == nil {
@@ -109,7 +110,12 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 		switch t, _ := ev["type"].(string); t {
 		case "message_start":
 			if msg, ok := ev["message"].(map[string]any); ok {
-				result.ResponseID, _ = msg["id"].(string)
+				if id, _ := msg["id"].(string); id != "" {
+					if result.Opaque == nil {
+						result.Opaque = map[string]string{}
+					}
+					result.Opaque["response_id"] = id
+				}
 				if u, ok := msg["usage"].(map[string]any); ok {
 					usage.Input, usage.CacheRead, usage.CacheWrite = intFromAny(u["input_tokens"]), intFromAny(u["cache_read_input_tokens"]), intFromAny(u["cache_creation_input_tokens"])
 					hasUsage = true
@@ -149,7 +155,10 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 				emitDelta(onDelta, idx, trace.BlockThinking, txt)
 			case "signature_delta":
 				sig, _ := d["signature"].(string)
-				b.Signature += sig
+				if b.Opaque == nil {
+					b.Opaque = map[string]string{}
+				}
+				b.Opaque["signature"] += sig
 			case "input_json_delta":
 				pj, _ := d["partial_json"].(string)
 				jsonBufs[idx] += pj

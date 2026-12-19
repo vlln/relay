@@ -207,7 +207,10 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 			return fmt.Errorf("openai_chat SSE JSON: %w", err)
 		}
 		if id, ok := chunk["id"].(string); ok && id != "" {
-			result.ResponseID = id
+			if result.Opaque == nil {
+				result.Opaque = map[string]string{}
+			}
+			result.Opaque["response_id"] = id
 		}
 		if u, ok := chunk["usage"].(map[string]any); ok {
 			result.Usage = openAIUsage(u, "prompt_tokens", "completion_tokens")
@@ -420,7 +423,12 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 		case "response.completed":
 			sawCompleted = true
 			if r, ok := ev["response"].(map[string]any); ok {
-				result.ResponseID, _ = r["id"].(string)
+				if id, _ := r["id"].(string); id != "" {
+					if result.Opaque == nil {
+						result.Opaque = map[string]string{}
+					}
+					result.Opaque["response_id"] = id
+				}
 				result.StopReason, _ = r["status"].(string)
 				if u, ok := r["usage"].(map[string]any); ok {
 					result.Usage = openAIUsage(u, "input_tokens", "output_tokens")
@@ -454,7 +462,12 @@ func parseOpenAIChatJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error)
 		return ActionResult{}, err
 	}
 	result := ActionResult{Usage: openAIUsage(asMap(doc["usage"]), "prompt_tokens", "completion_tokens")}
-	result.ResponseID, _ = doc["id"].(string)
+	if id, _ := doc["id"].(string); id != "" {
+		if result.Opaque == nil {
+			result.Opaque = map[string]string{}
+		}
+		result.Opaque["response_id"] = id
+	}
 	choices, _ := doc["choices"].([]any)
 	if len(choices) == 0 {
 		return result, nil
@@ -491,7 +504,12 @@ func parseOpenAIResponsesJSON(r io.Reader, onDelta func(Delta)) (ActionResult, e
 		return ActionResult{}, err
 	}
 	result := ActionResult{Usage: openAIUsage(asMap(doc["usage"]), "input_tokens", "output_tokens")}
-	result.ResponseID, _ = doc["id"].(string)
+	if id, _ := doc["id"].(string); id != "" {
+		if result.Opaque == nil {
+			result.Opaque = map[string]string{}
+		}
+		result.Opaque["response_id"] = id
+	}
 	result.StopReason, _ = doc["status"].(string)
 	items, _ := doc["output"].([]any)
 	fcIdx := 0

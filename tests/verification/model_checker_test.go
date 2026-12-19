@@ -102,7 +102,7 @@ func TestLayer0StatefulModelChecker(t *testing.T) {
 	defer srv.Close()
 
 	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op", Description: "op"}})
-	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
+	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
 	eventsPath := filepath.Join(t.TempDir(), "events.jsonl")
 
 	openKernel := func() (*trace.Log, *kernel.Kernel, chan kernel.Event) {
@@ -407,7 +407,7 @@ func TestCounterexample_CrossBranchMailboxLeakOnCheckout(t *testing.T) {
 	defer srv.Close()
 
 	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
-	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
+	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx1", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +466,7 @@ func TestCounterexample_IdleAppendBeforeToolResultPreservesFIFOAndToolResult(t *
 	defer srv.Close()
 
 	prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{{Name: "op"}})
-	prof.Manifest.Provider.Protocol = profile.ProtocolOpenAIChat
+	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
 	log, err := trace.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "cx2", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
