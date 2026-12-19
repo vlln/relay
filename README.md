@@ -4,25 +4,34 @@
   | '__| / _ \| |/ _` | | | |     The SQLite of AI Agents.
   | |   |  __/| | (_| | |_| |     1,209-line, zero-dependency, TLA+-verified Go microkernel.
   |_|    \___||_|\__,_|\__, |
-                       |___/      make build   # 7.73 MiB 9-in-1 static binary
+                       |___/      make build   # 7.69 MiB 9-in-1 static binary
 ```
 
 # relay
 
-**relay** is an embeddable, deterministic AI agent microkernel written in pure Go with **zero third-party dependencies**. Embed the 1,209-line Layer 0 core directly into your Go service or WebAssembly runtime, layer on the reusable `ext/driver` turn engine, or ship the single **7.73 MiB** BusyBox binary containing the core, MCP/ACP bridges, and five built-in tools.
+**relay** is an embeddable, deterministic AI agent microkernel written in pure Go with **zero third-party dependencies**. Embed the 1,209-line Layer 0 core directly into your Go service or WebAssembly runtime, layer on the reusable `ext/driver` turn engine, or ship the single **7.69 MiB** static BusyBox binary containing the core, MCP/ACP bridges, and five built-in tools.
 
 Unlike chat-array frameworks or monolithic CLI products, relay models every session as a **Git-style multi-branch causal DAG** on disk—lossless `checkout` branching, content-addressed blobs, tear-safe power-loss recovery, and pure-function prompt projection whose invariants are verified by TLA+ model checking and live Go trace replay.
 
 ## By the numbers
 
-Every metric below is measured directly on the current tree (`make guard vet test fuzz tlc` and `tests/bench`):
+Every metric below comes from the checked-in suite (`make guard vet test fuzz tlc` and [`benchmarks/evidence/REPORT.md`](benchmarks/evidence/REPORT.md), raw JSON in [`benchmarks/evidence/latest.json`](benchmarks/evidence/latest.json)) measured on `Intel(R) Xeon(R) 6985P-C` (2 vCPU, `7.76 GiB` RAM, `Linux 6.12.117+ x86_64`, `xfs`, `go1.27.5`, `node v24.24.0`):
 
 - **Layer 0 core**: **1,209 SLOC** (`4,616 bytes` LZMA-compressed AST, `41` narrow-waist symbols), CI-ratcheted at `<= 1,230 SLOC`. Zero `os`, `syscall`, `net/http`, `os/exec`, `time`, or `crypto/rand` imports—compiles natively to `GOOS=js GOARCH=wasm`.
-- **Single-binary footprint**: **7.73 MiB** (`8,110,343 bytes`, `-trimpath -ldflags="-s -w"`) bundles all **9 binaries** into one BusyBox multicall executable: `relay` core + `relay-tool-{shell,fs,pty,subagent,web}` + `relay-compact` + `relay-mcp` + `relay-acp`. Embedding Layer 0 into an existing Go host adds `< 200 KB`.
-- **$N = 10^6$ session scale** (1,000,000-entry compacted log on disk, Linux amd64):
-  - **Cold `Open()`**: **0.25 ms** (`251.9 µs/op`, `86 KB`, `119 allocs`) via $O(k)$ reverse tail scan—independent of total log length.
-  - **Compacted `Project()`**: **15.4 µs** (`9.8 KB`, `18 allocs`)—flat from $N = 100$ (`17.9 µs`) to $N = 10^6$ (`15.4 µs`).
-  - **Hot `Append()`** (with `fdatasync`): **~102 µs** (`6.5 KB`, `27 allocs`), zero `manifest.json` rewrites on the append hot path.
+- **Single static binary**: **7.69 MiB** (`8,061,088 bytes`, `CGO_ENABLED=0 -trimpath -ldflags="-s -w"`, 1 file, 0 deps) bundles all **9 binaries** into one BusyBox multicall executable: `relay` core + `relay-tool-{shell,fs,pty,subagent,web}` + `relay-compact` + `relay-mcp` + `relay-acp`. Embedding Layer 0 into an existing Go host adds `< 200 KB`.
+- **Cross-harness startup & footprint** (`--version` p50, `n=15`, total installed closure incl. runtime):
+  - `relay` (`3.0.0-dev`): **1.947 ms** (`9.62 MiB` peak RSS), **7.69 MiB** (`1` file).
+  - `fx` (`0.0.21`, Zig static): **0.344 ms** (`9.62 MiB` peak RSS), **17.55 MiB** (`1` file).
+  - `dsh` (`0.3.0-rc.4`, Node): **104.523 ms** (`62.07 MiB` peak RSS), **826.56 MiB** (`43,437` files incl. Node).
+  - `pi` (`0.73.1`, Node): **612.779 ms** (`148.70 MiB` peak RSS), **263.07 MiB** (`19,659` files incl. Node).
+- **$N = 10^6$ session scale** (`226.72 MiB` compacted log, active tail = `50`):
+  - **Cold `Open()`**: **0.176 ms** warm cache / **0.289 ms** `posix_fadvise`-evicted—flat from $N = 100$ (`0.293 ms` evicted) to $N = 10^6$ (`0.289 ms`). For comparison on the same host, `dsh` (`zstd` full read) takes `4,937.689 ms` evicted at $N = 10^6$, and `pi` times out past `60 s` (uncompacted worst-case `relay` is `2,551.933 ms` evicted / `1,593.87 MiB` HeapAlloc).
+  - **Compacted `Project()`**: **0.010 ms** (`49` projected messages).
+  - **Durable `Append()`** (`fdatasync`): **1.995 ms** p50 (`0` `manifest.json` rewrites on the append hot path).
+  - **Zero-copy branch (`Checkout` + `Append`)**: **7.666 ms** (`N = 100`) to **9.449 ms** (`N = 10^6`), constant **335 B** disk delta (vs. `pi` standalone `createBranchedSession` at $N = 10^5$: `1,007.863 ms` / `41.98 MiB`).
+- **Large payloads & crash recovery**:
+  - **128 KiB `BlockToolResult` CAS offload**: **4.956 ms**, **601 B** log delta (`131,673 B` total incl. blob).
+  - **Torn-tail recovery ($N = 10,000$)**: `auto_repaired_and_appended` in **43.04 ms** (`10,001 / 10,001` entries intact); `dsh` also auto-repairs (`58.74 ms`, `10,017 / 10,017`), whereas `pi` `0.73.1` leaves the torn line un-truncated and loses the fused append (`10,000 / 10,001`).
 - **Formal & fuzz verification**: **1,631,872 distinct states** exhaustively checked in `kernel.tla` (`0` errors) + **4 planted invariant-violating mutants** verified rejected by TLC + **14-step live Go execution trace** replayed against `kernel.tla` + **11 native Go fuzzers** (including `MemStore` vs. disk differential equivalence and torn-tail crash fuzzing) + `-race` across every package.
 
 ## Embed in 20 lines of Go
@@ -59,7 +68,7 @@ _, _, _ = drv.Engine().Checkout(&earlierEntryID)
 ## Quick start
 
 ```bash
-# Build the unified 7.73 MiB 9-in-1 BusyBox binary (plus bin/ symlinks)
+# Build the unified 7.69 MiB 9-in-1 static BusyBox binary (plus bin/ symlinks)
 make build build-ext
 
 # 1. Compile a frozen, OS-agnostic v3 EffectiveProfile
@@ -87,7 +96,7 @@ make build build-ext
 Each layer owns its own framing and treats adjacent layers as opaque:
 
 ```
-Layer 2 — External Hosts & Outer Kit (dispatched from the single 7.73 MiB BusyBox binary)
+Layer 2 — External Hosts & Outer Kit (dispatched from the single 7.69 MiB BusyBox binary)
           IDE/editor bridge (`relay-acp`), MCP bridge (`relay-mcp`), compactor (`relay-compact`),
           tool applets (`relay-tool-{shell,fs,pty,subagent,web}`), or your own host app
   │
@@ -112,8 +121,9 @@ To keep Layer 0 Kolmogorov-minimal and `go.mod` at **0 third-party dependencies*
 - **No built-in permission UI or policy engine**: Layer 0 has no concept of permissions; Layer 1 exposes `ApprovalFunc` hooks; approval UX belongs in Layer 2 hosts.
 - **No opinionated host orchestration in Layer 0**: Key pools, provider fallback routing, memory systems, and spend limits belong in Layer 1/2 hosts.
 
-## Specifications & verification
+## Specifications, benchmarks & verification
 
+- [Empirical Benchmark Report](benchmarks/evidence/REPORT.md) · [Raw Evidence JSON](benchmarks/evidence/latest.json) · [Harness README](benchmarks/README.md)
 - [Kernel Model & Invariants](docs/spec/01-kernel-model.md)
 - [Wire Protocols & Data Contracts](docs/spec/02-wire-and-trace.md)
 - [Binary Layout, Runtime & Verification](docs/spec/03-binary-and-ecosystem.md)
