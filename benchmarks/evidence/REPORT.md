@@ -4,7 +4,7 @@
 
 ## 1. Measurement Host & Toolchains
 
-- **Captured (UTC)**: `2026-12-19T14:30:47Z`
+- **Captured (UTC)**: `2026-12-19T14:47:32Z`
 - **CPU**: `Intel(R) Xeon(R) 6985P-C` (2 logical cores)
 - **Memory**: `7.76 GiB`
 - **OS / Kernel**: `Linux 6.12.117+ (x86_64)`
@@ -13,7 +13,10 @@
 
 ## 2. Pinned Target Manifest
 
-- **Relay (`relay`)**: Go, observed `relay 3.0.0-dev`, pinned `ceb26412241f5a3328d4df97a8001d871da4bc24`, runtime `none`, storage engine: ext/store (append-only JSONL branch log + O(tail) compaction tail reader).
+- **Relay (`relay`)**: Go, observed `relay 3.0.0-dev`, pinned `4120aa8f79b2d9ad6a1597b356a35b454a053372` (working tree dirty), runtime `none`, storage engine: ext/store (append-only JSONL branch log + O(tail) compaction tail reader).
+- **Vercel fx (`fx`)**: Zig, observed `0.0.21`, pinned `a34b7c700de90d2aa019d1377809cd10994cd26a`, runtime `none`, storage engine: native schema-v3 projected session.json + events.jsonl + commit watermark.
+- **Pi Coding Agent (`pi`)**: TypeScript (Node.js), observed `0.73.1`, pinned `0.73.1`, runtime `node v24.24.0`, storage engine: SessionManager (JSONL parentId tree + compaction entry).
+- **DeepSeek Harness (dsh) (`dsh`)**: TypeScript (Node.js), observed `0.3.0-rc.4`, pinned `0.3.0-rc.4`, runtime `node v24.24.0`, storage engine: @deepseek-ai/dsh-session-persistence-jsonl (checksummed zstd / plain JSONL generations).
 
 ## 3. Canonical Workload Construction
 
@@ -28,42 +31,97 @@ All session-scaling fixtures are deterministically generated from `benchmarks/co
 
 - **Relay (`single_static_binary`)**: installed closure 7.69 MiB (8,061,088 B) across `1` files; runtime binary 0.00 MiB (0 B); total with runtime 7.69 MiB (8,061,088 B); `0` direct deps / `0` transitive packages.
   - Layer 0 pure deterministic kernel: `1,209` SLOC (zero OS/network/time/rand imports).
+- **Vercel fx (`single_static_binary`)**: installed closure 17.55 MiB (18,405,032 B) across `1` files; runtime binary 0.00 MiB (0 B); total with runtime 17.55 MiB (18,405,032 B); `0` direct deps / `0` transitive packages.
+- **Pi Coding Agent (`npm_package_tree_plus_node_runtime`)**: installed closure 142.00 MiB (148,893,135 B) across `19,659` files; runtime binary 121.07 MiB (126,954,960 B); total with runtime 263.07 MiB (275,848,095 B); `21` direct deps / `196` transitive packages.
+- **DeepSeek Harness (dsh) (`npm_package_tree_plus_node_runtime`)**: installed closure 705.48 MiB (739,751,562 B) across `43,437` files; runtime binary 121.07 MiB (126,954,960 B); total with runtime 826.56 MiB (866,706,522 B); `98` direct deps / `737` transitive packages.
 
 ## 5. CLI Process Startup Latency & Peak RSS
 
 Measured with `os.wait4()` (`ru_maxrss` in KiB) and `time.perf_counter_ns()` after 2 warmup runs on warm OS page cache.
 
 ### Relay (`relay 3.0.0-dev`)
-- `--version`: p50 1.938 ms (min 1.678, p95 2.082, iqr 0.153, n=15), Peak RSS p50 9.62 MiB (max 9.62 MiB)
-- `--help`: p50 1.929 ms (min 1.549, p95 2.332, iqr 0.278, n=15), Peak RSS p50 9.62 MiB (max 9.62 MiB)
+- `--version`: p50 1.947 ms (min 1.665, p95 2.203, iqr 0.188, n=15), Peak RSS p50 9.62 MiB (max 9.62 MiB)
+- `--help`: p50 1.814 ms (min 1.546, p95 1.961, iqr 0.172, n=15), Peak RSS p50 9.62 MiB (max 9.62 MiB)
+
+### Vercel fx (`0.0.21`)
+- `--version`: p50 0.344 ms (min 0.290, p95 0.565, iqr 0.036, n=15), Peak RSS p50 9.62 MiB (max 9.62 MiB)
+- `--help`: p50 0.220 ms (min 0.203, p95 0.295, iqr 0.038, n=15), Peak RSS p50 9.62 MiB (max 9.62 MiB)
+
+### Pi Coding Agent (`0.73.1`)
+- `--version`: p50 612.779 ms (min 591.735, p95 687.554, iqr 31.298, n=15), Peak RSS p50 148.70 MiB (max 149.61 MiB)
+- `--help`: p50 627.732 ms (min 604.509, p95 707.517, iqr 11.375, n=15), Peak RSS p50 150.32 MiB (max 150.92 MiB)
+
+### DeepSeek Harness (dsh) (`0.3.0-rc.4`)
+- `--version`: p50 104.523 ms (min 97.052, p95 111.926, iqr 4.722, n=15), Peak RSS p50 62.07 MiB (max 62.27 MiB)
+- `--help`: p50 102.635 ms (min 98.366, p95 110.935, iqr 3.520, n=15), Peak RSS p50 62.03 MiB (max 62.48 MiB)
 
 ## 6. Session Storage & Scaling ($N = 10^2 \dots 10^6$)
 
 ### Relay — ext/store (append-only JSONL branch log + O(tail) compaction tail reader)
 - Append durability semantics: durably synced (`fdatasync`/`fsync`).
 - **Compacted (active tail = 50)**:
-  - **N = 100** (log 0.02 MiB (23,612 B), projected `49` msgs): Cold Open (warm cache) p50 0.191 ms (min 0.173, p95 0.226, iqr 0.018, n=10); Cold Open (`fadvise` evicted) p50 0.253 ms (min 0.220, p95 0.412, iqr 0.033, n=10); Project p50 0.020 ms (min 0.011, p95 0.137, iqr 0.019, n=15); Durable Append p50 1.901 ms (min 1.693, p95 2.090, iqr 0.171, n=15); HeapAlloc `0.33 MiB`.
-  - **N = 10,000** (log 2.26 MiB (2,372,283 B), projected `49` msgs): Cold Open (warm cache) p50 0.175 ms (min 0.155, p95 0.628, iqr 0.079, n=10); Cold Open (`fadvise` evicted) p50 0.251 ms (min 0.180, p95 0.422, iqr 0.034, n=10); Project p50 0.012 ms (min 0.007, p95 0.026, iqr 0.012, n=15); Durable Append p50 1.895 ms (min 1.755, p95 2.262, iqr 0.306, n=15); HeapAlloc `9.53 MiB`.
-  - **N = 100,000** (log 22.65 MiB (23,747,842 B), projected `49` msgs): Cold Open (warm cache) p50 0.170 ms (min 0.156, p95 0.186, iqr 0.015, n=5); Cold Open (`fadvise` evicted) p50 0.290 ms (min 0.185, p95 0.513, iqr 0.311, n=5); Project p50 0.008 ms (min 0.007, p95 0.086, iqr 0.004, n=15); Durable Append p50 1.910 ms (min 1.736, p95 2.394, iqr 0.092, n=15); HeapAlloc `1.85 MiB`.
-  - **N = 1,000,000** (log 226.72 MiB (237,729,689 B), projected `49` msgs): Cold Open (warm cache) p50 0.150 ms (min 0.141, p95 0.170, iqr 0.002, n=5); Cold Open (`fadvise` evicted) p50 0.162 ms (min 0.139, p95 0.454, iqr 0.019, n=5); Project p50 0.007 ms (min 0.006, p95 0.015, iqr 0.002, n=15); Durable Append p50 2.332 ms (min 2.135, p95 2.655, iqr 0.204, n=15); HeapAlloc `2.77 MiB`.
+  - **N = 100** (log 0.02 MiB (23,612 B), projected `49` msgs): Cold Open (warm cache) p50 0.190 ms (min 0.183, p95 0.238, iqr 0.021, n=10); Cold Open (`fadvise` evicted) p50 0.293 ms (min 0.247, p95 0.521, iqr 0.037, n=10); Project p50 0.024 ms (min 0.018, p95 0.382, iqr 0.013, n=15); Durable Append p50 1.850 ms (min 1.468, p95 2.043, iqr 0.124, n=15); HeapAlloc `0.41 MiB`.
+  - **N = 10,000** (log 2.26 MiB (2,372,283 B), projected `49` msgs): Cold Open (warm cache) p50 0.181 ms (min 0.150, p95 0.626, iqr 0.069, n=10); Cold Open (`fadvise` evicted) p50 0.298 ms (min 0.266, p95 0.584, iqr 0.120, n=10); Project p50 0.010 ms (min 0.007, p95 0.043, iqr 0.007, n=15); Durable Append p50 1.927 ms (min 1.670, p95 2.217, iqr 0.083, n=15); HeapAlloc `11.77 MiB`.
+  - **N = 100,000** (log 22.65 MiB (23,747,842 B), projected `49` msgs): Cold Open (warm cache) p50 0.230 ms (min 0.173, p95 0.469, iqr 0.051, n=5); Cold Open (`fadvise` evicted) p50 0.289 ms (min 0.252, p95 0.669, iqr 0.032, n=5); Project p50 0.008 ms (min 0.006, p95 0.028, iqr 0.002, n=15); Durable Append p50 2.402 ms (min 2.132, p95 2.845, iqr 0.143, n=15); HeapAlloc `1.19 MiB`.
+  - **N = 1,000,000** (log 226.72 MiB (237,729,689 B), projected `49` msgs): Cold Open (warm cache) p50 0.176 ms (min 0.161, p95 0.405, iqr 0.022, n=5); Cold Open (`fadvise` evicted) p50 0.289 ms (min 0.239, p95 0.681, iqr 0.009, n=5); Project p50 0.010 ms (min 0.008, p95 0.024, iqr 0.002, n=15); Durable Append p50 1.995 ms (min 1.732, p95 2.606, iqr 0.289, n=15); HeapAlloc `0.84 MiB`.
 - **Uncompacted Worst-Case (full history replay, no compaction record)**:
-  - **N = 100** (log 0.02 MiB (23,678 B), projected `100` msgs): Cold Open (warm cache) p50 0.202 ms (min 0.183, p95 0.217, iqr 0.012, n=10); Cold Open (`fadvise` evicted) p50 0.258 ms (min 0.232, p95 0.482, iqr 0.022, n=10); Project p50 0.066 ms (min 0.030, p95 0.199, iqr 0.047, n=15); HeapAlloc `0.64 MiB`.
-  - **N = 10,000** (log 2.26 MiB (2,372,347 B), projected `10000` msgs): Cold Open (warm cache) p50 37.304 ms (min 36.480, p95 39.378, iqr 1.681, n=10); Cold Open (`fadvise` evicted) p50 41.363 ms (min 37.879, p95 42.338, iqr 0.849, n=10); Project p50 5.601 ms (min 2.353, p95 11.550, iqr 3.415, n=15); HeapAlloc `11.70 MiB`.
-  - **N = 100,000** (log 22.65 MiB (23,747,905 B), projected `100000` msgs): Cold Open (warm cache) p50 221.887 ms (min 220.530, p95 247.671, iqr 5.838, n=5); Cold Open (`fadvise` evicted) p50 257.837 ms (min 212.981, p95 271.580, iqr 34.235, n=5); Project p50 51.291 ms (min 31.585, p95 147.286, iqr 19.484, n=15); HeapAlloc `114.00 MiB`.
-  - **N = 1,000,000** (log 226.72 MiB (237,729,751 B), projected `1000000` msgs): Cold Open (warm cache) p50 2255.757 ms (min 2011.000, p95 2511.256, iqr 314.977, n=5); Cold Open (`fadvise` evicted) p50 2470.948 ms (min 2019.358, p95 3160.951, iqr 141.569, n=5); Project p50 496.878 ms (min 365.283, p95 1502.519, iqr 223.861, n=15); HeapAlloc `1674.09 MiB`.
+  - **N = 100** (log 0.02 MiB (23,678 B), projected `100` msgs): Cold Open (warm cache) p50 0.202 ms (min 0.181, p95 0.229, iqr 0.016, n=10); Cold Open (`fadvise` evicted) p50 0.280 ms (min 0.249, p95 0.489, iqr 0.025, n=10); Project p50 0.037 ms (min 0.025, p95 0.384, iqr 0.017, n=15); HeapAlloc `0.69 MiB`.
+  - **N = 10,000** (log 2.26 MiB (2,372,347 B), projected `10000` msgs): Cold Open (warm cache) p50 34.549 ms (min 33.729, p95 35.579, iqr 1.276, n=10); Cold Open (`fadvise` evicted) p50 40.885 ms (min 34.980, p95 42.207, iqr 1.701, n=10); Project p50 2.969 ms (min 1.289, p95 5.449, iqr 1.637, n=15); HeapAlloc `20.93 MiB`.
+  - **N = 100,000** (log 22.65 MiB (23,747,905 B), projected `100000` msgs): Cold Open (warm cache) p50 204.027 ms (min 200.779, p95 207.783, iqr 3.862, n=5); Cold Open (`fadvise` evicted) p50 206.939 ms (min 205.992, p95 248.640, iqr 2.706, n=5); Project p50 47.579 ms (min 33.792, p95 70.238, iqr 10.105, n=15); HeapAlloc `113.35 MiB`.
+  - **N = 1,000,000** (log 226.72 MiB (237,729,751 B), projected `1000000` msgs): Cold Open (warm cache) p50 2307.140 ms (min 2208.714, p95 2367.315, iqr 112.305, n=5); Cold Open (`fadvise` evicted) p50 2551.933 ms (min 2220.791, p95 2806.027, iqr 241.026, n=5); Project p50 569.210 ms (min 357.312, p95 1506.875, iqr 285.397, n=15); HeapAlloc `1593.87 MiB`.
+
+### Vercel fx — native schema-v3 projected session.json + events.jsonl + commit watermark
+- **N = 100** (sparse `events.jsonl` 0.02 MiB (24,000 B)): `fx sessions` (projected schema-v3) p50 0.529 ms (min 0.499, p95 0.567, iqr 0.027, n=7), Peak RSS p50 9.62 MiB (max 9.62 MiB).
+- **N = 10,000** (sparse `events.jsonl` 2.29 MiB (2,400,000 B)): `fx sessions` (projected schema-v3) p50 0.518 ms (min 0.488, p95 0.629, iqr 0.039, n=7), Peak RSS p50 9.62 MiB (max 9.62 MiB).
+- **N = 100,000** (sparse `events.jsonl` 22.89 MiB (24,000,000 B)): `fx sessions` (projected schema-v3) p50 0.512 ms (min 0.476, p95 0.733, iqr 0.029, n=7), Peak RSS p50 9.62 MiB (max 9.62 MiB).
+- **N = 1,000,000** (sparse `events.jsonl` 228.88 MiB (240,000,000 B)): `fx sessions` (projected schema-v3) p50 0.525 ms (min 0.471, p95 0.561, iqr 0.055, n=7), Peak RSS p50 9.62 MiB (max 9.62 MiB).
+- Note: `fx` ships as a standalone CLI binary without a public embeddable library API for raw in-process Open/Project/Append/Fork microbenchmarks.
+
+### Pi Coding Agent — SessionManager (JSONL parentId tree + compaction entry)
+- Append durability semantics: buffered OS write (no `fsync` per append).
+- **Compacted (active tail = 50)**:
+  - **N = 100** (log 0.04 MiB (43,787 B), projected `50` msgs): Cold Open (warm cache) p50 0.388 ms (min 0.303, p95 0.927, iqr 0.191, n=10); Cold Open (`fadvise` evicted) p50 1.156 ms (min 0.749, p95 1.873, iqr 0.254, n=10); Project p50 0.030 ms (min 0.022, p95 0.198, iqr 0.017, n=15); Append (no fsync) p50 0.019 ms (min 0.008, p95 0.204, iqr 0.013, n=15); Node RSS `52.67 MiB`.
+  - **N = 10,000** (log 4.20 MiB (4,399,687 B), projected `50` msgs): Cold Open (warm cache) p50 41.959 ms (min 35.138, p95 51.215, iqr 3.854, n=10); Cold Open (`fadvise` evicted) p50 46.318 ms (min 38.014, p95 55.597, iqr 5.954, n=10); Project p50 7.161 ms (min 5.649, p95 11.992, iqr 1.774, n=15); Append (no fsync) p50 0.012 ms (min 0.008, p95 0.298, iqr 0.017, n=15); Node RSS `236.61 MiB`.
+  - **N = 100,000** (log 41.98 MiB (44,022,748 B), projected `50` msgs): Cold Open (warm cache) p50 586.610 ms (min 542.456, p95 677.456, iqr 92.401, n=5); Cold Open (`fadvise` evicted) p50 626.343 ms (min 557.771, p95 734.685, iqr 100.186, n=5); Project p50 676.155 ms (min 663.816, p95 697.486, iqr 8.827, n=15); Append (no fsync) p50 0.016 ms (min 0.009, p95 0.455, iqr 0.020, n=15); Node RSS `783.19 MiB`.
+  - **N = 1,000,000**: `timeout` (exceeded 60s timeout)
+- **Uncompacted Worst-Case (no compaction record)**:
+  - **N = 100** (log 0.04 MiB (44,130 B), projected `100` msgs): Cold Open (warm cache) p50 0.350 ms (min 0.315, p95 0.847, iqr 0.119, n=10); Cold Open (`fadvise` evicted) p50 0.773 ms (min 0.631, p95 1.640, iqr 0.198, n=10); Project p50 0.025 ms (min 0.016, p95 0.206, iqr 0.026, n=15); Node RSS `52.74 MiB`.
+  - **N = 10,000** (log 4.20 MiB (4,400,026 B), projected `10000` msgs): Cold Open (warm cache) p50 46.770 ms (min 37.205, p95 60.413, iqr 8.620, n=10); Cold Open (`fadvise` evicted) p50 52.047 ms (min 43.711, p95 60.184, iqr 9.187, n=10); Project p50 6.196 ms (min 5.631, p95 16.632, iqr 3.741, n=15); Node RSS `256.81 MiB`.
+  - **N = 100,000** (log 41.98 MiB (44,023,085 B), projected `100000` msgs): Cold Open (warm cache) p50 600.803 ms (min 584.529, p95 753.334, iqr 147.132, n=5); Cold Open (`fadvise` evicted) p50 623.483 ms (min 589.502, p95 767.659, iqr 31.773, n=5); Project p50 673.540 ms (min 652.500, p95 683.720, iqr 9.376, n=15); Node RSS `790.42 MiB`.
+
+### DeepSeek Harness (dsh) — @deepseek-ai/dsh-session-persistence-jsonl (checksummed zstd / plain JSONL generations)
+- Append durability semantics: durably synced (`fdatasync`/`fsync`).
+- **Shipped Default (`compression: zstd`)**:
+  - **N = 100** (zstd log 0.00 MiB (3,338 B), exact loaded `100` events): Cold Open+Read (warm cache) p50 3.692 ms (min 2.174, p95 11.758, iqr 2.143, n=10); Cold Open+Read (`fadvise` evicted) p50 6.010 ms (min 4.381, p95 17.655, iqr 3.417, n=10); Durable Append p50 3.296 ms (min 2.607, p95 6.381, iqr 0.769, n=15); Node RSS `85.03 MiB`.
+  - **N = 10,000** (zstd log 0.28 MiB (289,184 B), exact loaded `10,000` events): Cold Open+Read (warm cache) p50 64.524 ms (min 53.856, p95 96.609, iqr 18.420, n=10); Cold Open+Read (`fadvise` evicted) p50 69.030 ms (min 60.785, p95 95.396, iqr 13.455, n=10); Durable Append p50 3.045 ms (min 2.670, p95 8.555, iqr 1.076, n=15); Node RSS `287.38 MiB`.
+  - **N = 100,000** (zstd log 2.73 MiB (2,865,869 B), exact loaded `100,000` events): Cold Open+Read (warm cache) p50 500.149 ms (min 444.774, p95 608.437, iqr 20.386, n=5); Cold Open+Read (`fadvise` evicted) p50 515.315 ms (min 456.886, p95 570.578, iqr 83.485, n=5); Durable Append p50 3.228 ms (min 2.420, p95 8.804, iqr 0.591, n=15); Node RSS `700.76 MiB`.
+  - **N = 1,000,000** (zstd log 27.32 MiB (28,651,112 B), exact loaded `1,000,000` events): Cold Open+Read (warm cache) p50 5101.084 ms (min 4511.245, p95 6001.158, iqr 794.961, n=3); Cold Open+Read (`fadvise` evicted) p50 4937.689 ms (min 4555.770, p95 4999.374, iqr 225.229, n=3); Durable Append p50 3.381 ms (min 2.809, p95 5.619, iqr 0.789, n=15); Node RSS `1750.81 MiB`.
+- **Uncompressed Ablation (`compression: none`)**:
+  - **N = 100** (raw JSONL 0.03 MiB (27,160 B), exact loaded `100` events): Cold Open+Read (warm cache) p50 2.946 ms (min 2.174, p95 15.124, iqr 1.923, n=10); Cold Open+Read (`fadvise` evicted) p50 5.551 ms (min 4.022, p95 8.647, iqr 2.846, n=10); Durable Append p50 2.786 ms (min 2.511, p95 5.140, iqr 0.185, n=15); Node RSS `83.98 MiB`.
+  - **N = 10,000** (raw JSONL 2.61 MiB (2,740,331 B), exact loaded `10,000` events): Cold Open+Read (warm cache) p50 55.126 ms (min 45.675, p95 65.303, iqr 1.931, n=10); Cold Open+Read (`fadvise` evicted) p50 67.306 ms (min 54.429, p95 93.078, iqr 24.856, n=10); Durable Append p50 2.553 ms (min 2.164, p95 5.258, iqr 0.577, n=15); Node RSS `302.67 MiB`.
+  - **N = 100,000** (raw JSONL 26.35 MiB (27,625,890 B), exact loaded `100,000` events): Cold Open+Read (warm cache) p50 528.966 ms (min 437.083, p95 555.408, iqr 110.775, n=5); Cold Open+Read (`fadvise` evicted) p50 500.774 ms (min 456.516, p95 533.263, iqr 33.192, n=5); Durable Append p50 2.413 ms (min 2.079, p95 8.027, iqr 0.481, n=15); Node RSS `473.16 MiB`.
 
 ## 7. Branch & Fork Scaling ($N = 10^2 \dots 10^6$)
 
 ### Relay — Zero-Copy In-Session Branch (`Checkout` + `Append`)
-- **N = 100**: `12.484 ms`, disk delta `335 B`.
-- **N = 10,000**: `9.398 ms`, disk delta `335 B`.
-- **N = 100,000**: `16.480 ms`, disk delta `335 B`.
-- **N = 1,000,000**: `199.970 ms`, disk delta `335 B`.
+- **N = 100**: `7.666 ms`, disk delta `335 B`.
+- **N = 10,000**: `8.625 ms`, disk delta `335 B`.
+- **N = 100,000**: `8.423 ms`, disk delta `335 B`.
+- **N = 1,000,000**: `9.449 ms`, disk delta `335 B`.
+
+### Pi Coding Agent — In-File `branch()` vs Standalone `createBranchedSession()`
+- **N = 100**: in-file `branch()+append` `0.038 ms` (disk delta `174 B`); standalone `createBranchedSession` `2.125 ms` (disk delta 0.04 MiB (43,918 B)).
+- **N = 10,000**: in-file `branch()+append` `0.088 ms` (disk delta `174 B`); standalone `createBranchedSession` `32.226 ms` (disk delta 4.20 MiB (4,399,820 B)).
+- **N = 100,000**: in-file `branch()+append` `0.067 ms` (disk delta `174 B`); standalone `createBranchedSession` `1007.863 ms` (disk delta 41.98 MiB (44,022,882 B)).
 
 ## 8. Large Payload Append (128 KiB) & Torn-Tail Crash Recovery (N = 10,000)
 
-- **Relay 128 KiB append**: `3.227 ms`, log delta `131,262 B`, total disk delta `131,262 B`.
-- **Relay torn-tail crash recovery**: status `auto_repaired_and_appended`, recovery `44.940263 ms`, entries after reopen `10001` / expected `10001`.
+- **Relay 128 KiB append**: `4.956 ms`, log delta `601 B`, total disk delta `131,673 B`.
+- **Relay torn-tail crash recovery**: status `auto_repaired_and_appended`, recovery `43.037173 ms`, entries after reopen `10001` / expected `10001`.
+- **Pi Coding Agent 128 KiB append**: `0.507 ms`, log delta `131,332 B`, total disk delta `131,332 B`.
+- **Pi Coding Agent torn-tail crash recovery**: status `torn_line_not_truncated_fused_append_lost`, recovery `43.7986 ms`, entries after reopen `10000` / expected `10001`.
+- **DeepSeek Harness (dsh) 128 KiB append**: `3.383 ms`, total disk delta `184 B`.
+- **DeepSeek Harness (dsh) torn-tail crash recovery**: status `auto_repaired_and_appended`, recovery `58.7382 ms`, entries after reopen `10017` / expected `10017`.
 
 ## 9. Methodological Notes & Threats to Validity
 

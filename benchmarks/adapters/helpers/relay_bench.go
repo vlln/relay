@@ -111,6 +111,7 @@ func writeCanonicalRelaySession(dir string, n int, seed uint64, tail int, compac
 		_ = f.Close()
 		return 0, "", err
 	}
+	_ = f.Sync()
 	if err := f.Close(); err != nil {
 		return 0, "", err
 	}
@@ -288,7 +289,7 @@ func main() {
 			Content: []trace.Block{{
 				Type:      trace.BlockToolResult,
 				ToolUseID: "call_big_128k",
-				Text:      bigText,
+				Content:   bigText,
 			}},
 		})
 		bigMs := float64(time.Since(tBig).Nanoseconds()) / 1e6

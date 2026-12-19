@@ -2,98 +2,18 @@
 /**
  * Native DeepSeek Harness (dsh) JSONL session persistence benchmark on the
  * canonical corpus using @deepseek-ai/dsh-session-persistence-jsonl.
- * Measures exact N cold open (warm cache + posix_fadvise evicted) BEFORE append,
- * supports both zstd and none compression ablation, 128 KiB large payload append,
- * and torn-tail crash recovery.
  */
 
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
-
-function parseArgs(argv) {
-  const args = {};
-  for (let i = 2; i < argv.length; i++) {
-    const k = argv[i];
-    if (k.startsWith("--")) {
-      if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
-        args[k.slice(2)] = argv[i + 1];
-        i++;
-      } else {
-        args[k.slice(2)] = true;
-      }
-    }
-  }
-  return args;
-}
-
-function evictTreePageCache(root) {
-  const files = [];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) files.push(full);
-    }
-  };
-  walk(root);
-  if (files.length === 0) return;
-  try {
-    execFileSync(
-      "python3",
-      [
-        "-c",
-        "import os,sys\nfor p in sys.argv[1:]:\n  fd=os.open(p,os.O_RDONLY)\n  os.posix_fadvise(fd,0,0,os.POSIX_FADV_DONTNEED)\n  os.close(fd)\n",
-        ...files,
-      ],
-      { stdio: "ignore" }
-    );
-  } catch {
-    // ignore
-  }
-}
-
-const MASK64 = (1n << 64n) - 1n;
-function splitmix64(x) {
-  let z = (BigInt(x) + 0x9e3779b97f4a7c15n) & MASK64;
-  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK64;
-  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & MASK64;
-  return (z ^ (z >> 31n)) & MASK64;
-}
-
-function summarize(values, unit) {
-  const xs = [...values].sort((a, b) => a - b);
-  const pct = (p) => {
-    if (xs.length === 1) return xs[0];
-    const k = (xs.length - 1) * (p / 100);
-    const f = Math.floor(k);
-    const c = Math.ceil(k);
-    return f === c ? xs[f] : xs[f] + (xs[c] - xs[f]) * (k - f);
-  };
-  const mean = xs.reduce((a, b) => a + b, 0) / xs.length;
-  return {
-    n: xs.length,
-    unit,
-    min: Number(xs[0].toFixed(4)),
-    p50: Number(pct(50).toFixed(4)),
-    p95: Number(pct(95).toFixed(4)),
-    p99: Number(pct(99).toFixed(4)),
-    max: Number(xs[xs.length - 1].toFixed(4)),
-    mean: Number(mean.toFixed(4)),
-    iqr: Number((pct(75) - pct(25)).toFixed(4)),
-  };
-}
-
-function dirBytes(root) {
-  let total = 0;
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    const full = path.join(root, entry.name);
-    if (entry.isDirectory()) total += dirBytes(full);
-    else if (entry.isFile()) total += fs.statSync(full).size;
-  }
-  return total;
-}
+import {
+  canonicalTurnFields,
+  dirBytes,
+  evictTreePageCache,
+  parseArgs,
+  summarize,
+} from "./common.mjs";
 
 function findSessionLog(root) {
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
@@ -109,27 +29,13 @@ function findSessionLog(root) {
 }
 
 function makeEvent(i, seed) {
-  const h = splitmix64(BigInt(seed) + BigInt(i));
-  const tok = h.toString(16).padStart(16, "0");
-  const phase = i % 4;
-  const time = 1797638400000 + i * 1000;
-  const seq = i;
-  let text;
-  if (phase === 0) {
-    text = `Turn ${Math.floor(i / 4)}: inspect module_${tok.slice(0, 6)}.go and verify invariant check_${tok.slice(6, 12)} against spec hash ${tok}.`;
-  } else if (phase === 1) {
-    text = `Reading module_${tok.slice(0, 6)}.go around offset ${Number(h % 4096n)} to confirm guard_${tok.slice(6, 12)} (trace=${tok}).`;
-  } else if (phase === 2) {
-    text = `ok: module_${tok.slice(0, 6)}.go lines ${Number(h % 500n) + 1}..${Number(h % 500n) + 25} digest=${tok} status=verified bytes=${1024 + Number(h % 4096n)}.`;
-  } else {
-    text = `Verified invariant check_${tok.slice(6, 12)} in module_${tok.slice(0, 6)}.go; no drift detected (digest=${tok}).`;
-  }
+  const { timeMs, text } = canonicalTurnFields(i, seed);
   return {
-    seq,
-    time,
+    seq: i,
+    time: timeMs,
     type: "user/message",
     data: {
-      id: `msg_${seq}`,
+      id: `msg_${i}`,
       role: "user",
       source: { kind: "user" },
       content: [{ type: "text", text }],
@@ -146,7 +52,7 @@ async function main() {
   const dshRoot = args["dsh-root"];
   const compression = args.compression || "zstd";
   const openRuns = Number(args["open-runs"] || (n >= 100000 ? 5 : 10));
-  const appendRuns = Number(args["append-runs"] || 20);
+  const appendRuns = Number(args["append-runs"] || 15);
   const extra = Boolean(args.extra);
 
   if (!dir || !dshRoot) {
@@ -167,63 +73,48 @@ async function main() {
   const persistence = new JsonlSessionPersistence(createCtx, { root: storeDir, compression });
 
   const sessionId = "bench-dsh-session";
-  const header = sessionMod.buildSessionHeader(sessionId, {
-    cwd: dir,
-    createdAt: 1797638400000,
-  });
+  const header = sessionMod.buildSessionHeader(sessionId, { cwd: dir, createdAt: 1797638400000 });
   const writeHandle = await persistence.create(header);
   const BATCH = 2000;
   for (let start = 0; start < n; start += BATCH) {
     const end = Math.min(n, start + BATCH);
     const batch = [];
-    for (let i = start; i < end; i++) {
-      batch.push(makeEvent(i, seed));
-    }
+    for (let i = start; i < end; i++) batch.push(makeEvent(i, seed));
     await writeHandle.append(batch);
   }
-  if (typeof writeHandle.close === "function") {
-    await writeHandle.close();
-  }
+  if (typeof writeHandle.close === "function") await writeHandle.close();
 
   const fixtureBytes = dirBytes(storeDir);
 
-  // 1. Measure true cold open+read with posix_fadvise eviction BEFORE any benchmark appends (exact N events!)
   const openEvictedMs = [];
   let loadedCount = 0;
   for (let i = 0; i < openRuns; i++) {
     evictTreePageCache(storeDir);
     const t0 = performance.now();
-    const ctx = new Context();
-    const svc = new JsonlSessionPersistence(ctx, { root: storeDir, compression });
+    const svc = new JsonlSessionPersistence(new Context(), { root: storeDir, compression });
     const h = await svc.open(sessionId, "read");
     const res = await h.read();
-    const dt = performance.now() - t0;
+    openEvictedMs.push(performance.now() - t0);
     loadedCount = res.events ? res.events.length : 0;
     if (typeof h.close === "function") await h.close();
-    openEvictedMs.push(dt);
   }
 
-  // 2. Measure cold open+read on warm OS page cache (exact N events)
   const openWarmMs = [];
   for (let i = 0; i < openRuns; i++) {
     const t0 = performance.now();
-    const ctx = new Context();
-    const svc = new JsonlSessionPersistence(ctx, { root: storeDir, compression });
+    const svc = new JsonlSessionPersistence(new Context(), { root: storeDir, compression });
     const h = await svc.open(sessionId, "read");
     const res = await h.read();
-    const dt = performance.now() - t0;
+    openWarmMs.push(performance.now() - t0);
     loadedCount = res.events ? res.events.length : 0;
     if (typeof h.close === "function") await h.close();
-    openWarmMs.push(dt);
   }
 
   if (loadedCount !== n) {
     throw new Error(`dsh loaded_events (${loadedCount}) !== expected (${n})`);
   }
 
-  // 3. Measure durable append on an opened write handle
-  const appCtx = new Context();
-  const appSvc = new JsonlSessionPersistence(appCtx, { root: storeDir, compression });
+  const appSvc = new JsonlSessionPersistence(new Context(), { root: storeDir, compression });
   const rwHandle = await appSvc.open(sessionId, "write");
   const appendMs = [];
   for (let i = 0; i < appendRuns; i++) {
@@ -234,12 +125,7 @@ async function main() {
         seq,
         time: Date.now(),
         type: "user/message",
-        data: {
-          id: `msg_${seq}`,
-          role: "user",
-          source: { kind: "user" },
-          content: [{ type: "text", text: `bench append ${i}` }],
-        },
+        data: { id: `msg_${seq}`, role: "user", source: { kind: "user" }, content: [{ type: "text", text: `bench append ${i}` }] },
         surfaceOp: "append",
       },
     ]);
@@ -258,12 +144,7 @@ async function main() {
         seq,
         time: Date.now(),
         type: "user/message",
-        data: {
-          id: `msg_${seq}`,
-          role: "user",
-          source: { kind: "user" },
-          content: [{ type: "text", text: bigText }],
-        },
+        data: { id: `msg_${seq}`, role: "user", source: { kind: "user" }, content: [{ type: "text", text: bigText }] },
         surfaceOp: "append",
       },
     ]);
@@ -279,14 +160,12 @@ async function main() {
   if (typeof rwHandle.close === "function") await rwHandle.close();
 
   if (extra && compression === "none") {
-    // Torn-tail recovery test on uncompressed JSONL
     const logFile = findSessionLog(storeDir);
     if (logFile) {
       fs.appendFileSync(logFile, '{"seq":999999,"time":1797638999999,"type":"user/message","data":{"id":"torn');
       const tRec = performance.now();
       try {
-        const recCtx = new Context();
-        const recSvc = new JsonlSessionPersistence(recCtx, { root: storeDir, compression: "none" });
+        const recSvc = new JsonlSessionPersistence(new Context(), { root: storeDir, compression: "none" });
         const h = await recSvc.open(sessionId, "write");
         const res = await h.read();
         const nextSeq = res.events.length;
@@ -295,18 +174,12 @@ async function main() {
             seq: nextSeq,
             time: Date.now(),
             type: "user/message",
-            data: {
-              id: `msg_${nextSeq}`,
-              role: "user",
-              source: { kind: "user" },
-              content: [{ type: "text", text: "post-recovery valid event" }],
-            },
+            data: { id: `msg_${nextSeq}`, role: "user", source: { kind: "user" }, content: [{ type: "text", text: "post-recovery valid event" }] },
             surfaceOp: "append",
           },
         ]);
         if (typeof h.close === "function") await h.close();
         const recMs = performance.now() - tRec;
-        // Re-open cleanly to verify
         const verifySvc = new JsonlSessionPersistence(new Context(), { root: storeDir, compression: "none" });
         const vh = await verifySvc.open(sessionId, "read");
         const vres = await vh.read();
