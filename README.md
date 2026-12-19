@@ -1,6 +1,9 @@
 <p align="center">
   <img src="docs/assets/relay-logo.svg" alt="relay" width="520" />
 </p>
+<p align="center">
+  <img src="docs/assets/kpi-strip.svg" alt="0 deps, 7.7 MiB static, 1.2k-line core, TLA+ verified" width="560" />
+</p>
 
 **relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Sessions are stored as a **Git-style branch DAG** on disk—lossless branching, crash-safe logs, and reproducible prompt projection verified with TLA+.
 
