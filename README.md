@@ -87,6 +87,11 @@ make build build-ext
 ./relay verify --session ./sess --profile ./my-agent.profile
 ```
 
+<p align="center">
+  <img src="docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
+</p>
+<p align="center"><em>Real PTY capture of <code>relay chat</code> (local SSE mock): <code>read_file</code>, Git-style <code>/tree</code>, <code>/checkout</code>, and zero-copy fork.</em></p>
+
 ## Non-goals
 
 - No TUI framework (`relay chat` is a minimal reference host).
