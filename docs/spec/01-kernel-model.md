@@ -62,6 +62,29 @@ All runtime interaction over `relay rpc` and `pkg/relay.Engine` reduces to **4 o
 
 The kernel maintains a two-state Worker (`Idle` | `Running`) and an ordered in-memory **Mailbox** (formally verified in `docs/spec/kernel.tla`).
 
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+
+    state Idle {
+        [*] --> Ready
+        Ready --> AwaitingTool : "StepYieldToolUse (awaitingTool=true)"
+        AwaitingTool --> Ready : "AppendToolResult (flush mailbox)"
+        AwaitingTool --> Ready : "checkout (clear mailbox)"
+        Ready --> Ready : "append (commit) / checkout"
+        AwaitingTool --> AwaitingTool : "append (defer to mailbox)"
+    }
+
+    Ready --> Running : "run (runReq=false)"
+    Running --> Running : "run (runReq=true) / append (queue mailbox)"
+    Running --> Running : "StepCompleteText [runReq=true]"
+    Running --> Ready : "StepCompleteText [runReq=false]"
+    Running --> AwaitingTool : "StepYieldToolUse (yield pending_tool_uses)"
+    Running --> Ready : "abort (StepAbort, flush mailbox)"
+```
+
+*This diagram summarizes the formal state machine verified in `docs/spec/kernel.tla` (`state ∈ {"Idle", "Running"}`, `awaitingTool`, `runReq`, and FIFO `mailbox`).*
+
 ### 4.1 LLM Wire Atomicity Invariant
 In all modern LLM APIs, an `action` containing `tool_use` blocks MUST be immediately followed by an `observation(source="tool")` containing matching `tool_result` blocks.
 
