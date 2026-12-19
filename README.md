@@ -1,90 +1,127 @@
-# relay (v3)
+```
+               _
+   _ __   ___ | | __ _ _   _
+  | '__| / _ \| |/ _` | | | |     The SQLite of AI Agents.
+  | |   |  __/| | (_| | |_| |     1,209-line, zero-dependency, TLA+-verified Go microkernel.
+  |_|    \___||_|\__,_|\__, |
+                       |___/      make build   # 7.73 MiB 9-in-1 static binary
+```
 
-**relay** is a Kolmogorov-minimal, pure effect-yielding Agent microkernel (**Layer 0 Core**) paired with a composable user-space runtime and reusable Go libraries (**Layer 1**), plus decoupled outer-kit tool/protocol binaries (**Layer 2**), shipped with **zero third-party Go dependencies**.
+# relay
 
-## Layered Architecture
+**relay** is an embeddable, deterministic AI agent microkernel written in pure Go with **zero third-party dependencies**. Embed the 1,209-line Layer 0 core directly into your Go service or WebAssembly runtime, layer on the reusable `ext/driver` turn engine, or ship the single **7.73 MiB** BusyBox binary containing the core, MCP/ACP bridges, and five built-in tools.
 
-Each layer owns its own protocol framing and treats adjacent layers as opaque:
+Unlike chat-array frameworks or monolithic CLI products, relay models every session as a **Git-style multi-branch causal DAG** on disk—lossless `checkout` branching, content-addressed blobs, tear-safe power-loss recovery, and pure-function prompt projection whose invariants are verified by TLA+ model checking and live Go trace replay.
+
+## By the numbers
+
+Every metric below is measured directly on the current tree (`make guard vet test fuzz tlc` and `tests/bench`):
+
+- **Layer 0 core**: **1,209 SLOC** (`4,616 bytes` LZMA-compressed AST, `41` narrow-waist symbols), CI-ratcheted at `<= 1,230 SLOC`. Zero `os`, `syscall`, `net/http`, `os/exec`, `time`, or `crypto/rand` imports—compiles natively to `GOOS=js GOARCH=wasm`.
+- **Single-binary footprint**: **7.73 MiB** (`8,110,343 bytes`, `-trimpath -ldflags="-s -w"`) bundles all **9 binaries** into one BusyBox multicall executable: `relay` core + `relay-tool-{shell,fs,pty,subagent,web}` + `relay-compact` + `relay-mcp` + `relay-acp`. Embedding Layer 0 into an existing Go host adds `< 200 KB`.
+- **$N = 10^6$ session scale** (1,000,000-entry compacted log on disk, Linux amd64):
+  - **Cold `Open()`**: **0.25 ms** (`251.9 µs/op`, `86 KB`, `119 allocs`) via $O(k)$ reverse tail scan—independent of total log length.
+  - **Compacted `Project()`**: **15.4 µs** (`9.8 KB`, `18 allocs`)—flat from $N = 100$ (`17.9 µs`) to $N = 10^6$ (`15.4 µs`).
+  - **Hot `Append()`** (with `fdatasync`): **~102 µs** (`6.5 KB`, `27 allocs`), zero `manifest.json` rewrites on the append hot path.
+- **Formal & fuzz verification**: **1,631,872 distinct states** exhaustively checked in `kernel.tla` (`0` errors) + **4 planted invariant-violating mutants** verified rejected by TLC + **14-step live Go execution trace** replayed against `kernel.tla` + **11 native Go fuzzers** (including `MemStore` vs. disk differential equivalence and torn-tail crash fuzzing) + `-race` across every package.
+
+## Embed in 20 lines of Go
+
+```go
+drv, _, err := driver.Open(driver.OpenOptions{
+	Profile:          prof,              // SHA-256 fingerprinted semantic profile
+	Store:            diskLog,           // AHS v4 multi-branch store (or nil for in-memory)
+	Provider:         prov,              // Anthropic, OpenAI Chat/Responses, or custom StreamProvider
+	MaxParallelTools: 8,                 // bounded concurrency per ParallelSafe wave
+	ToolPolicies: map[string]driver.ToolPolicy{
+		"read_file":  {ParallelSafe: true, ReplaySafe: true},  // concurrent + auto-replay after crash
+		"send_email": {ParallelSafe: false, ReplaySafe: false}, // serial barrier + outcome-unknown on crash
+	},
+	Tool: func(ctx context.Context, call relay.Block) relay.Block {
+		return executeTool(ctx, call)
+	},
+})
+// Run turn (auto-recovers dangling tool calls by ReplaySafe, isolates panics, honors Retry-After)
+res, err := drv.RunTurn(ctx, driver.TurnOptions{MaxIterations: 16})
+
+// Lossless Git-style branching at any historical entry ID (zero file copies)
+_, _, _ = drv.Engine().Checkout(&earlierEntryID)
+```
+
+## What makes relay different
+
+- **Multi-branch causal DAG, not a mutable message array**: Every session is controlled by four verbs—`append`, `run`, `abort`, `checkout`. Checking out an interior entry and appending automatically mints a child branch without copying history; `CompactionCausalInv` guarantees compaction anchors (`firstKept` / `foldBefore`) never dangle across sibling branches.
+- **Pure deterministic projection**: Because Layer 0 bans `time`, `crypto/rand`, `os`, and `net/http` at the CI guard level, `Project()` is a pure function of `(EffectiveProfile, ActivePath)`. The same causal history projects to byte-identical model requests across Linux, macOS, Windows, and browser WASM.
+- **Fail-closed crash recovery & torn-tail self-healing**: Content-addressed blobs (>64 KiB) are `fsync`ed before any record references them. On `Open()`, `ext/store` detects power-loss torn trailing JSON or missing trailing newlines and `Truncate` + `fdatasync`s the branch file in place before any subsequent `O_APPEND` can corrupt the log. On restart, `ext/driver` automatically replays `ReplaySafe` tools (in bounded parallel waves) and injects `"interrupted; outcome unknown"` for non-idempotent tools so the agent decides how to proceed.
+- **Bounded wave-barrier tool execution**: Contiguous `ParallelSafe` tool calls run concurrently up to `MaxParallelTools` while preserving exact call order; any non-`ParallelSafe` tool acts as a strict serial barrier. Handler panics are isolated as error `tool_result`s, and context cancellation short-circuits queued calls immediately.
+- **Real TLA+ closed loop, not documentation theater**: `make tlc` runs exhaustive state-space verification (`kernel.tla`), verifies 4 deliberately broken mutants fail (`KernelMutants.tla`), and replays a real Go `pkg/relay` + `ext/store` execution trace back through TLC (`KernelTrace.tla`) to prove the implementation has not drifted from the spec.
+
+## Quick start
+
+```bash
+# Build the unified 7.73 MiB 9-in-1 BusyBox binary (plus bin/ symlinks)
+make build build-ext
+
+# 1. Compile a frozen, OS-agnostic v3 EffectiveProfile
+./relay build --src ./my-agent --out ./my-agent.profile --context ./AGENTS.md
+
+# 2. Run the minimal reference CLI (interactive REPL or single-shot -p)
+./relay chat --profile ./my-agent.profile --session ./sess
+./relay chat --profile ./my-agent.profile --session ./sess -p "Summarize README.md"
+
+# 3. Run as a pure Layer 0 JSONL RPC microkernel (for external hosts or IDEs)
+./relay rpc --profile ./my-agent.profile --session ./sess
+
+# 4. Bridge MCP servers or ACP v1 editors using the same binary
+./bin/relay-mcp --list-tools -- npx -y @modelcontextprotocol/server-filesystem .
+./bin/relay-acp --relay ./relay --profile ./my-agent.profile
+
+# 5. Offline causal trace inspection, branching/migration, and integrity checks
+./relay project --profile ./my-agent.profile --session ./sess --mode request
+./relay fork --from ./sess --profile ./new.profile --to ./sess-v2
+./relay verify --session ./sess --profile ./my-agent.profile
+```
+
+## Layered architecture
+
+Each layer owns its own framing and treats adjacent layers as opaque:
 
 ```
-Layer 2 — External Application Harnesses & Outer Kit (`ext/relay-*` or custom hosts)
-          IDE/editor bridges (`relay-acp`), MCP bridge (`relay-mcp`), compaction operator (`relay-compact`),
-          external tool binaries (`relay-tool-{shell,fs,pty,subagent,web}`), or custom host apps
+Layer 2 — External Hosts & Outer Kit (dispatched from the single 7.73 MiB BusyBox binary)
+          IDE/editor bridge (`relay-acp`), MCP bridge (`relay-mcp`), compactor (`relay-compact`),
+          tool applets (`relay-tool-{shell,fs,pty,subagent,web}`), or your own host app
   │
   ▼  Go narrow waist (`pkg/relay` + `ext/driver`) or JSONL RPC (`relay rpc`)
-Layer 1 — Composable User-Space Runtime & CLI (`ext/{provider,store,rpc,driver,runtime,chat,compiler,rpcclient,toolhost,toolschema}`)
-          Turn loop (`ext/driver`: retry/Retry-After, compact_retry, reset fence, AbortPendingTools),
-          tool dispatch (`ext/runtime`: `resident-jsonl` + LSP-style soft cancel, `ApprovalFunc`, `<runtime>` envelope),
-          build-time profile compiler (`ext/compiler`), reference CLI (`relay chat`)
+Layer 1 — Composable User-Space Runtime (`ext/{provider,store,rpc,driver,runtime,chat,compiler,...}`)
+          Turn engine (`ext/driver`: ToolPolicy wave concurrency, ReplaySafe recovery, Retry-After,
+          compact_retry, non-blocking Reset fence, CoalescingSink),
+          AHS v4 POSIX store (`ext/store`: flock, CAS blobs, O(k) compacted tail, torn-tail repair),
+          vendor HTTP/SSE adapters (`ext/provider`: Anthropic, OpenAI Chat/Responses)
   │
   ▼  4 Control Verbs (`append` / `run` / `abort` / `checkout`)
 Layer 0 — Pure Effect-Yielding Microkernel (`internal/{kernel,trace,profile}` + `pkg/relay`)
-          Zero `os/exec`, zero `net/http`, zero callbacks, AHS v4 multi-branch trace (`manifest.json` + `records/<branch>.jsonl` + CAS `blobs/`),
-          deterministic `Project()`, OS-agnostic `EffectiveProfile`, `StreamProvider` seam, `awaiting_tool` yield
+          1,209 SLOC, zero OS/HTTP/time/rand, causal DAG Store seam, deterministic Project(),
+          SHA-256 EffectiveProfile, awaiting_tool effect yield, WASM-compilable
 ```
 
-### Core Components
+## Explicit non-goals
 
-- **Layer 0 Core** (`internal/{kernel,trace,profile}` + `pkg/relay`, Pareto-ratcheted `L_sloc <= 1350`, `L_api_cross <= 122`, **zero `os` / `syscall` / `net/http` / `os/exec`, WASM-compilable**):
-  - **AHS v4-Aligned Storage**: OS-locked (`<session-dir>/.lock`) multi-branch trace (`manifest.json` + tear-safe `records/<branch>.jsonl` + 64 KiB CAS `blobs/sha256-<hex>`), zero `manifest.json` rewrites on normal append hot paths.
-  - **4 Control Verbs**: `append` (`observation` | `compaction`), `run`, `abort`, `checkout` over full-duplex JSONL RPC (`relay rpc`) or in-process Go API (`pkg/relay.Engine`).
-  - **OS-Agnostic v3 `EffectiveProfile`**: SHA-256 fingerprinted `manifest.json` (provider, `modalities`, `options`, `ToolDeclaration` schemas — zero local paths or secrets) + `system.md`. Profile drift fails closed with `relay.ErrProfileMismatch` (resolved offline via `relay fork` / `relay.Fork`).
-  - **Pure Effect-Yielding Loop**: On `tool_use`, Layer 0 commits the `action` and yields `turn_end(status="awaiting_tool", pending_tool_uses=[...])` without spawning OS processes.
-  - **Pure Orthogonal Seams (`StreamProvider`, `Store`, Semantic Profile, `Opaque`)**: Single-method `StreamProvider` + `ProviderError`, causal `Store` (`*trace.Log` or zero-disk `NewMemStore`), transport-free semantic fingerprinting (`NewProfile`), and vendor-agnostic `Opaque` continuation metadata keep `net/http`, `crypto/tls`, and `os/exec` completely out of Layer 0 and `ext/driver`.
-- **Layer 1 Reusable Libraries & CLI** (`ext/` + `cmd/relay`):
-  - **`ext/provider`, `ext/store`, `ext/rpc`**: Symmetric Layer 1 I/O adapters — HTTP/SSE vendor protocols (`anthropic`, `openai_chat`, `openai_responses`, `WithTransport`), AHS v4 POSIX filesystem store (`OpenOrCreate`, `Fork`, `LoadProfile`), and NDJSON stdin/stdout RPC server (`rpc.Serve`).
-  - **`ext/driver`**: Reusable Go turn driver over `pkg/relay` with bounded tool loops, `Retry-After` exponential backoff, single-attempt `CompactFunc` overflow recovery, non-blocking `Reset()` fence, and fail-closed `AbortPendingTools()` crash recovery.
-  - **`ext/runtime` & `ext/toolhost`**: `resident-jsonl` process manager with LSP-style soft cancel (`{"type":"cancel","call_id":"..."}`) before process-group kill, `ApprovalFunc` hook, ephemeral `progress` streaming, and canonical `<runtime event="...">` control-plane envelopes.
-  - **`ext/compiler`, `ext/chat`, `ext/rpcclient`, `ext/toolschema`**: Profile compilation (`relay build`), reference CLI (`relay chat`), JSONL RPC client, and unified tool schemas.
-- **Layer 2 Outer Kit** (`make build-ext` → `bin/`):
-  - Tool binaries: `relay-tool-shell`, `relay-tool-fs`, `relay-tool-pty`, `relay-tool-subagent`, `relay-tool-web`.
-  - Protocol & lifecycle bridges: `relay-compact`, `relay-mcp` (MCP stdio ↔ `resident-jsonl`), `relay-acp` (ACP v1 ↔ `relay rpc`).
+To keep Layer 0 Kolmogorov-minimal and `go.mod` at **0 third-party dependencies**, relay intentionally excludes:
 
-## Explicit Non-Goals
+- **No TUI / readline framework**: `relay chat` is a minimal reference host, not a terminal UI product.
+- **No built-in permission UI or policy engine**: Layer 0 has no concept of permissions; Layer 1 exposes `ApprovalFunc` hooks; approval UX belongs in Layer 2 hosts.
+- **No opinionated host orchestration in Layer 0**: Key pools, provider fallback routing, memory systems, and spend limits belong in Layer 1/2 hosts.
 
-To preserve Kolmogorov minimality and zero third-party Go dependencies (`go.mod` has 0 `require` directives), `relay` excludes:
-
-- **No TUI / readline framework**: `relay chat` is a minimal reference host / smoke CLI, not an interactive terminal UI product.
-- **No built-in interactive permission UI or policy engine**: Layer 0 has no concept of permissions; Layer 1 exposes `ApprovalFunc` and `<runtime event="permission_denied">`; production approval UX belongs in Layer 2 hosts (e.g., `relay-acp` or external apps).
-- **No opinionated host workflows in Layer 0**: Key pools, provider fallback routing, auto-compaction scheduling, memory/channel orchestration, and spend ceilings belong in Layer 1/Layer 2 hosts.
-
-## Quick Start
-
-```bash
-# Build core binary and all 8 outer-kit binaries
-make build build-ext
-
-# 1. Compile a frozen OS-agnostic v3 EffectiveProfile
-./relay build --src <profile-src-dir> --out <effective-profile-dir> --context ./AGENTS.md --skills ./skills
-
-# 2. Run the minimal reference CLI (interactive REPL or single-shot -p mode)
-./relay chat --profile <effective-profile-dir> --session <session-dir>
-./relay chat --profile <effective-profile-dir> --session <session-dir> -p "Summarize README.md"
-
-# 3. Run as a pure Layer 0 Core RPC microkernel (for IDEs or Layer 2 hosts)
-./relay rpc --profile <effective-profile-dir> --session <session-dir>
-
-# 4. Outer Kit bridges (MCP & ACP)
-./bin/relay-mcp --list-tools -- <mcp-server> [args...]
-./bin/relay-acp --relay ./relay --profile <effective-profile-dir>
-
-# 5. Offline trace operations
-./relay project --profile <effective-profile-dir> --session <session-dir> --mode request
-./relay fork --from <src-session-dir> --profile <new-effective-profile-dir> --to <dst-session-dir>
-./relay verify --session <session-dir> --profile <effective-profile-dir>
-```
-
-## Specifications & Verification
+## Specifications & verification
 
 - [Kernel Model & Invariants](docs/spec/01-kernel-model.md)
 - [Wire Protocols & Data Contracts](docs/spec/02-wire-and-trace.md)
 - [Binary Layout, Runtime & Verification](docs/spec/03-binary-and-ecosystem.md)
 - [Acceptance Criteria](docs/spec/04-acceptance-criteria.md)
-- [Engineering & Verification Contract](AGENTS.md)
-- [Formal TLA+ Kernel Model](docs/spec/kernel.tla)
+- [Formal TLA+ Spec](docs/spec/kernel.tla) · [Mutant Suite](docs/spec/KernelMutants.tla) · [Trace Validator](docs/spec/KernelTrace.tla)
 
-Run the full quality gate (guards, vet, `-race` test suite, fuzzers, and 3-OS cross-compilation):
+Run the full verification gate:
 
 ```bash
-make guard vet test fuzz cross-check
+make guard vet test fuzz tlc cross-check
 ```
