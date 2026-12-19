@@ -57,12 +57,14 @@ func (p RetryPolicy) Normalized() (maxRetries int, baseDelay, maxDelay time.Dura
 
 // OpenOptions configures an embedded Layer 0 Engine wrapped by Driver.
 type OpenOptions struct {
-	Profile  *relay.Profile       // required semantic profile
-	Store    relay.Store          // optional; defaults to a fresh MemStore when nil
-	Provider relay.StreamProvider // model transport implementation
-	Tools    ToolExecutor
-	Compact  CompactFunc
-	Retry    RetryPolicy
+	Profile      *relay.Profile        // required semantic profile
+	Store        relay.Store           // optional; defaults to a fresh MemStore when nil
+	Provider     relay.StreamProvider  // model transport implementation
+	Tools        ToolExecutor          // optional batch tool executor
+	Tool         ToolHandler           // optional per-call tool handler scheduled by ToolPolicies
+	ToolPolicies map[string]ToolPolicy // optional per-tool ParallelSafe & ReplayPolicy overrides
+	Compact      CompactFunc
+	Retry        RetryPolicy
 }
 
 // TurnCallbacks receives streaming and lifecycle updates during RunTurn.
@@ -115,11 +117,13 @@ type activeStep struct {
 
 // Driver orchestrates single-session turns over a Layer 0 pkg/relay.Engine.
 type Driver struct {
-	eng     *relay.Engine
-	sink    *CoalescingSink
-	tools   ToolExecutor
-	compact CompactFunc
-	retry   RetryPolicy
+	eng          *relay.Engine
+	sink         *CoalescingSink
+	tools        ToolExecutor
+	tool         ToolHandler
+	toolPolicies map[string]ToolPolicy
+	compact      CompactFunc
+	retry        RetryPolicy
 
 	turnMu  sync.Mutex
 	stateMu sync.Mutex
@@ -130,7 +134,13 @@ type Driver struct {
 
 // Open opens a Layer 0 Engine and wraps it in a Layer 1 Driver.
 func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
-	d := &Driver{tools: opts.Tools, compact: opts.Compact, retry: opts.Retry}
+	d := &Driver{
+		tools:        opts.Tools,
+		tool:         opts.Tool,
+		toolPolicies: cloneToolPolicies(opts.ToolPolicies),
+		compact:      opts.Compact,
+		retry:        opts.Retry,
+	}
 	d.sink = NewCoalescingSink(relay.SinkFunc(d.onEvent))
 	eng, ready, err := relay.Open(relay.OpenOptions{
 		Profile:  opts.Profile,
@@ -167,12 +177,18 @@ func (d *Driver) Close() {
 	d.sink.Close()
 }
 
-// RecoverPendingTools re-executes any dangling tool_use blocks on the active leaf.
-// Only use for idempotent tool executors; for general hosts after a crash/restart,
-// prefer AbortPendingTools to avoid replaying side-effecting or poison-pill tools.
+// RecoverPendingTools resolves any dangling tool_use blocks on the active leaf.
+// When ToolPolicies are configured, each tool follows its ReplayPolicy: ReplaySafe
+// tools are automatically re-executed (honoring ParallelSafe), while ReplayNever
+// (the default) tools receive an "interrupted, outcome unknown" error result.
+// Without ToolPolicies, preserves legacy behavior of re-executing all pending calls.
 func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
+	if len(d.toolPolicies) > 0 {
+		rep, err := d.recoverByPolicyLocked(ctx, "")
+		return rep.Total, err
+	}
 	pending := d.eng.PendingToolUses()
 	if len(pending) == 0 {
 		return 0, nil
@@ -181,6 +197,56 @@ func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	return len(pending), nil
+}
+
+// RecoverByPolicy resolves dangling tool_use blocks strictly according to per-tool
+// ReplayPolicy: tools explicitly marked ReplaySafe are re-executed (honoring
+// ParallelSafe), while all other tools (ReplayNever or undeclared) receive an
+// interrupted tool_result without being re-executed.
+func (d *Driver) RecoverByPolicy(ctx context.Context, interruptedReason string) (RecoveryReport, error) {
+	d.turnMu.Lock()
+	defer d.turnMu.Unlock()
+	return d.recoverByPolicyLocked(ctx, interruptedReason)
+}
+
+func (d *Driver) recoverByPolicyLocked(ctx context.Context, interruptedReason string) (RecoveryReport, error) {
+	pending := d.eng.PendingToolUses()
+	if len(pending) == 0 {
+		return RecoveryReport{}, nil
+	}
+	if interruptedReason == "" {
+		interruptedReason = defaultInterruptedReason
+	}
+	results := make([]relay.Block, len(pending))
+	var safeCalls []relay.Block
+	var safeIdx []int
+	for i, c := range pending {
+		if resolveToolPolicy(d.toolPolicies, c.Name).Replay == ReplaySafe {
+			safeCalls = append(safeCalls, c)
+			safeIdx = append(safeIdx, i)
+		} else {
+			results[i] = relay.Block{
+				Type:      "tool_result",
+				ToolUseID: c.ID,
+				Content:   interruptedReason,
+				IsError:   true,
+			}
+		}
+	}
+	if len(safeCalls) > 0 {
+		safeResults := d.execTools(ctx, safeCalls)
+		for j, origIdx := range safeIdx {
+			results[origIdx] = safeResults[j]
+		}
+	}
+	if _, err := d.eng.AppendObservation("tool", false, results); err != nil {
+		return RecoveryReport{}, err
+	}
+	return RecoveryReport{
+		Total:       len(pending),
+		Replayed:    len(safeCalls),
+		Interrupted: len(pending) - len(safeCalls),
+	}, nil
 }
 
 // AbortPendingTools pairs any dangling tool_use blocks on the active leaf with
@@ -309,6 +375,16 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 		return TurnResult{}, nil, false
 	}
 
+	if len(d.toolPolicies) > 0 && len(d.eng.PendingToolUses()) > 0 {
+		if _, err := d.recoverByPolicyLocked(tctx, ""); err != nil {
+			te := &TurnError{Code: "storage_error", Message: err.Error()}
+			return finish("error", te, te)
+		}
+		if r, err, stop := interrupted(); stop {
+			return r, err
+		}
+	}
+
 	retries := 0
 	for {
 		if r, err, stop := interrupted(); stop {
@@ -410,7 +486,13 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 }
 
 func (d *Driver) execTools(ctx context.Context, calls []relay.Block) []relay.Block {
+	if d.tool != nil {
+		return execCallsWithPolicy(ctx, calls, d.toolPolicies, d.tool)
+	}
 	if d.tools != nil {
+		if len(d.toolPolicies) > 0 {
+			return execCallsWithPolicy(ctx, calls, d.toolPolicies, d.singleToolHandler())
+		}
 		return d.tools(ctx, calls)
 	}
 	return toolErrorResults(calls, "no tool executor configured")
