@@ -541,7 +541,7 @@ func (s *chatSession) runREPL(isTTY bool) error {
 				}
 				activeMu.Unlock()
 				if err == nil && s.runCtx.Err() == nil {
-					fmt.Fprint(s.cfg.Out, "> ")
+					fmt.Fprint(s.cfg.Out, s.promptLabel(useANSIColor(isTTY)))
 				}
 			}(line)
 			continue
@@ -794,9 +794,6 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		if err := s.getProc().Checkout(targetPtr); err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", err)
-		} else if l, lerr := store.Open(s.cfg.SessionDir); lerr == nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[checkout] branch=%s leaf=%s\n", l.ActiveBranch(), fallbackStr(l.ActiveLeafID(), "root"))
-			_ = l.Close()
 		}
 	case "/fork":
 		fields := strings.Fields(arg)
