@@ -1,6 +1,7 @@
 package trace_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -972,4 +973,184 @@ func TestCompactedTailCheckoutLeafDoesNotMintSpuriousBranch(t *testing.T) {
 	if br := reopened.ActiveBranch(); br != "main" {
 		t.Fatalf("expected active branch to remain main, got %q (spurious branch minted)", br)
 	}
+}
+
+func TestTornTailTruncatedBeforeSubsequentAppend(t *testing.T) {
+	t.Run("torn_trailing_json_reopen_append_reopen", func(t *testing.T) {
+		dir := t.TempDir()
+		log, err := store.OpenOrCreate(dir, "torn-repair", "sha256:test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := log.Append(trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: "before-crash"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate power-loss torn tail without newline.
+		mainPath := filepath.Join(dir, "records", "main.jsonl")
+		f, err := os.OpenFile(mainPath, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(`{"id":"torn","type":"obs`); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+
+		// Reopen must truncate the torn tail on disk, not just ignore it in RAM.
+		reopened, err := store.OpenOrCreate(dir, "torn-repair", "sha256:test")
+		if err != nil {
+			t.Fatalf("first reopen failed: %v", err)
+		}
+		if _, err := reopened.Append(trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: "after-recovery"}},
+		}); err != nil {
+			t.Fatalf("append after torn recovery failed: %v", err)
+		}
+		if err := reopened.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Second reopen would fail with "corrupted JSON" if the torn bytes had not been truncated.
+		finalLog, err := store.OpenOrCreate(dir, "torn-repair", "sha256:test")
+		if err != nil {
+			t.Fatalf("second reopen failed (torn tail was not truncated): %v", err)
+		}
+		defer finalLog.Close()
+		entries := finalLog.ActivePath()
+		if len(entries) != 2 {
+			t.Fatalf("expected 2 entries, got %d", len(entries))
+		}
+		if entries[0].Content[0].Text != "before-crash" || entries[1].Content[0].Text != "after-recovery" {
+			t.Fatalf("unexpected entries: %+v", entries)
+		}
+	})
+
+	t.Run("missing_trailing_newline_reopen_append_reopen", func(t *testing.T) {
+		dir := t.TempDir()
+		log, err := store.OpenOrCreate(dir, "no-nl", "sha256:test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := log.Append(trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: "line-one"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = log.Close()
+
+		// Strip trailing newline to simulate crash before '\n' flushed.
+		mainPath := filepath.Join(dir, "records", "main.jsonl")
+		raw, err := os.ReadFile(mainPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mainPath, bytes.TrimRight(raw, "\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		reopened, err := store.OpenOrCreate(dir, "no-nl", "sha256:test")
+		if err != nil {
+			t.Fatalf("reopen failed: %v", err)
+		}
+		if _, err := reopened.Append(trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: "line-two"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = reopened.Close()
+
+		finalLog, err := store.OpenOrCreate(dir, "no-nl", "sha256:test")
+		if err != nil {
+			t.Fatalf("second reopen failed: %v", err)
+		}
+		defer finalLog.Close()
+		if got := len(finalLog.ActivePath()); got != 2 {
+			t.Fatalf("expected 2 entries, got %d", got)
+		}
+	})
+
+	t.Run("compacted_tail_torn_json_reopen_append_reopen", func(t *testing.T) {
+		dir := t.TempDir()
+		log, err := store.OpenOrCreate(dir, "compacted-torn", "sha256:test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pad := strings.Repeat("x", 2048)
+		for i := 0; i < 40; i++ {
+			if _, err := log.Append(trace.Entry{
+				Type:    trace.TypeObservation,
+				Source:  trace.SourceUser,
+				Content: []trace.Block{{Type: trace.BlockText, Text: pad}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := log.Append(trace.Entry{
+			Type:    trace.TypeCompaction,
+			Summary: "compacted summary",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := log.Append(trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: "kept-tail"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = log.Close()
+
+		mainPath := filepath.Join(dir, "records", "main.jsonl")
+		f, err := os.OpenFile(mainPath, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(`{"id":"torn-tail","type":`); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+
+		reopened, err := store.OpenOrCreate(dir, "compacted-torn", "sha256:test")
+		if err != nil {
+			t.Fatalf("first reopen failed: %v", err)
+		}
+		if _, err := reopened.Append(trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: "after-compacted-recovery"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = reopened.Close()
+
+		finalLog, err := store.OpenOrCreate(dir, "compacted-torn", "sha256:test")
+		if err != nil {
+			t.Fatalf("second reopen failed: %v", err)
+		}
+		defer finalLog.Close()
+		window, summary := finalLog.ActiveWindow()
+		if summary != "compacted summary" {
+			t.Fatalf("expected compacted summary, got %q", summary)
+		}
+		if len(window) != 2 {
+			t.Fatalf("expected 2 entries in compacted window, got %d", len(window))
+		}
+		if window[0].Content[0].Text != "kept-tail" || window[1].Content[0].Text != "after-compacted-recovery" {
+			t.Fatalf("unexpected window entries: %+v", window)
+		}
+	})
 }

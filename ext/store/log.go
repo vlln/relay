@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-
 )
 
 var encodeBufPool = sync.Pool{
@@ -189,39 +188,84 @@ func Open(path string) (*Log, error) {
 	return l, nil
 }
 
-func parseBranchLines(p string, data []byte, allowTrailingTear bool) ([]Entry, []int, error) {
+func parseBranchLines(p string, data []byte, allowTrailingTear bool) ([]Entry, []int, int, bool, error) {
 	approxLines := bytes.Count(data, []byte{'\n'}) + 1
 	entries := make([]Entry, 0, approxLines)
 	var compactions []int
 	lineNum := 0
-	rest := data
-	for len(rest) > 0 {
+	offset := 0
+	validBytes := 0
+	torn := false
+	for offset < len(data) {
+		rest := data[offset:]
 		var line []byte
+		var nextOffset int
 		if nl := bytes.IndexByte(rest, '\n'); nl >= 0 {
 			line = rest[:nl]
-			rest = rest[nl+1:]
+			nextOffset = offset + nl + 1
 		} else {
 			line = rest
-			rest = nil
+			nextOffset = len(data)
 		}
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			offset = nextOffset
+			validBytes = offset
 			continue
 		}
 		lineNum++
 		var e Entry
-		if err := json.Unmarshal(line, &e); err != nil {
-			if allowTrailingTear && len(bytes.TrimSpace(rest)) == 0 {
+		if err := json.Unmarshal(trimmed, &e); err != nil {
+			if allowTrailingTear && len(bytes.TrimSpace(data[nextOffset:])) == 0 {
+				torn = true
 				break // tear-safe: discard incomplete trailing line
 			}
-			return nil, nil, fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, p, err)
+			return nil, nil, 0, false, fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, p, err)
 		}
 		if e.Type == TypeCompaction {
 			compactions = append(compactions, len(entries))
 		}
 		entries = append(entries, e)
+		offset = nextOffset
+		validBytes = offset
 	}
-	return entries, compactions, nil
+	return entries, compactions, validBytes, torn, nil
+}
+
+func (l *Log) repairBranchTailLocked(branch, p string, validBytes int64, torn, needsNewline bool) error {
+	if !torn && !needsNewline {
+		return nil
+	}
+	if l.activeFile != nil && l.activeFileBranch == branch {
+		_ = l.activeFile.Close()
+		l.activeFile = nil
+		l.activeFileBranch = ""
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if torn {
+		if err := f.Truncate(validBytes); err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
+	if needsNewline {
+		if _, err := f.Seek(validBytes, io.SeekStart); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if _, err := f.Write([]byte{'\n'}); err != nil {
+			_ = f.Close()
+			return err
+		}
+	}
+	if err := syncData(f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func (l *Log) loadBranchLocked(branch string) error {
@@ -238,8 +282,12 @@ func (l *Log) loadBranchLocked(branch string) error {
 	if err != nil {
 		return err
 	}
-	entries, compactions, err := parseBranchLines(p, data, true)
+	entries, compactions, validBytes, torn, err := parseBranchLines(p, data, true)
 	if err != nil {
+		return err
+	}
+	needsNewline := validBytes > 0 && data[validBytes-1] != '\n'
+	if err := l.repairBranchTailLocked(branch, p, int64(validBytes), torn, needsNewline); err != nil {
 		return err
 	}
 	for i, e := range entries {
@@ -348,9 +396,13 @@ func (l *Log) tryLoadBranchCompactedTailLocked(branch string) (bool, error) {
 	if _, err := io.ReadFull(io.NewSectionReader(f, cutOff, size-cutOff), tail); err != nil {
 		return false, nil
 	}
-	entries, compactions, err := parseBranchLines(p, tail, true)
+	entries, compactions, validBytes, torn, err := parseBranchLines(p, tail, true)
 	if err != nil || len(entries) == 0 {
 		return false, nil
+	}
+	needsNewline := validBytes > 0 && tail[validBytes-1] != '\n'
+	if err := l.repairBranchTailLocked(branch, p, cutOff+int64(validBytes), torn, needsNewline); err != nil {
+		return false, err
 	}
 	for i, e := range entries {
 		l.byID[e.ID] = entryLoc{branch: branch, idx: i}
@@ -379,7 +431,7 @@ func (l *Log) loadBranchPrefixLocked(branch string) error {
 	if _, err := io.ReadFull(f, buf); err != nil {
 		return err
 	}
-	prefix, prefixComps, err := parseBranchLines(p, buf, false)
+	prefix, prefixComps, _, _, err := parseBranchLines(p, buf, false)
 	if err != nil {
 		return err
 	}
@@ -583,4 +635,3 @@ func encodeEntries(w io.Writer, entries []Entry) error {
 	}
 	return nil
 }
-

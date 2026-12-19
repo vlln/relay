@@ -39,6 +39,20 @@ TLA2TOOLS ?= /tmp/tla2tools.jar
 tlc:
 	@test -f "$(TLA2TOOLS)" || (echo "ERROR: $(TLA2TOOLS) not found" && exit 1)
 	cd docs/spec && java -XX:+UseParallelGC -cp "$(TLA2TOOLS)" tlc2.TLC -workers auto -cleanup kernel.tla
+	@cd docs/spec && for bug in none cross_branch_compaction dangling_blob stale_awaiting_tool mailbox_while_idle_no_tool; do \
+		cfg=$$(mktemp ./mutant.XXXXXX.cfg); \
+		printf 'SPECIFICATION MutantSpec\nCONSTANTS\n  MaxEntries = 3\n  MaxBranches = 2\n  MaxMailbox = 1\n  MaxBlobs = 1\n  Bug = "%s"\nINVARIANTS\n  TypeOK\n  BranchTopologyInv\n  BlobClosureInv\n  CompactionCausalInv\n  PendingToolsExactInv\n  QuiescenceInv\n' "$$bug" > "$$cfg"; \
+		if [ "$$bug" = "none" ]; then \
+			java -XX:+UseParallelGC -cp "$(TLA2TOOLS)" tlc2.TLC -workers auto -cleanup -config "$$cfg" KernelMutants.tla >/dev/null || { rm -f "$$cfg"; echo "ERROR: KernelMutants(none) failed"; exit 1; }; \
+		else \
+			if java -XX:+UseParallelGC -cp "$(TLA2TOOLS)" tlc2.TLC -workers auto -cleanup -config "$$cfg" KernelMutants.tla >/dev/null 2>&1; then \
+				rm -f "$$cfg"; echo "ERROR: mutant $$bug was NOT rejected by TLC"; exit 1; \
+			fi; \
+		fi; \
+		rm -f "$$cfg" KernelMutants_TTrace_*; \
+		echo "tlc mutant check OK: $$bug"; \
+	done
+	TLA2TOOLS="$(TLA2TOOLS)" go test -v -count=1 -race -run TestTLAKernelTraceValidation ./tests/verification/...
 
 build:
 	go build $(BUILDFLAGS) -ldflags "$(LDFLAGS)" -o relay ./cmd/relay
