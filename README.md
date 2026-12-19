@@ -79,7 +79,7 @@ _, _, _ = drv.Engine().Checkout(&earlierEntryID)
 ```bash
 make build build-ext
 
-./relay build --src ./my-agent --out ./my-agent.profile --context ./AGENTS.md
+./relay build --src examples/profiles/coding --out ./my-agent.profile --context ./AGENTS.md # or freehand, readonly
 ./relay chat --profile ./my-agent.profile --session ./sess -p "Summarize README.md"
 ./relay rpc --profile ./my-agent.profile --session ./sess
 ./bin/relay-mcp --list-tools -- npx -y @modelcontextprotocol/server-filesystem .

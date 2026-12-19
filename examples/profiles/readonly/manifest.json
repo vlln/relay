@@ -1,0 +1,86 @@
+{
+  "version": 3,
+  "name": "readonly",
+  "provider": {
+    "protocol": "openai_chat",
+    "base_url": "https://api.openai.com/v1",
+    "api_key_env": "OPENAI_API_KEY",
+    "model": "gpt-4o"
+  },
+  "options": {
+    "max_tokens": 4096,
+    "timeout_ms": 120000
+  },
+  "tools": [
+    {
+      "name": "read_file",
+      "description": "Read a UTF-8 text file with 1-indexed line numbers. Supports offset (1-based line) and limit (max lines).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File path (relative to work_dir or absolute)"
+          },
+          "offset": {
+            "type": "integer",
+            "description": "1-indexed start line (default 1)"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Max lines to return (default 200, max 2000)"
+          }
+        },
+        "required": ["path"]
+      }
+    },
+    {
+      "name": "glob",
+      "description": "Find files matching a glob pattern (supports ** for recursive directory matching), ignoring .git and node_modules.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Glob pattern (e.g. **/*.go, src/*.ts)"
+          },
+          "path": {
+            "type": "string",
+            "description": "Optional base directory (default work_dir)"
+          }
+        },
+        "required": ["pattern"]
+      }
+    },
+    {
+      "name": "grep",
+      "description": "Search file contents using a regular expression, returning path:line:text matches.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Regular expression pattern"
+          },
+          "path": {
+            "type": "string",
+            "description": "Optional file or directory to search (default work_dir)"
+          },
+          "glob": {
+            "type": "string",
+            "description": "Optional filename glob filter (e.g. *.go)"
+          },
+          "case_insensitive": {
+            "type": "boolean",
+            "description": "Case-insensitive regex matching"
+          },
+          "max_results": {
+            "type": "integer",
+            "description": "Max matching lines (default 100, max 500)"
+          }
+        },
+        "required": ["pattern"]
+      }
+    }
+  ]
+}
