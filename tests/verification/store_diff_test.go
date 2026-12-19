@@ -69,7 +69,7 @@ func TestStoreDifferentialMemVsDisk(t *testing.T) {
 		case roll < 55 || len(memIDs) == 0:
 			text := fmt.Sprintf("msg-%d", step)
 			e := trace.Entry{
-				Type:    trace.TypeUser,
+				Type:    trace.TypeObservation,
 				Content: []trace.Block{{Type: trace.BlockText, Text: text}},
 			}
 			me, err := mem.Append(e)
