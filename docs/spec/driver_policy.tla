@@ -79,7 +79,8 @@ FinishRecovery ==
     /\ crashed
     /\ \A t \in Tools : completed[t] # "pending"
     /\ crashed' = FALSE
-    /\ UNCHANGED <<order, cursor, inflight, completed>>
+    /\ cursor' = Len(order) + 1
+    /\ UNCHANGED <<order, inflight, completed>>
 
 Next ==
     \/ StartWave
@@ -87,6 +88,7 @@ Next ==
     \/ Crash
     \/ \E t \in Tools : RecoverTool(t)
     \/ FinishRecovery
+    \/ (cursor > Len(order) /\ ~crashed /\ inflight = {} /\ UNCHANGED vars)
 
 Spec == Init /\ [][Next]_vars
 

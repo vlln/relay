@@ -124,17 +124,25 @@ func TestRelayToolPTYInteractiveREPLCtrlCAndCleanup(t *testing.T) {
 		t.Fatalf("expected ctrl+c to raise KeyboardInterrupt and keep REPL alive, got: %#v", r5)
 	}
 
-	// 4b. Verify pty_list reports the active python3 session.
+	// 4b. Verify pty_list reports the active python3 session with accurate fields.
 	listed := callPTY("c5b", "pty_list", map[string]any{}, nil)
 	sessions, _ := listed["sessions"].([]any)
 	if len(sessions) != 1 {
 		t.Fatalf("expected 1 active session in pty_list, got: %#v", listed)
 	}
+	entry, _ := sessions[0].(map[string]any)
+	if entry["pty_id"] != ptyID || entry["command"] != "python3" || entry["running"] != true {
+		t.Fatalf("unexpected pty_list entry: %#v", entry)
+	}
 
-	// 5. Close REPL cleanly.
+	// 5. Close REPL cleanly and confirm pty_list is now empty.
 	closed := callPTY("c6", "pty_close", map[string]any{"pty_id": ptyID}, nil)
 	if closed["closed"] != true {
 		t.Fatalf("unexpected pty_close result: %#v", closed)
+	}
+	after := callPTY("c7", "pty_list", map[string]any{}, nil)
+	if rem, _ := after["sessions"].([]any); len(rem) != 0 {
+		t.Fatalf("expected 0 sessions in pty_list after pty_close, got: %#v", after)
 	}
 }
 
