@@ -24,9 +24,9 @@ Every metric below comes from the checked-in suite (`make guard vet test fuzz tl
   - `fx` (`0.0.21`, Zig static): **0.344 ms** (`9.62 MiB` peak RSS), **17.55 MiB** (`1` file).
   - `dsh` (`0.3.0-rc.4`, Node): **104.523 ms** (`62.07 MiB` peak RSS), **826.56 MiB** (`43,437` files incl. Node).
   - `pi` (`0.73.1`, Node): **612.779 ms** (`148.70 MiB` peak RSS), **263.07 MiB** (`19,659` files incl. Node).
-- **$N = 10^6$ session scale** (`226.72 MiB` compacted log, active tail = `50`):
-  - **Cold `Open()`**: **0.176 ms** warm cache / **0.289 ms** `posix_fadvise`-evicted—flat from $N = 100$ (`0.293 ms` evicted) to $N = 10^6$ (`0.289 ms`). For comparison on the same host, `dsh` (`zstd` full read) takes `4,937.689 ms` evicted at $N = 10^6$, and `pi` times out past `60 s` (uncompacted worst-case `relay` is `2,551.933 ms` evicted / `1,593.87 MiB` HeapAlloc).
-  - **Compacted `Project()`**: **0.010 ms** (`49` projected messages).
+- **$N = 10^6$ session scale** (`226.72 MiB` log with a compaction checkpoint keeping the last `50` active events):
+  - **Cold `Open()`**: **0.176 ms** warm cache / **0.289 ms** `posix_fadvise`-evicted—flat from $N = 100$ (`0.293 ms`) to $N = 10^6$ (`0.289 ms`) via $O(\text{tail})$ reverse tail scan (vs. `dsh` `4,937.689 ms` full read and `pi` timeout `> 60 s`; see [`REPORT.md`](benchmarks/evidence/REPORT.md) for full-replay controls and `dsh` compression ablations).
+  - **`Project()`**: **0.010 ms** (`49` projected messages).
   - **Durable `Append()`** (`fdatasync`): **1.995 ms** p50 (`0` `manifest.json` rewrites on the append hot path).
   - **Zero-copy branch (`Checkout` + `Append`)**: **7.666 ms** (`N = 100`) to **9.449 ms** (`N = 10^6`), constant **335 B** disk delta (vs. `pi` standalone `createBranchedSession` at $N = 10^5$: `1,007.863 ms` / `41.98 MiB`).
 - **Large payloads & crash recovery**:

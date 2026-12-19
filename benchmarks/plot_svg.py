@@ -37,11 +37,14 @@ def svg_header(w: int, h: int, title: str, subtitle: str) -> list[str]:
         '    <pattern id="pxg" width="16" height="16" patternUnits="userSpaceOnUse">',
         f'      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="{C_GRID}" stroke-width="1"/>',
         "    </pattern>",
+        f'    <clipPath id="cardClip"><rect x="2" y="2" width="{w-4}" height="{h-4}" rx="11"/></clipPath>',
         "  </defs>",
         f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" rx="12" fill="{C_BG}" stroke="{C_BORDER}" stroke-width="2"/>',
-        f'  <rect x="2" y="2" width="{w-4}" height="{h-4}" rx="11" fill="url(#pxg)" opacity="0.55"/>',
-        f'  <rect x="2" y="{h-6}" width="{w-4}" height="4" fill="{C_GRID}"/>',
-        f'  <rect x="2" y="{h-6}" width="160" height="4" fill="{C_RED}"/>',
+        '  <g clip-path="url(#cardClip)">',
+        f'    <rect x="2" y="2" width="{w-4}" height="{h-4}" fill="url(#pxg)" opacity="0.55"/>',
+        f'    <rect x="0" y="{h-7}" width="{w}" height="7" fill="{C_GRID}"/>',
+        f'    <rect x="0" y="{h-7}" width="160" height="7" fill="{C_RED}"/>',
+        "  </g>",
         # Tiny repeater emblem mark
         '  <g transform="translate(26, 22)">',
         '    <rect x="0" y="0" width="22" height="22" rx="3" fill="#D1D5DB" stroke="#4B5056" stroke-width="1.5"/>',
@@ -68,8 +71,8 @@ def fmt_mib(b: int) -> str:
 
 
 def render_scaling(data: dict) -> str:
-    w, h = 880, 390
-    ml, mr, mt, mb = 78, 195, 76, 56
+    w, h = 880, 404
+    ml, mr, mt, mb = 78, 212, 88, 56
     pw, ph = w - ml - mr, h - mt - mb
 
     host = data["host"]
@@ -113,11 +116,11 @@ def render_scaling(data: dict) -> str:
         return pts
 
     series = [
-        ("relay (compacted, tail=50)", extract("relay", "scales", "cold_open_fadvise_evicted"), C_RED, False, 3.0),
-        ("relay (uncompacted full)", extract("relay", "uncompacted_scales", "cold_open_fadvise_evicted"), C_RED, True, 1.8),
+        ("relay (checkpoint, tail=50)", extract("relay", "scales", "cold_open_fadvise_evicted"), C_RED, False, 3.0),
+        ("relay (full replay)", extract("relay", "uncompacted_scales", "cold_open_fadvise_evicted"), C_RED, True, 1.8),
         ("fx sessions (schema-v3)", extract("fx", "scales", "cli_sessions_list"), C_EMERALD, False, 2.2),
         ("dsh (zstd full read)", extract("dsh", "scales", "cold_open_fadvise_evicted"), C_AMBER, False, 2.2),
-        ("pi (compacted, tail=50)", extract("pi", "scales", "cold_open_fadvise_evicted"), C_LAPIS, False, 2.2),
+        ("pi (checkpoint, tail=50)", extract("pi", "scales", "cold_open_fadvise_evicted"), C_LAPIS, False, 2.2),
     ]
 
     for label, pts, color, dashed, sw in series:
@@ -154,13 +157,13 @@ def render_scaling(data: dict) -> str:
         ly += 38
 
     lines.append(f'  <text x="{lx}" y="{mt+ph-12}" font-family="{SANS}" font-size="10" fill="{C_MUTED}">Lower is better · Log-log axes</text>')
-    lines.append(f'  <text x="{lx}" y="{mt+ph+2}" font-family="{SANS}" font-size="10" fill="{C_MUTED}">fx measures CLI `fx sessions`</text>')
+    lines.append(f'  <text x="{lx}" y="{mt+ph+2}" font-family="{SANS}" font-size="10" fill="{C_MUTED}">fx measures CLI: fx sessions</text>')
     lines.append("</svg>")
     return "\n".join(lines) + "\n"
 
 
 def render_startup_footprint(data: dict) -> str:
-    w, h = 880, 290
+    w, h = 880, 316
     lines = svg_header(
         w,
         h,
@@ -199,7 +202,7 @@ def render_startup_footprint(data: dict) -> str:
     ]
 
     for title, x0, pw, getter, formatter, lo, hi, ticks in panels:
-        y0, ph = 84, 152
+        y0, ph = 86, 178
         lines.append(f'  <text x="{x0}" y="{y0-10}" font-family="{SANS}" font-size="12" font-weight="700" fill="{C_TEXT}">{escape(title)}</text>')
         lines.append(f'  <rect x="{x0}" y="{y0}" width="{pw}" height="{ph}" fill="#FFFFFF" stroke="{C_BORDER}" stroke-width="1"/>')
 
@@ -213,19 +216,19 @@ def render_startup_footprint(data: dict) -> str:
         for i, (tid, tlabel, color) in enumerate(order):
             val = getter(tid)
             bw = max(6.0, (math.log10(val) - lo) / (hi - lo) * pw)
-            by = y0 + i * row_h + 11
-            bh = 16
+            by = y0 + i * row_h + 18
+            bh = 17
             lines.append(f'  <rect x="{x0+1}" y="{by:.1f}" width="{bw:.1f}" height="{bh}" rx="2" fill="{color}" opacity="0.92"/>')
             # Tiny pixel highlight on top edge of bar
             lines.append(f'  <rect x="{x0+1}" y="{by:.1f}" width="{bw:.1f}" height="3" fill="#FFFFFF" opacity="0.22"/>')
             text_x = x0 + bw + 8 if bw < pw - 105 else x0 + bw - 8
             anchor = "start" if bw < pw - 105 else "end"
             fill = C_TEXT if bw < pw - 105 else "#FFFFFF"
-            lines.append(f'  <text x="{text_x:.1f}" y="{by+12:.1f}" text-anchor="{anchor}" font-family="{MONO}" font-size="10.5" font-weight="700" fill="{fill}">{escape(formatter(val))}</text>')
+            lines.append(f'  <text x="{text_x:.1f}" y="{by+12.5:.1f}" text-anchor="{anchor}" font-family="{MONO}" font-size="10.5" font-weight="700" fill="{fill}">{escape(formatter(val))}</text>')
             # Small target label above or left
-            lines.append(f'  <text x="{x0+6}" y="{by-2:.1f}" font-family="{SANS}" font-size="10" fill="{C_MUTED}">{escape(tlabel)}</text>')
+            lines.append(f'  <text x="{x0+6}" y="{by-4:.1f}" font-family="{SANS}" font-size="10" fill="{C_MUTED}">{escape(tlabel)}</text>')
 
-    lines.append(f'  <text x="40" y="{h-22}" font-family="{SANS}" font-size="10.5" fill="{C_MUTED}">Shorter bar is better · 0-dep single static binaries (fx, relay) vs. npm + Node runtime trees (pi, dsh).</text>')
+    lines.append(f'  <text x="40" y="{h-20}" font-family="{SANS}" font-size="10.5" fill="{C_MUTED}">Shorter bar is better · 0-dep single static binaries (fx, relay) vs. npm + Node runtime trees (pi, dsh).</text>')
     lines.append("</svg>")
     return "\n".join(lines) + "\n"
 
