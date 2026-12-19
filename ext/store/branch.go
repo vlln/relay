@@ -129,9 +129,12 @@ func (l *Log) Checkout(targetID *string) error {
 	}
 
 	tid := *targetID
-	loc, ok := l.ensureTargetLoadedLocked(tid)
+	loc, ok := l.byID[tid]
 	if !ok {
-		return fmt.Errorf("checkout target %q not found", tid)
+		loc, ok = l.ensureTargetLoadedLocked(tid)
+		if !ok {
+			return fmt.Errorf("checkout target %q not found", tid)
+		}
 	}
 	ents := l.branches[loc.branch]
 	if loc.idx == len(ents)-1 {

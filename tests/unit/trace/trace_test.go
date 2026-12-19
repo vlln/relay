@@ -1154,3 +1154,69 @@ func TestTornTailTruncatedBeforeSubsequentAppend(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckoutCompactedTailRemainsLazy(t *testing.T) {
+	dir := t.TempDir()
+	log, err := store.OpenOrCreate(dir, "lazy-checkout", "sha256:test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keptID string
+	for i := 0; i < 40; i++ {
+		ents, err := log.Append(trace.Entry{
+			Type:    trace.TypeObservation,
+			Source:  trace.SourceUser,
+			Content: []trace.Block{{Type: trace.BlockText, Text: fmt.Sprintf("msg-%d", i)}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 30 {
+			keptID = ents[0].ID
+		}
+	}
+	if _, err := log.Append(trace.Entry{
+		Type:        trace.TypeCompaction,
+		Summary:     "prefix compacted",
+		FirstKeptID: keptID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = log.Close()
+
+	reopened, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	// Checkout and append at an entry already inside the compacted tail.
+	if err := reopened.Checkout(&keptID); err != nil {
+		t.Fatalf("checkout compacted tail entry failed: %v", err)
+	}
+	branched, err := reopened.Append(trace.Entry{
+		Type:    trace.TypeObservation,
+		Source:  trace.SourceUser,
+		Content: []trace.Block{{Type: trace.BlockText, Text: "on-new-branch"}},
+	})
+	if err != nil {
+		t.Fatalf("append after lazy checkout failed: %v", err)
+	}
+	if reopened.ActiveBranch() == "main" {
+		t.Fatalf("expected new branch after interior checkout+append, still on main")
+	}
+
+	// Verify full ancestry resolves intact on demand after reopen.
+	finalLog, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finalLog.Close()
+	path := finalLog.PathToRoot(branched[0].ID)
+	if len(path) != 32 { // indices 0..30 (31 entries) + 1 branched entry
+		t.Fatalf("expected 32 entries on branched path, got %d", len(path))
+	}
+	if path[0].Content[0].Text != "msg-0" || path[30].ID != keptID || path[31].Content[0].Text != "on-new-branch" {
+		t.Fatalf("unexpected branched ancestry endpoints")
+	}
+}
