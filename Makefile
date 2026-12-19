@@ -24,6 +24,7 @@ guard:
 	@! grep -rn 'FirstKeptID' ext/ cmd/ --exclude-dir=store --exclude-dir=rpc || (echo "ERROR: compaction projection must delegate to trace.Project instead of manual FirstKeptID scans" && exit 1)
 	@sloc=$$(cat internal/kernel/*.go internal/trace/*.go internal/profile/*.go pkg/relay/*.go | grep -cve '^\s*$$' -e '^\s*//' || true); 	test "$$sloc" -le "$(L0_MAX_SLOC)" || (echo "ERROR: Layer 0 L_sloc=$$sloc exceeds ratchet $(L0_MAX_SLOC)" && exit 1)
 	@api_cross=$$(go run ./tools/pareto-l | sed -n 's/.*L_api_cross=\([0-9]*\).*/\1/p'); 	test -n "$$api_cross" && test "$$api_cross" -le "$(L0_MAX_API_CROSS)" || (echo "ERROR: Layer 0 L_api_cross=$$api_cross exceeds ratchet $(L0_MAX_API_CROSS)" && exit 1)
+	@go run ./tools/check-invariants
 
 vet:
 	go vet ./...
