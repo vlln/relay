@@ -49,6 +49,7 @@ type ChatConfig struct {
 }
 
 type chatSession struct {
+	isTTY bool
 	cfg       ChatConfig
 	keepLast  int
 	reg       *runtime.Registry
@@ -443,6 +444,7 @@ func (s *chatSession) runREPL(isTTY bool) error {
 	active := false
 	var activeErr error
 
+	s.isTTY = isTTY
 	if isTTY {
 		s.printSessionBanner()
 	}
@@ -452,7 +454,7 @@ func (s *chatSession) runREPL(isTTY bool) error {
 			busy := active
 			activeMu.Unlock()
 			if !busy {
-				fmt.Fprint(s.cfg.Out, "> ")
+				fmt.Fprint(s.cfg.Out, s.promptLabel(useANSIColor(isTTY)))
 			}
 			v, ok := <-replIn
 			return v, ok
@@ -647,10 +649,74 @@ func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, approvalR
 	}
 }
 
+func useANSIColor(isTTY bool) bool {
+	return isTTY && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+}
+
+func styleANSI(color bool, code, text string) string {
+	if !color || text == "" {
+		return text
+	}
+	return "\x1b[" + code + "m" + text + "\x1b[0m"
+}
+
+func (s *chatSession) promptLabel(color bool) string {
+	branch, leaf := "main", "root"
+	if l, err := store.Open(s.cfg.SessionDir); err == nil {
+		if b := l.ActiveBranch(); b != "" {
+			branch = b
+		}
+		if lf := l.ActiveLeafID(); lf != "" {
+			leaf = lf
+			if len(leaf) > 6 {
+				leaf = leaf[:6]
+			}
+		}
+		_ = l.Close()
+	}
+	tag := fmt.Sprintf("[%s@%s]", branch, leaf)
+	return styleANSI(color, "2", tag) + " " + styleANSI(color, "31", ">") + " "
+}
+
+func printHelp(out io.Writer, color bool) {
+	rows := [][2]string{
+		{"/status", "show session, leaf, profile, compaction settings"},
+		{"/sessions", "list saved sessions in the workspace"},
+		{"/tree", "show branches and recent entries with HEAD"},
+		{"/verify", "check active session branch and entry counts"},
+		{"/checkout <id|root>", "move HEAD without copying history"},
+		{"/fork <prof> <sess>", "fork trace to a new profile and session"},
+		{"/model [proto/]model", "show or switch model on a forked session"},
+		{"/compact [summary]", "append a manual summary snapshot"},
+		{"/clear", "clear screen and reprint session banner"},
+		{"/abort", "abort the currently running turn"},
+		{"/quit", "exit relay chat"},
+	}
+	fmt.Fprintln(out, styleANSI(color, "1", "[chat] commands:"))
+	for _, r := range rows {
+		cmd := fmt.Sprintf("%-22s", r[0])
+		fmt.Fprintf(out, "  %s %s\n", styleANSI(color, "1", cmd), styleANSI(color, "2", r[1]))
+	}
+}
+
+func printQuickVerify(out io.Writer, sessionDir string) {
+	l, err := store.Open(sessionDir)
+	if err != nil {
+		fmt.Fprintf(out, "[verify] error: %v\n", err)
+		return
+	}
+	defer l.Close()
+	hdr := l.Header()
+	branch, leaf := l.ActiveBranch(), l.ActiveLeafID()
+	pathLen := len(l.PathToRoot(leaf))
+	fmt.Fprintf(out, "[verify] ok session=%s branches=%d active_branch=%s active_leaf=%s path_entries=%d\n",
+		hdr.ID, len(hdr.Branches), branch, fallbackStr(leaf, "root"), pathLen)
+}
+
 func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 	switch line {
 	case "/help":
-		fmt.Fprintln(s.cfg.Out, "[chat] commands: /help, /status, /sessions, /model [protocol/]model, /tree, /compact [summary], /checkout <id|root>, /fork <profile-dir> <session-dir>, /abort, /quit")
+		printHelp(s.cfg.Out, useANSIColor(s.isTTY))
 	case "/sessions":
 		printSessions(s.cfg.Out, s.cfg.SessionDir)
 	case "/status":
@@ -658,7 +724,14 @@ func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 		fmt.Fprintf(s.cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d\n",
 			sid, leaf, s.cfg.ProfileDir, s.cfg.CompactAtInputTokens, s.keepLast)
 	case "/tree":
-		printSessionTree(s.cfg.Out, s.cfg.SessionDir)
+		printSessionTreeStyled(s.cfg.Out, s.cfg.SessionDir, useANSIColor(s.isTTY))
+	case "/verify":
+		printQuickVerify(s.cfg.Out, s.cfg.SessionDir)
+	case "/clear":
+		if s.isTTY {
+			fmt.Fprint(s.cfg.Out, "\x1b[2J\x1b[H")
+			s.printSessionBanner()
+		}
 	default:
 		return false, nil
 	}
@@ -721,6 +794,9 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		if err := s.getProc().Checkout(targetPtr); err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", err)
+		} else if l, lerr := store.Open(s.cfg.SessionDir); lerr == nil {
+			fmt.Fprintf(s.cfg.ErrOut, "[checkout] branch=%s leaf=%s\n", l.ActiveBranch(), fallbackStr(l.ActiveLeafID(), "root"))
+			_ = l.Close()
 		}
 	case "/fork":
 		fields := strings.Fields(arg)
@@ -969,6 +1045,10 @@ func sendHerdrRPC(method, state string) {
 }
 
 func printSessionTree(out io.Writer, sessionDir string) {
+	printSessionTreeStyled(out, sessionDir, false)
+}
+
+func printSessionTreeStyled(out io.Writer, sessionDir string, color bool) {
 	l, err := store.Open(sessionDir)
 	if err != nil {
 		fmt.Fprintf(out, "[tree] error: %v\n", err)
@@ -988,7 +1068,7 @@ func printSessionTree(out io.Writer, sessionDir string) {
 		meta := hdr.Branches[b]
 		mark := " "
 		if b == activeBranch {
-			mark = "*"
+			mark = styleANSI(color, "31", "*")
 		}
 		parent := "root"
 		if meta.ParentBranch != nil {
@@ -1009,7 +1089,7 @@ func printSessionTree(out io.Writer, sessionDir string) {
 	for _, e := range path[start:] {
 		head := ""
 		if e.ID == activeLeaf {
-			head = " <- HEAD"
+			head = styleANSI(color, "31", " <- HEAD")
 		}
 		preview := ""
 		if e.Type == trace.TypeCompaction {
