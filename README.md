@@ -27,7 +27,7 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 | Install size (w/ runtime) | **7.7 MiB** (`1` file) | 17.6 MiB (`1` file) | 827 MiB (`43k` files) | 263 MiB (`20k` files) |
 | CLI `--version` | 1.9 ms | **0.3 ms** | 105 ms | 613 ms |
 | `10⁶` cold disk open | **0.3 ms** (summary) | 0.5 ms (`fx sessions`) | 4.9 s (`zstd` full) | timeout (`> 60 s`) |
-| `10⁶` branch / fork | **9.4 ms** / `335 B` | — | — | `10⁵`: 1.0 s / `42 MiB` |
+| `10⁶` branch / fork | **9.4 ms** / `335 B` | `10⁵`: 592 ms / `18 MiB` | — | `10⁵`: 1.0 s / `42 MiB` |
 | `10k` crash-cut repair | **auto-repaired** | — | auto-repaired | lost append |
 
 | `relay` micro-benchmark | Result |

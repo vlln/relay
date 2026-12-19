@@ -109,6 +109,11 @@ Measured with `os.wait4()` (`ru_maxrss` in KiB) and `time.perf_counter_ns()` aft
 - **N = 100,000**: `8.423 ms`, disk delta `335 B`.
 - **N = 1,000,000**: `9.449 ms`, disk delta `335 B`.
 
+### Vercel fx (`0.0.21`) — `fx session fork <id> --json` (v2 CRC32C-framed `log.jsonl`)
+- **N = 100** (actual `96` events, `18` turns, log `17,233 B`): `21.81 ms`, disk delta `18,389 B` (`18.0 KiB`), `files_complete: true`.
+- **N = 10,000** (actual `9,996` events, `1,998` turns, log `1,868,261 B`): `54.00 ms`, disk delta `1,869,975 B` (`1.78 MiB`), `files_complete: true`.
+- **N = 100,000** (actual `99,996` events, `19,998` turns, log `18,892,255 B`): `591.84 ms`, disk delta `18,893,989 B` (`18.02 MiB`), `files_complete: true`.
+
 ### Pi Coding Agent — In-File `branch()` vs Standalone `createBranchedSession()`
 - **N = 100**: in-file `branch()+append` `0.038 ms` (disk delta `174 B`); standalone `createBranchedSession` `2.125 ms` (disk delta 0.04 MiB (43,918 B)).
 - **N = 10,000**: in-file `branch()+append` `0.088 ms` (disk delta `174 B`); standalone `createBranchedSession` `32.226 ms` (disk delta 4.20 MiB (4,399,820 B)).
