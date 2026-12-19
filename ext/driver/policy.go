@@ -7,29 +7,19 @@ import (
 	"relay/pkg/relay"
 )
 
-// ReplayPolicy controls how Driver handles a dangling tool_use call left by a
-// prior process crash or restart. The zero value ("") is equivalent to ReplayNever.
-type ReplayPolicy string
+// DefaultMaxParallelTools is the default upper bound on concurrent ParallelSafe
+// tool executions within a single wave when OpenOptions.MaxParallelTools is 0.
+const DefaultMaxParallelTools = 8
 
-const (
-	// ReplayNever (default) never re-executes a dangling tool call on recovery;
-	// instead it injects an "interrupted, outcome unknown" tool_result so the
-	// agent decides whether to retry or inspect state first.
-	ReplayNever ReplayPolicy = "never"
-
-	// ReplaySafe allows Driver to automatically re-execute a dangling tool call
-	// on recovery (intended for strictly idempotent/read-only tools).
-	ReplaySafe ReplayPolicy = "safe"
-)
-
-const defaultInterruptedReason = "tool execution interrupted before completion; outcome unknown (replay policy: never)"
+const defaultInterruptedReason = "tool execution interrupted before completion; outcome unknown (replay_safe=false)"
 
 // ToolPolicy declares optional Layer 1 execution and crash-recovery semantics
-// for a tool name. Its zero value is maximally conservative: serial exclusive
-// execution (ParallelSafe: false) and no automatic crash replay (Replay: ReplayNever).
+// for a tool name. Its zero value is maximally conservative (fail-closed):
+// serial exclusive execution (ParallelSafe: false) and no automatic crash
+// replay (ReplaySafe: false).
 type ToolPolicy struct {
-	ParallelSafe bool         // allow concurrent execution with adjacent ParallelSafe calls
-	Replay       ReplayPolicy // "" or "never" (default) vs "safe"
+	ParallelSafe bool // allow concurrent execution with adjacent ParallelSafe calls
+	ReplaySafe   bool // allow automatic re-execution on crash recovery (idempotent tools only)
 }
 
 // ToolHandler executes a single tool_use block and returns its matching tool_result block.
@@ -60,14 +50,28 @@ func cloneToolPolicies(in map[string]ToolPolicy) map[string]ToolPolicy {
 	return out
 }
 
+// normalizeMaxParallel resolves OpenOptions.MaxParallelTools:
+//   - 0  -> DefaultMaxParallelTools (8)
+//   - >0 -> explicit cap (1 forces strict serial execution)
+//   - <0 -> 0 (unbounded within a ParallelSafe wave)
+func normalizeMaxParallel(n int) int {
+	if n == 0 {
+		return DefaultMaxParallelTools
+	}
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
 // execCallsWithPolicy schedules a batch of tool_use blocks honoring per-tool
-// ParallelSafe barriers while preserving the exact original call order.
-// Contiguous runs of ParallelSafe tools execute concurrently; any non-ParallelSafe
-// tool acts as a strict serial barrier.
-func execCallsWithPolicy(ctx context.Context, calls []relay.Block, policies map[string]ToolPolicy, handler ToolHandler) []relay.Block {
+// ParallelSafe barriers and maxParallel concurrency cap while preserving the
+// exact original call order.
+func execCallsWithPolicy(ctx context.Context, calls []relay.Block, policies map[string]ToolPolicy, maxParallel int, handler ToolHandler) []relay.Block {
+	limit := normalizeMaxParallel(maxParallel)
 	out := make([]relay.Block, len(calls))
 	for i := 0; i < len(calls); {
-		if !resolveToolPolicy(policies, calls[i].Name).ParallelSafe {
+		if limit == 1 || !resolveToolPolicy(policies, calls[i].Name).ParallelSafe {
 			out[i] = handler(ctx, calls[i])
 			i++
 			continue
@@ -76,16 +80,27 @@ func execCallsWithPolicy(ctx context.Context, calls []relay.Block, policies map[
 		for j < len(calls) && resolveToolPolicy(policies, calls[j].Name).ParallelSafe {
 			j++
 		}
-		if j-i == 1 {
+		waveLen := j - i
+		if waveLen == 1 {
 			out[i] = handler(ctx, calls[i])
 		} else {
+			var sem chan struct{}
+			if limit > 0 && waveLen > limit {
+				sem = make(chan struct{}, limit)
+			}
 			var wg sync.WaitGroup
-			wg.Add(j - i)
+			wg.Add(waveLen)
 			for k := i; k < j; k++ {
 				idx := k
 				call := calls[idx]
+				if sem != nil {
+					sem <- struct{}{}
+				}
 				go func() {
 					defer wg.Done()
+					if sem != nil {
+						defer func() { <-sem }()
+					}
 					out[idx] = handler(ctx, call)
 				}()
 			}

@@ -57,14 +57,15 @@ func (p RetryPolicy) Normalized() (maxRetries int, baseDelay, maxDelay time.Dura
 
 // OpenOptions configures an embedded Layer 0 Engine wrapped by Driver.
 type OpenOptions struct {
-	Profile      *relay.Profile        // required semantic profile
-	Store        relay.Store           // optional; defaults to a fresh MemStore when nil
-	Provider     relay.StreamProvider  // model transport implementation
-	Tools        ToolExecutor          // optional batch tool executor
-	Tool         ToolHandler           // optional per-call tool handler scheduled by ToolPolicies
-	ToolPolicies map[string]ToolPolicy // optional per-tool ParallelSafe & ReplayPolicy overrides
-	Compact      CompactFunc
-	Retry        RetryPolicy
+	Profile          *relay.Profile        // required semantic profile
+	Store            relay.Store           // optional; defaults to a fresh MemStore when nil
+	Provider         relay.StreamProvider  // model transport implementation
+	Tools            ToolExecutor          // optional batch tool executor
+	Tool             ToolHandler           // optional per-call tool handler scheduled by ToolPolicies
+	ToolPolicies     map[string]ToolPolicy // optional per-tool ParallelSafe & ReplaySafe overrides
+	MaxParallelTools int                   // max concurrent ParallelSafe tools (0 = default 8, 1 = serial, <0 = unlimited)
+	Compact          CompactFunc
+	Retry            RetryPolicy
 }
 
 // TurnCallbacks receives streaming and lifecycle updates during RunTurn.
@@ -117,13 +118,14 @@ type activeStep struct {
 
 // Driver orchestrates single-session turns over a Layer 0 pkg/relay.Engine.
 type Driver struct {
-	eng          *relay.Engine
-	sink         *CoalescingSink
-	tools        ToolExecutor
-	tool         ToolHandler
-	toolPolicies map[string]ToolPolicy
-	compact      CompactFunc
-	retry        RetryPolicy
+	eng              *relay.Engine
+	sink             *CoalescingSink
+	tools            ToolExecutor
+	tool             ToolHandler
+	toolPolicies     map[string]ToolPolicy
+	maxParallelTools int
+	compact          CompactFunc
+	retry            RetryPolicy
 
 	turnMu  sync.Mutex
 	stateMu sync.Mutex
@@ -135,11 +137,12 @@ type Driver struct {
 // Open opens a Layer 0 Engine and wraps it in a Layer 1 Driver.
 func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
 	d := &Driver{
-		tools:        opts.Tools,
-		tool:         opts.Tool,
-		toolPolicies: cloneToolPolicies(opts.ToolPolicies),
-		compact:      opts.Compact,
-		retry:        opts.Retry,
+		tools:            opts.Tools,
+		tool:             opts.Tool,
+		toolPolicies:     cloneToolPolicies(opts.ToolPolicies),
+		maxParallelTools: opts.MaxParallelTools,
+		compact:          opts.Compact,
+		retry:            opts.Retry,
 	}
 	d.sink = NewCoalescingSink(relay.SinkFunc(d.onEvent))
 	eng, ready, err := relay.Open(relay.OpenOptions{
@@ -221,7 +224,7 @@ func (d *Driver) recoverByPolicyLocked(ctx context.Context, interruptedReason st
 	var safeCalls []relay.Block
 	var safeIdx []int
 	for i, c := range pending {
-		if resolveToolPolicy(d.toolPolicies, c.Name).Replay == ReplaySafe {
+		if resolveToolPolicy(d.toolPolicies, c.Name).ReplaySafe {
 			safeCalls = append(safeCalls, c)
 			safeIdx = append(safeIdx, i)
 		} else {
@@ -487,11 +490,11 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 
 func (d *Driver) execTools(ctx context.Context, calls []relay.Block) []relay.Block {
 	if d.tool != nil {
-		return execCallsWithPolicy(ctx, calls, d.toolPolicies, d.tool)
+		return execCallsWithPolicy(ctx, calls, d.toolPolicies, d.maxParallelTools, d.tool)
 	}
 	if d.tools != nil {
 		if len(d.toolPolicies) > 0 {
-			return execCallsWithPolicy(ctx, calls, d.toolPolicies, d.singleToolHandler())
+			return execCallsWithPolicy(ctx, calls, d.toolPolicies, d.maxParallelTools, d.singleToolHandler())
 		}
 		return d.tools(ctx, calls)
 	}

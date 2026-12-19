@@ -83,7 +83,7 @@ func TestDriverToolPolicyParallelWaveBarriers(t *testing.T) {
 		Profile:  prof,
 		Provider: prov,
 		ToolPolicies: map[string]driver.ToolPolicy{
-			"read_file": {ParallelSafe: true, Replay: driver.ReplaySafe},
+			"read_file": {ParallelSafe: true, ReplaySafe: true},
 			// write_file omitted -> zero-value default: ParallelSafe=false, Replay=never
 		},
 		Tool: func(ctx context.Context, call relay.Block) relay.Block {
@@ -208,8 +208,8 @@ func TestDriverToolPolicyCrashRecoveryAutoReplayAndNever(t *testing.T) {
 		Store:    diskLog2,
 		Provider: prov,
 		ToolPolicies: map[string]driver.ToolPolicy{
-			"read_file":  {ParallelSafe: true, Replay: driver.ReplaySafe},
-			"send_email": {ParallelSafe: false, Replay: driver.ReplayNever},
+			"read_file":  {ParallelSafe: true, ReplaySafe: true},
+			"send_email": {ParallelSafe: false, ReplaySafe: false},
 		},
 		Tool: func(ctx context.Context, call relay.Block) relay.Block {
 			if call.Name == "send_email" {
@@ -292,7 +292,7 @@ func TestDriverRecoverByPolicyExplicitReport(t *testing.T) {
 		Profile: prof,
 		Store:   mem,
 		ToolPolicies: map[string]driver.ToolPolicy{
-			"read_file": {Replay: driver.ReplaySafe},
+			"read_file": {ReplaySafe: true},
 		},
 		Tool: func(_ context.Context, call relay.Block) relay.Block {
 			return relay.Block{Type: "tool_result", ToolUseID: call.ID, Content: "ok"}
@@ -313,4 +313,61 @@ func TestDriverRecoverByPolicyExplicitReport(t *testing.T) {
 	if len(drv.Engine().PendingToolUses()) != 0 {
 		t.Fatalf("expected 0 pending tool uses after RecoverByPolicy")
 	}
+}
+
+func TestDriverMaxParallelToolsCap(t *testing.T) {
+	runCase := func(t *testing.T, maxParallel int, wantMaxPeak int32) {
+		t.Helper()
+		prof := testProfile(t, "read_file")
+		calls := make([]relay.Block, 6)
+		for i := range calls {
+			calls[i] = relay.Block{Type: "tool_use", ID: "c" + string(rune('1'+i)), Name: "read_file"}
+		}
+		prov := &seqProvider{
+			results: []relay.ActionResult{
+				{StopReason: "tool_use", Content: calls},
+				{StopReason: "end_turn", Content: []relay.Block{{Type: "text", Text: "done"}}},
+			},
+		}
+
+		var active, peak atomic.Int32
+		drv, _, err := driver.Open(driver.OpenOptions{
+			Profile:          prof,
+			Provider:         prov,
+			MaxParallelTools: maxParallel,
+			ToolPolicies: map[string]driver.ToolPolicy{
+				"read_file": {ParallelSafe: true, ReplaySafe: true},
+			},
+			Tool: func(_ context.Context, call relay.Block) relay.Block {
+				cur := active.Add(1)
+				for {
+					prev := peak.Load()
+					if cur <= prev || peak.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(15 * time.Millisecond)
+				active.Add(-1)
+				return relay.Block{Type: "tool_result", ToolUseID: call.ID, Content: "ok:" + call.ID}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer drv.Close()
+
+		if _, err := drv.Engine().AppendObservation("user", false, []relay.Block{{Type: "text", Text: "go"}}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := drv.RunTurn(context.Background(), driver.TurnOptions{})
+		if err != nil || res.Status != "completed" {
+			t.Fatalf("unexpected result: res=%+v err=%v", res, err)
+		}
+		if got := peak.Load(); got > wantMaxPeak || (wantMaxPeak > 1 && got < 2) {
+			t.Fatalf("MaxParallelTools=%d: peak concurrency=%d, want in [%d..%d]", maxParallel, got, min(2, int(wantMaxPeak)), wantMaxPeak)
+		}
+	}
+
+	t.Run("cap_2", func(t *testing.T) { runCase(t, 2, 2) })
+	t.Run("cap_1_serial", func(t *testing.T) { runCase(t, 1, 1) })
 }
