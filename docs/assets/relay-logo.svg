@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 180" width="880" height="180" role="img" aria-label="relay — Minecraft Redstone Repeater inspired emblem">
+  <defs>
+    <pattern id="pxgrid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#ECEEF1" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="stoneTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#D8DCE2"/>
+      <stop offset="100%" stop-color="#BCC2CA"/>
+    </linearGradient>
+    <linearGradient id="glowRed" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FF5C5C"/>
+      <stop offset="100%" stop-color="#B91C1C"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Crisp light stone card so it reads sharply on both GitHub Light & Dark -->
+  <rect x="1" y="1" width="878" height="178" rx="12" fill="#FAFAFB" stroke="#DFE2E7" stroke-width="2"/>
+  <rect x="2" y="2" width="876" height="176" rx="11" fill="url(#pxgrid)" opacity="0.7"/>
+
+  <!-- Subtle redstone rail accent across bottom -->
+  <rect x="2" y="174" width="876" height="4" rx="0" fill="#ECEEF1"/>
+  <rect x="2" y="174" width="196" height="4" fill="#DC2626"/>
+  <rect x="210" y="174" width="24" height="4" fill="#EF4444"/>
+  <rect x="242" y="174" width="12" height="4" fill="#F87171"/>
+
+  <!-- Emblem: Top-down Pixel-Grid Redstone Repeater (120x120 centered at x=96, y=90) -->
+  <g transform="translate(36, 30)">
+    <!-- Drop shadow -->
+    <rect x="6" y="10" width="112" height="112" rx="6" fill="#1F2328" opacity="0.14"/>
+
+    <!-- Outer dark stone bevel -->
+    <rect x="2" y="2" width="116" height="116" rx="5" fill="#4B5056" stroke="#2D3136" stroke-width="3"/>
+    <!-- Inner beveled stone slab -->
+    <rect x="8" y="8" width="104" height="104" rx="3" fill="url(#stoneTop)"/>
+    <!-- Crisp pixel highlight top/left -->
+    <path d="M 8 110 L 8 8 L 110 8" fill="none" stroke="#F3F4F6" stroke-width="3"/>
+    <path d="M 112 10 L 112 112 L 10 112" fill="none" stroke="#8C939C" stroke-width="3"/>
+
+    <!-- Subtle MC stone speckles -->
+    <rect x="18" y="18" width="8" height="8" fill="#AEB5BE" opacity="0.6"/>
+    <rect x="92" y="22" width="8" height="8" fill="#AEB5BE" opacity="0.5"/>
+    <rect x="22" y="92" width="12" height="8" fill="#AEB5BE" opacity="0.55"/>
+    <rect x="86" y="90" width="8" height="8" fill="#AEB5BE" opacity="0.55"/>
+
+    <!-- Directional arrow triangle (pixel-stepped pointing right, causal DAG direction) -->
+    <polygon points="34,34 86,60 34,86" fill="#6F767F" opacity="0.32"/>
+    <path d="M 38 40 L 78 60 L 38 80 Z" fill="none" stroke="#575D66" stroke-width="3" stroke-linejoin="miter"/>
+
+    <!-- Recessed central 4-tick repeater track -->
+    <rect x="20" y="54" width="80" height="12" fill="#32363C"/>
+    <!-- Active redstone wire inside track -->
+    <rect x="24" y="57" width="72" height="6" fill="#DC2626"/>
+    <!-- 4 discrete tick notches (representing append / run / abort / checkout) -->
+    <rect x="34" y="52" width="4" height="16" fill="#23262A"/>
+    <rect x="52" y="52" width="4" height="16" fill="#23262A"/>
+    <rect x="70" y="52" width="4" height="16" fill="#23262A"/>
+    <rect x="88" y="52" width="4" height="16" fill="#23262A"/>
+
+    <!-- Ambient redstone glows -->
+    <circle cx="36" cy="60" r="22" fill="url(#halo)"/>
+    <circle cx="90" cy="60" r="24" fill="url(#halo)"/>
+
+    <!-- Movable Rear Torch (tick 1: active) -->
+    <rect x="28" y="48" width="16" height="24" rx="1" fill="#23262A"/>
+    <rect x="31" y="51" width="10" height="18" fill="#991B1B"/>
+    <rect x="31" y="46" width="10" height="12" fill="url(#glowRed)"/>
+    <rect x="33" y="48" width="4" height="4" fill="#FEE2E2"/>
+
+    <!-- Fixed Front Output Torch (active signal relay) -->
+    <rect x="82" y="48" width="16" height="24" rx="1" fill="#23262A"/>
+    <rect x="85" y="51" width="10" height="18" fill="#991B1B"/>
+    <rect x="85" y="46" width="10" height="12" fill="url(#glowRed)"/>
+    <rect x="87" y="48" width="4" height="4" fill="#FEE2E2"/>
+
+    <!-- Pixel input/output wire stubs on left & right edges -->
+    <rect x="0" y="56" width="12" height="8" fill="#DC2626"/>
+    <rect x="108" y="56" width="12" height="8" fill="#EF4444"/>
+  </g>
+
+  <!-- Wordmark & engineering tagline -->
+  <g transform="translate(186, 0)">
+    <text x="0" y="96" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="68" font-weight="800" letter-spacing="-2" fill="#1F2328">relay</text>
+    <!-- Redstone pulse badge -->
+    <rect x="218" y="58" width="92" height="24" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <circle cx="232" cy="70" r="3.5" fill="#DC2626"/>
+    <text x="242" y="74.5" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="12" font-weight="700" fill="#991B1B">4-TICK DAG</text>
+
+    <text x="2" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="500" fill="#4B5563">The SQLite of AI Agents — zero-dependency, TLA+-verified Go microkernel.</text>
+    <text x="2" y="152" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13" fill="#6B7280">L0: 1,209 SLOC  ·  9-in-1 static ELF: 7.69 MiB  ·  verbs: append | run | abort | checkout</text>
+  </g>
+</svg>

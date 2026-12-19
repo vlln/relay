@@ -1,13 +1,6 @@
-```
-               _
-   _ __   ___ | | __ _ _   _
-  | '__| / _ \| |/ _` | | | |     The SQLite of AI Agents.
-  | |   |  __/| | (_| | |_| |     1,209-line, zero-dependency, TLA+-verified Go microkernel.
-  |_|    \___||_|\__,_|\__, |
-                       |___/      make build   # 7.69 MiB 9-in-1 static binary
-```
-
-# relay
+<p align="center">
+  <img src="docs/assets/relay-logo.svg" alt="relay — The SQLite of AI Agents" width="100%" />
+</p>
 
 **relay** is an embeddable, deterministic AI agent microkernel written in pure Go with **zero third-party dependencies**. Embed the 1,209-line Layer 0 core directly into your Go service or WebAssembly runtime, layer on the reusable `ext/driver` turn engine, or ship the single **7.69 MiB** static BusyBox binary containing the core, MCP/ACP bridges, and five built-in tools.
 
@@ -16,6 +9,13 @@ Unlike chat-array frameworks or monolithic CLI products, relay models every sess
 ## By the numbers
 
 Every metric below comes from the checked-in suite (`make guard vet test fuzz tlc` and [`benchmarks/evidence/REPORT.md`](benchmarks/evidence/REPORT.md), raw JSON in [`benchmarks/evidence/latest.json`](benchmarks/evidence/latest.json)) measured on `Intel(R) Xeon(R) 6985P-C` (2 vCPU, `7.76 GiB` RAM, `Linux 6.12.117+ x86_64`, `xfs`, `go1.27.5`, `node v24.24.0`):
+
+<p align="center">
+  <img src="docs/assets/bench-scaling.svg" alt="Session Open Scaling (N = 10^2 to 10^6)" width="100%" />
+</p>
+<p align="center">
+  <img src="docs/assets/bench-startup-footprint.svg" alt="CLI Cold Startup and Installed Footprint" width="100%" />
+</p>
 
 - **Layer 0 core**: **1,209 SLOC** (`4,616 bytes` LZMA-compressed AST, `41` narrow-waist symbols), CI-ratcheted at `<= 1,230 SLOC`. Zero `os`, `syscall`, `net/http`, `os/exec`, `time`, or `crypto/rand` imports—compiles natively to `GOOS=js GOARCH=wasm`.
 - **Single static binary**: **7.69 MiB** (`8,061,088 bytes`, `CGO_ENABLED=0 -trimpath -ldflags="-s -w"`, 1 file, 0 deps) bundles all **9 binaries** into one BusyBox multicall executable: `relay` core + `relay-tool-{shell,fs,pty,subagent,web}` + `relay-compact` + `relay-mcp` + `relay-acp`. Embedding Layer 0 into an existing Go host adds `< 200 KB`.
@@ -95,23 +95,9 @@ make build build-ext
 
 Each layer owns its own framing and treats adjacent layers as opaque:
 
-```
-Layer 2 — External Hosts & Outer Kit (dispatched from the single 7.69 MiB BusyBox binary)
-          IDE/editor bridge (`relay-acp`), MCP bridge (`relay-mcp`), compactor (`relay-compact`),
-          tool applets (`relay-tool-{shell,fs,pty,subagent,web}`), or your own host app
-  │
-  ▼  Go narrow waist (`pkg/relay` + `ext/driver`) or JSONL RPC (`relay rpc`)
-Layer 1 — Composable User-Space Runtime (`ext/{provider,store,rpc,driver,runtime,chat,compiler,...}`)
-          Turn engine (`ext/driver`: ToolPolicy wave concurrency, ReplaySafe recovery, Retry-After,
-          compact_retry, non-blocking Reset fence, CoalescingSink),
-          AHS v4 POSIX store (`ext/store`: flock, CAS blobs, O(k) compacted tail, torn-tail repair),
-          vendor HTTP/SSE adapters (`ext/provider`: Anthropic, OpenAI Chat/Responses)
-  │
-  ▼  4 Control Verbs (`append` / `run` / `abort` / `checkout`)
-Layer 0 — Pure Effect-Yielding Microkernel (`internal/{kernel,trace,profile}` + `pkg/relay`)
-          1,209 SLOC, zero OS/HTTP/time/rand, causal DAG Store seam, deterministic Project(),
-          SHA-256 EffectiveProfile, awaiting_tool effect yield, WASM-compilable
-```
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="relay Layered Microkernel Architecture" width="100%" />
+</p>
 
 ## Explicit non-goals
 

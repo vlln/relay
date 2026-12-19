@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-label="Session Open Scaling (N = 10² → 10⁶)">
+  <defs>
+    <pattern id="pxg" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#ECEEF1" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect x="1" y="1" width="878" height="388" rx="12" fill="#FAFAFB" stroke="#DFE2E7" stroke-width="2"/>
+  <rect x="2" y="2" width="876" height="386" rx="11" fill="url(#pxg)" opacity="0.55"/>
+  <rect x="2" y="384" width="876" height="4" fill="#ECEEF1"/>
+  <rect x="2" y="384" width="160" height="4" fill="#DC2626"/>
+  <g transform="translate(26, 22)">
+    <rect x="0" y="0" width="22" height="22" rx="3" fill="#D1D5DB" stroke="#4B5056" stroke-width="1.5"/>
+    <rect x="3" y="9" width="16" height="4" fill="#32363C"/>
+    <rect x="4" y="10" width="14" height="2" fill="#DC2626"/>
+    <rect x="5" y="7" width="4" height="8" fill="#DC2626"/>
+    <rect x="13" y="7" width="4" height="8" fill="#DC2626"/>
+  </g>
+  <text x="58" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#1F2328">Session Open Scaling (N = 10² → 10⁶)</text>
+  <text x="58" y="51" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">Source: benchmarks/evidence/latest.json · Intel(R) Xeon(R) 6985P-C · xfs · fadvise-evicted p50</text>
+  <rect x="78" y="76" width="607" height="258" fill="#FFFFFF" stroke="#DFE2E7" stroke-width="1"/>
+  <line x1="78" y1="334.0" x2="685" y2="334.0" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="68" y="338.0" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">0.1 ms</text>
+  <line x1="78" y1="282.4" x2="685" y2="282.4" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="68" y="286.4" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">1 ms</text>
+  <line x1="78" y1="230.8" x2="685" y2="230.8" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="68" y="234.8" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">10 ms</text>
+  <line x1="78" y1="179.2" x2="685" y2="179.2" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="68" y="183.2" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">100 ms</text>
+  <line x1="78" y1="127.6" x2="685" y2="127.6" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="68" y="131.6" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">1 s</text>
+  <line x1="78" y1="76.0" x2="685" y2="76.0" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="68" y="80.0" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">10 s</text>
+  <line x1="78.0" y1="76" x2="78.0" y2="334" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="78.0" y="354" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">10²</text>
+  <line x1="381.5" y1="76" x2="381.5" y2="334" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="381.5" y="354" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">10⁴</text>
+  <line x1="533.2" y1="76" x2="533.2" y2="334" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="533.2" y="354" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">10⁵</text>
+  <line x1="685.0" y1="76" x2="685.0" y2="334" stroke="#ECEEF1" stroke-width="1"/>
+  <text x="685.0" y="354" text-anchor="middle" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="11" fill="#57606A">10⁶</text>
+  <text x="381.5" y="372" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" fill="#57606A">Session history length (events, log scale)</text>
+  <path d="M 78.0 309.9 L 381.5 309.5 L 533.2 310.2 L 685.0 310.2" fill="none" stroke="#DC2626" stroke-width="3.0" stroke-linejoin="round"/>
+  <rect x="73.8" y="305.7" width="8.4" height="8.4" fill="#DC2626" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="377.3" y="305.3" width="8.4" height="8.4" fill="#DC2626" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="529.0" y="306.0" width="8.4" height="8.4" fill="#DC2626" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="680.8" y="306.0" width="8.4" height="8.4" fill="#DC2626" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M 78.0 310.9 L 381.5 199.2 L 533.2 162.9 L 685.0 106.6" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round"/>
+  <rect x="74.8" y="307.7" width="6.4" height="6.4" fill="#DC2626" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="378.3" y="196.0" width="6.4" height="6.4" fill="#DC2626" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="530.0" y="159.7" width="6.4" height="6.4" fill="#DC2626" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="681.8" y="103.4" width="6.4" height="6.4" fill="#DC2626" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M 78.0 296.7 L 381.5 297.1 L 533.2 297.4 L 685.0 296.8" fill="none" stroke="#15803D" stroke-width="2.2" stroke-linejoin="round"/>
+  <rect x="73.8" y="292.5" width="8.4" height="8.4" fill="#15803D" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="377.3" y="292.9" width="8.4" height="8.4" fill="#15803D" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="529.0" y="293.2" width="8.4" height="8.4" fill="#15803D" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="680.8" y="292.6" width="8.4" height="8.4" fill="#15803D" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M 78.0 242.2 L 381.5 187.5 L 533.2 142.5 L 685.0 91.8" fill="none" stroke="#B45309" stroke-width="2.2" stroke-linejoin="round"/>
+  <rect x="73.8" y="238.0" width="8.4" height="8.4" fill="#B45309" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="377.3" y="183.3" width="8.4" height="8.4" fill="#B45309" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="529.0" y="138.3" width="8.4" height="8.4" fill="#B45309" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="680.8" y="87.6" width="8.4" height="8.4" fill="#B45309" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M 78.0 279.2 L 381.5 196.4 L 533.2 138.1" fill="none" stroke="#2563EB" stroke-width="2.2" stroke-linejoin="round"/>
+  <rect x="73.8" y="275.0" width="8.4" height="8.4" fill="#2563EB" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="377.3" y="192.2" width="8.4" height="8.4" fill="#2563EB" stroke="#FFFFFF" stroke-width="1"/>
+  <rect x="529.0" y="133.9" width="8.4" height="8.4" fill="#2563EB" stroke="#FFFFFF" stroke-width="1"/>
+  <line x1="533.2" y1="138.1" x2="685.0" y2="81.0" stroke="#2563EB" stroke-width="1.5" stroke-dasharray="3 4" opacity="0.7"/>
+  <text x="679.0" y="73.0" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#2563EB">pi timeout (&gt;60s)</text>
+  <text x="703" y="90" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" fill="#1F2328">Engine (rightmost value)</text>
+  <line x1="703" y1="108" x2="721" y2="108" stroke="#DC2626" stroke-width="3.0"/>
+  <text x="727" y="112" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">relay (compacted, tail=50)</text>
+  <text x="727" y="126" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5" fill="#57606A">0.289 ms (N=10⁶)</text>
+  <line x1="703" y1="146" x2="721" y2="146" stroke="#DC2626" stroke-width="2.0" stroke-dasharray="5 3"/>
+  <text x="727" y="150" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">relay (uncompacted full)</text>
+  <text x="727" y="164" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5" fill="#57606A">2,552 ms (N=10⁶)</text>
+  <line x1="703" y1="184" x2="721" y2="184" stroke="#15803D" stroke-width="2.2"/>
+  <text x="727" y="188" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">fx sessions (schema-v3)</text>
+  <text x="727" y="202" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5" fill="#57606A">0.525 ms (N=10⁶)</text>
+  <line x1="703" y1="222" x2="721" y2="222" stroke="#B45309" stroke-width="2.2"/>
+  <text x="727" y="226" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">dsh (zstd full read)</text>
+  <text x="727" y="240" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5" fill="#57606A">4,938 ms (N=10⁶)</text>
+  <line x1="703" y1="260" x2="721" y2="260" stroke="#2563EB" stroke-width="2.2"/>
+  <text x="727" y="264" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">pi (compacted, tail=50)</text>
+  <text x="727" y="278" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace" font-size="10.5" fill="#57606A">626.3 ms (N=10⁵)</text>
+  <text x="703" y="322" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" fill="#57606A">Lower is better · Log-log axes</text>
+  <text x="703" y="336" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10" fill="#57606A">fx measures CLI `fx sessions`</text>
+</svg>
