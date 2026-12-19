@@ -27,17 +27,17 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 | Install size (w/ runtime) | **7.7 MiB** (`1` file) | 17.6 MiB (`1` file) | 827 MiB (`43k` files) | 263 MiB (`20k` files) |
 | CLI `--version` | 1.9 ms | **0.3 ms** | 105 ms | 613 ms |
 | `10⁶` cold disk open | **0.3 ms** (summary) | 0.5 ms (`fx sessions`) | 4.9 s (`zstd` full) | timeout (`> 60 s`) |
-| `10⁶` branch / fork | **9.4 ms** / `335 B` | `10⁵`: 592 ms / `18 MiB` | — | `10⁵`: 1.0 s / `42 MiB` |
-| `10k` crash-cut repair | **auto-repaired** | — | auto-repaired | lost append |
+| `10⁶` branch / fork | **9.4 ms** / `335 B` | `10⁵`: 592 ms / `18 MiB` | `10⁵`: 754 ms / `19 MiB` | `10⁵`: 1.0 s / `42 MiB` |
+| `10k` crash-cut repair | **auto-repaired** | auto-repaired (copy) | auto-repaired | lost append |
 
-| `relay` micro-benchmark | Result |
-| --- | ---: |
-| 50 concurrent `relay rpc` workers | **62 ms** ready · **6.9 MiB** RSS/worker |
-| Incremental `Append` (`10k` base) | **2 µs** p50 · `7 µs` p99 |
-| `1,000` MCTS forks (×10 writes) | **126 ms** (`0.13 ms` / `1.7 KiB` per fork) |
-| Deep tree (`20` nested branches) | `0.4 ms` open · `10 µs` path walk |
+| Micro-benchmark | `relay` | `fx` | `dsh` | `pi` |
+| --- | ---: | ---: | ---: | ---: |
+| Concurrent workers (RSS/w) | 50: 62 ms · `6.9 MiB` | 50: 64 ms · **`6.0 MiB`** | — *(no stdio RPC)* | 25: 15.5 s · `142 MiB` *(50: timeout)* |
+| Append `10k` base (p50 / p99) | **2 / 7 µs** | `13 / 22 µs` *(fmt)* | `93 / 126 µs` | `7 / 15 µs` |
+| `1,000` MCTS forks (×10 writes) | 126 ms / `1.7 KiB` | 2.3 s / `18.3 KiB` | 1.8 s / `19.7 KiB` | **77 ms** / `1.6 KiB` *(in-mem ptr)* |
+| Deep tree (`20` levels) | `0.4 ms` open · **10 µs** walk | `223 KiB` · `1.1 ms` | `206 KiB` · `2.4 ms` | `0.4 ms` open · `10 µs` walk |
 
-*Full methodology, exact decimals, and raw JSON: [`benchmarks/evidence/REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json).*
+*Full methodology, exact decimals, and raw JSON: [`REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json) · [`fx`](benchmarks/evidence/fx-micro-latest.json) · [`dsh`](benchmarks/evidence/dsh-micro-latest.json) · [`pi`](benchmarks/evidence/pi-micro-latest.json).*
 
 ## Four control verbs
 

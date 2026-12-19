@@ -114,6 +114,16 @@ Measured with `os.wait4()` (`ru_maxrss` in KiB) and `time.perf_counter_ns()` aft
 - **N = 10,000** (actual `9,996` events, `1,998` turns, log `1,868,261 B`): `54.00 ms`, disk delta `1,869,975 B` (`1.78 MiB`), `files_complete: true`.
 - **N = 100,000** (actual `99,996` events, `19,998` turns, log `18,892,255 B`): `591.84 ms`, disk delta `18,893,989 B` (`18.02 MiB`), `files_complete: true`.
 
+### DeepSeek Harness (`dsh 0.3.0-rc.4`) — Native `JsonlSessionPersistence.create({ parentSource })` Fork
+- **`compression: none`**:
+  - **N = 100** (base `19,430 B`): `3.81 ms`, disk delta `19,461 B`.
+  - **N = 10,000** (base `1,986,834 B`): `81.20 ms`, disk delta `1,986,867 B` (`1.89 MiB`).
+  - **N = 100,000** (base `20,166,836 B`): `753.78 ms`, disk delta `20,166,870 B` (`19.23 MiB`).
+- **`compression: zstd` (shipped default)**:
+  - **N = 100** (base `815 B`): `3.56 ms`, disk delta `832 B`.
+  - **N = 10,000** (base `29,702 B`): `98.90 ms`, disk delta `28,519 B`.
+  - **N = 100,000** (base `310,444 B`): `809.15 ms`, disk delta `299,106 B` (`292.1 KiB`).
+
 ### Pi Coding Agent — In-File `branch()` vs Standalone `createBranchedSession()`
 - **N = 100**: in-file `branch()+append` `0.038 ms` (disk delta `174 B`); standalone `createBranchedSession` `2.125 ms` (disk delta 0.04 MiB (43,918 B)).
 - **N = 10,000**: in-file `branch()+append` `0.088 ms` (disk delta `174 B`); standalone `createBranchedSession` `32.226 ms` (disk delta 4.20 MiB (4,399,820 B)).
@@ -127,6 +137,7 @@ Measured with `os.wait4()` (`ru_maxrss` in KiB) and `time.perf_counter_ns()` aft
 - **Pi Coding Agent torn-tail crash recovery**: status `torn_line_not_truncated_fused_append_lost`, recovery `43.7986 ms`, entries after reopen `10000` / expected `10001`.
 - **DeepSeek Harness (dsh) 128 KiB append**: `3.383 ms`, total disk delta `184 B`.
 - **DeepSeek Harness (dsh) torn-tail crash recovery**: status `auto_repaired_and_appended`, recovery `58.7382 ms`, entries after reopen `10017` / expected `10017`.
+- **Vercel fx (`0.0.21`) torn-tail crash recovery** (`10,000` valid CRC32C-framed events, `1,999` turns, `1,682,992 B` + `103 B` truncated tail): `fx session recover` status `recovered`, recovery `34.56 ms`, `10,000` valid lines (`contains_torn: false`, `permission_rules_dropped: false`), copy disk delta `1,683,714 B` (`1.61 MiB`). Direct `fx session --id <id> --tail 5 --json` (`27.53 ms`) and `fx session fork` (`51.24 ms`) also succeed with `1,999` valid turns.
 
 ## 9. Methodological Notes & Threats to Validity
 
@@ -172,3 +183,44 @@ Phase breakdown of `1,000` forks × `10` appends (`117.51 ms` profiled run): `1,
 - `Open`: `0.415 ms`
 - `PathToRoot` (100 entries across 20 branches): `0.010 ms`
 - `Checkout` (level 1 / level 20): `0.038 ms` / `0.026 ms`
+
+### 10.5 Cross-Harness Micro-Benchmark Comparison (`fx`, `dsh`, `pi`)
+
+Raw outputs: [`fx-micro-latest.json`](fx-micro-latest.json) · [`dsh-micro-latest.json`](dsh-micro-latest.json) · [`pi-micro-latest.json`](pi-micro-latest.json).
+
+#### Concurrent Worker Density (spawn → RPC ready, `/proc/<pid>/status` `VmRSS`)
+
+| Harness | Workers | Wall (ms) | Ready p50 / p99 (ms) | Total RSS (MiB) | Avg RSS / worker (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `relay rpc` | 50 | 62.382 | 35.993 / 51.484 | 343.81 | 6.88 |
+| `fx acp --full-access` (`0.0.21`) | 50 | 64.300 | **10.900 / 27.600** | **299.59** | **5.99** |
+| `pi --mode rpc` (`0.73.1`, Node 24) | 25 | 15,457.82 | 15,013.50 / 15,298.98 | 3,555.77 | 142.23 |
+| `pi --mode rpc` (`0.73.1`, Node 24) | 50 | timeout (>30s) | — | — | — |
+| `dsh` (`0.3.0-rc.4`) | — | *(no lightweight stdio RPC mode)* | — | — | — |
+
+#### Incremental `Append` Latency (1,000 sequential ops, no per-line `fsync`)
+
+| Base entries | `relay` p50 / p99 / max (ms) | `fx` fmt-level* p50 / p99 / max (ms) | `dsh` (`none`) p50 / p99 / max (ms) | `pi` (`SessionManager`) p50 / p99 / max (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | **0.002 / 0.016 / 0.087** | 0.013 / 0.023 / 0.202 | 0.100 / 0.607 / 17.291 | 0.009 / 0.027 / 0.624 |
+| 1,000 | **0.002 / 0.010 / 0.076** | 0.013 / 0.021 / 0.032 | 0.095 / 0.251 / 2.196 | 0.007 / 0.016 / 0.585 |
+| 10,000 | **0.002 / 0.007 / 0.016** | 0.013 / 0.022 / 0.181 | 0.093 / 0.126 / 5.067 | 0.007 / 0.015 / 1.216 |
+
+*`fx` exposes no standalone CLI append verb; numbers measure Python v2 CRC32C-framed appends to `log.jsonl`, not Zig runtime internals. `pi` requires at least one `assistant` message to enable real disk persistence in `_persist()` (seeded before timing); without one, `_persist()` runs an $O(N)$ `fileEntries.some(...)` scan on every append.*
+
+#### MCTS / Beam Search Fork Throughput (`100` base entries, `10` writes / fork)
+
+| Harness | 100 forks (ms / B per fork) | 1,000 forks (ms / B per fork) |
+| --- | ---: | ---: |
+| `relay` (`Checkout` + `Append`, atomic `HEAD`) | 11.645 ms / `1,707 B` | 125.713 ms / `1,716 B` |
+| `fx session fork` (`0.0.21`, copy) | 252.10 ms / `19,173 B` | 2,251.70 ms / `18,696 B` |
+| `dsh` (`none`, `parentSource` copy) | 187.75 ms / `20,175 B` | 1,827.38 ms / `20,188 B` |
+| `pi` in-file `branch()` (in-memory `leafId` ptr) | **7.03 ms / `1,669 B`** | **77.31 ms / `1,679 B`** |
+| `pi` standalone `createBranchedSession()` (export only) | 12.77 ms / `9,271 B` | 84.48 ms / `9,274 B` |
+
+#### Deep Nested Branch Tree (`20` levels × `5` entries / level)
+
+- **`relay`**: single store, `Open` `0.415 ms`, `PathToRoot` `0.010 ms` (`len=100`), `Checkout` root `0.038 ms` / tip `0.026 ms`.
+- **`fx 0.0.21`**: 20 copy-based session dirs, total disk `228,605 B` (`root=1,562 B`, `tip=19,133 B`, $O(D^2)$ amplification), `inspect_tip` `1.08 ms`, `fork_root` `1.18 ms`, `fork_tip` `1.70 ms`.
+- **`dsh 0.3.0-rc.4`** (`none`, with `session/end-seed` markers): 20 copy-based session dirs, total disk `210,434 B` (`tip=119` events), `open_tip` `2.428 ms`, `fork_root` `2.600 ms`, `fork_tip` `2.723 ms`.
+- **`pi 0.73.1`**: single JSONL `17,407 B`, `open` `0.370 ms`, `getBranch` `0.010 ms` (`len=101`), `branch(root)` `0.001 ms`, `branch(tip)` `<0.001 ms`.
