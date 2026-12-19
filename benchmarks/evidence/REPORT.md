@@ -196,7 +196,9 @@ Raw outputs: [`fx-micro-latest.json`](fx-micro-latest.json) · [`dsh-micro-lates
 | `fx acp --full-access` (`0.0.21`) | 50 | 64.300 | **10.900 / 27.600** | **299.59** | **5.99** |
 | `pi --mode rpc` (`0.73.1`, Node 24) | 25 | 15,457.82 | 15,013.50 / 15,298.98 | 3,555.77 | 142.23 |
 | `pi --mode rpc` (`0.73.1`, Node 24) | 50 | timeout (>30s) | — | — | — |
-| `dsh` (`0.3.0-rc.4`) | — | *(no lightweight stdio RPC mode)* | — | — | — |
+| `dsh --profile acp` (`0.3.0-rc.4`, Node 24) | 1 | 1,183.92 | 1,183.41 / 1,183.41 | 238.50 | 238.50 |
+| `dsh --profile acp` (`0.3.0-rc.4`, Node 24) | 10 | 9,877.11 | 9,717.28 / 9,803.53 | 2,339.10 | 233.91 |
+| `dsh --profile acp` (`0.3.0-rc.4`, Node 24) | 25 | 28,598.69 | 28,061.92 / 28,448.67 | 5,923.44 | 236.94 |
 
 #### Incremental `Append` Latency (1,000 sequential ops, no per-line `fsync`)
 

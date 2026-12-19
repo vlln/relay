@@ -114,5 +114,32 @@
     "open_tip_ms": 2.428,
     "fork_root_ms": 2.6,
     "fork_tip_ms": 2.723
-  }
+  },
+  "worker_density": [
+    {
+      "workers": 1,
+      "wall_ms": 1183.92,
+      "ready_p50_ms": 1183.41,
+      "ready_p99_ms": 1183.41,
+      "total_rss_mib": 238.5,
+      "avg_rss_mib": 238.5
+    },
+    {
+      "workers": 10,
+      "wall_ms": 9877.11,
+      "ready_p50_ms": 9717.282,
+      "ready_p99_ms": 9803.526,
+      "total_rss_mib": 2339.1,
+      "avg_rss_mib": 233.91
+    },
+    {
+      "workers": 25,
+      "wall_ms": 28598.69,
+      "ready_p50_ms": 28061.924,
+      "ready_p99_ms": 28448.674,
+      "total_rss_mib": 5923.44,
+      "avg_rss_mib": 236.94
+    }
+  ],
+  "worker_density_mode": "dsh --profile acp (stdio JSON-RPC initialize)"
 }

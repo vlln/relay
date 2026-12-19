@@ -32,7 +32,7 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 
 | Micro-benchmark | `relay` | `fx` | `dsh` | `pi` |
 | --- | ---: | ---: | ---: | ---: |
-| Concurrent workers (RSS/w) | 50: 62 ms · `6.9 MiB` | 50: 64 ms · **`6.0 MiB`** | — *(no stdio RPC)* | 25: 15.5 s · `142 MiB` *(50: timeout)* |
+| Concurrent workers (RSS/w) | 50: 62 ms · `6.9 MiB` | 50: 64 ms · **`6.0 MiB`** | 25: 28.6 s · `237 MiB` *(acp)* | 25: 15.5 s · `142 MiB` *(50: timeout)* |
 | Append `10k` base (p50 / p99) | **2 / 7 µs** | `13 / 22 µs` *(fmt)* | `93 / 126 µs` | `7 / 15 µs` |
 | `1,000` MCTS forks (×10 writes) | 126 ms / `1.7 KiB` | 2.3 s / `18.3 KiB` | 1.8 s / `19.7 KiB` | **77 ms** / `1.6 KiB` *(in-mem ptr)* |
 | Deep tree (`20` levels) | `0.4 ms` open · **10 µs** walk | `223 KiB` · `1.1 ms` | `206 KiB` · `2.4 ms` | `0.4 ms` open · `10 µs` walk |
