@@ -189,7 +189,7 @@ func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
 	if len(d.toolPolicies) > 0 {
-		rep, err := d.recoverByPolicyLocked(ctx, "")
+		rep, err := d.recoverByPolicyLocked(ctx, "", nil)
 		return rep.Total, err
 	}
 	pending := d.eng.PendingToolUses()
@@ -209,10 +209,10 @@ func (d *Driver) RecoverPendingTools(ctx context.Context) (int, error) {
 func (d *Driver) RecoverByPolicy(ctx context.Context, interruptedReason string) (RecoveryReport, error) {
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
-	return d.recoverByPolicyLocked(ctx, interruptedReason)
+	return d.recoverByPolicyLocked(ctx, interruptedReason, nil)
 }
 
-func (d *Driver) recoverByPolicyLocked(ctx context.Context, interruptedReason string) (RecoveryReport, error) {
+func (d *Driver) recoverByPolicyLocked(ctx context.Context, interruptedReason string, shouldAbort func() bool) (RecoveryReport, error) {
 	pending := d.eng.PendingToolUses()
 	if len(pending) == 0 {
 		return RecoveryReport{}, nil
@@ -241,6 +241,9 @@ func (d *Driver) recoverByPolicyLocked(ctx context.Context, interruptedReason st
 		for j, origIdx := range safeIdx {
 			results[origIdx] = safeResults[j]
 		}
+	}
+	if shouldAbort != nil && shouldAbort() {
+		return RecoveryReport{}, nil
 	}
 	if _, err := d.eng.AppendObservation("tool", false, results); err != nil {
 		return RecoveryReport{}, err
@@ -379,7 +382,7 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 	}
 
 	if len(d.toolPolicies) > 0 && len(d.eng.PendingToolUses()) > 0 {
-		if _, err := d.recoverByPolicyLocked(tctx, ""); err != nil {
+		if _, err := d.recoverByPolicyLocked(tctx, "", isReset); err != nil {
 			te := &TurnError{Code: "storage_error", Message: err.Error()}
 			return finish("error", te, te)
 		}

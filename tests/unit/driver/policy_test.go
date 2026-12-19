@@ -2,6 +2,8 @@ package driver_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -370,4 +372,180 @@ func TestDriverMaxParallelToolsCap(t *testing.T) {
 
 	t.Run("cap_2", func(t *testing.T) { runCase(t, 2, 2) })
 	t.Run("cap_1_serial", func(t *testing.T) { runCase(t, 1, 1) })
+}
+
+func TestDriverToolPolicyPanicIsolated(t *testing.T) {
+	prof := testProfile(t, "read_file")
+	prov := &seqProvider{
+		results: []relay.ActionResult{
+			{
+				StopReason: "tool_use",
+				Content: []relay.Block{
+					{Type: "tool_use", ID: "ok1", Name: "read_file"},
+					{Type: "tool_use", ID: "boom", Name: "read_file"},
+				},
+			},
+			{
+				StopReason: "end_turn",
+				Content:    []relay.Block{{Type: "text", Text: "survived panic"}},
+			},
+		},
+	}
+
+	drv, _, err := driver.Open(driver.OpenOptions{
+		Profile:  prof,
+		Provider: prov,
+		ToolPolicies: map[string]driver.ToolPolicy{
+			"read_file": {ParallelSafe: true, ReplaySafe: true},
+		},
+		Tool: func(_ context.Context, call relay.Block) relay.Block {
+			if call.ID == "boom" {
+				panic("simulated nil deref")
+			}
+			return relay.Block{Type: "tool_result", ToolUseID: call.ID, Content: "ok"}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+
+	if _, err := drv.Engine().AppendObservation("user", false, []relay.Block{{Type: "text", Text: "go"}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := drv.RunTurn(context.Background(), driver.TurnOptions{})
+	if err != nil || res.Status != "completed" || res.Text != "survived panic" {
+		t.Fatalf("unexpected result: res=%+v err=%v", res, err)
+	}
+
+	path := drv.Engine().ActivePath()
+	var toolEntry *relay.Entry
+	for i := range path {
+		if path[i].Source == "tool" {
+			toolEntry = &path[i]
+			break
+		}
+	}
+	if toolEntry == nil || len(toolEntry.Content) != 2 {
+		t.Fatalf("expected 2 tool results, got %+v", toolEntry)
+	}
+	if toolEntry.Content[0].IsError || toolEntry.Content[0].Content != "ok" {
+		t.Fatalf("expected ok1 to succeed, got %+v", toolEntry.Content[0])
+	}
+	if !toolEntry.Content[1].IsError || !strings.Contains(toolEntry.Content[1].Content, "tool panic: simulated nil deref") {
+		t.Fatalf("expected boom panic to be captured as error result, got %+v", toolEntry.Content[1])
+	}
+}
+
+func TestDriverToolPolicyCancelShortCircuitsQueuedCalls(t *testing.T) {
+	prof := testProfile(t, "read_file")
+	calls := make([]relay.Block, 6)
+	for i := range calls {
+		calls[i] = relay.Block{Type: "tool_use", ID: "q" + string(rune('1'+i)), Name: "read_file"}
+	}
+	prov := &seqProvider{
+		results: []relay.ActionResult{
+			{StopReason: "tool_use", Content: calls},
+			{StopReason: "end_turn", Content: []relay.Block{{Type: "text", Text: "unreachable"}}},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var invoked atomic.Int32
+	drv, _, err := driver.Open(driver.OpenOptions{
+		Profile:          prof,
+		Provider:         prov,
+		MaxParallelTools: 2,
+		ToolPolicies: map[string]driver.ToolPolicy{
+			"read_file": {ParallelSafe: true, ReplaySafe: true},
+		},
+		Tool: func(tctx context.Context, call relay.Block) relay.Block {
+			if invoked.Add(1) == 1 {
+				cancel()
+			}
+			<-tctx.Done()
+			return relay.Block{Type: "tool_result", ToolUseID: call.ID, Content: "canceled", IsError: true}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+
+	if _, err := drv.Engine().AppendObservation("user", false, []relay.Block{{Type: "text", Text: "go"}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := drv.RunTurn(ctx, driver.TurnOptions{})
+	if res.Status != "aborted" || err == nil {
+		t.Fatalf("expected aborted turn, got res=%+v err=%v", res, err)
+	}
+	if got := invoked.Load(); got > 2 {
+		t.Fatalf("expected queued calls to short-circuit on cancel (invoked <= 2), got %d", got)
+	}
+}
+
+func TestDriverAutoRecoverResetDoesNotAppendDirtyResults(t *testing.T) {
+	prof := testProfile(t, "read_file")
+	sessDir := t.TempDir()
+	diskLog, err := store.OpenOrCreate(sessDir, "reset-recover", prof.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer diskLog.Close()
+	if _, err := diskLog.Append(
+		relay.Entry{Type: "observation", Source: "user", Content: []relay.Block{{Type: "text", Text: "hi"}}},
+		relay.Entry{
+			Type:    "action",
+			Content: []relay.Block{{Type: "tool_use", ID: "r1", Name: "read_file"}},
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	drv, _, err := driver.Open(driver.OpenOptions{
+		Profile: prof,
+		Store:   diskLog,
+		ToolPolicies: map[string]driver.ToolPolicy{
+			"read_file": {ParallelSafe: true, ReplaySafe: true},
+		},
+		Tool: func(ctx context.Context, call relay.Block) relay.Block {
+			close(started)
+			<-ctx.Done()
+			return relay.Block{Type: "tool_result", ToolUseID: call.ID, Content: "aborted", IsError: true}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drv.Close()
+
+	done := make(chan driver.TurnResult, 1)
+	go func() {
+		res, _ := drv.RunTurn(context.Background(), driver.TurnOptions{})
+		done <- res
+	}()
+
+	<-started
+	if _, _, err := drv.Reset(); err != nil {
+		t.Fatalf("Reset failed: %v", err)
+	}
+	res := <-done
+	if res.Status != "reset" {
+		t.Fatalf("expected RunTurn status=reset, got %+v", res)
+	}
+	if len(drv.Engine().ActivePath()) != 0 {
+		t.Fatalf("expected clean empty root after Reset, got %d entries", len(drv.Engine().ActivePath()))
+	}
+	// Verify records/main.jsonl on disk still has ONLY the original 2 entries (no dirty tool_result appended).
+	raw, err := os.ReadFile(filepath.Join(sessDir, "records", "main.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("Reset during auto-recovery appended dirty entries: expected 2 lines on disk, got %d:\n%s", len(lines), string(raw))
+	}
 }

@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"relay/pkg/relay"
@@ -64,15 +65,48 @@ func normalizeMaxParallel(n int) int {
 	return n
 }
 
+func canceledToolResult(call relay.Block, err error) relay.Block {
+	return relay.Block{
+		Type:      "tool_result",
+		ToolUseID: call.ID,
+		Content:   fmt.Sprintf("tool execution canceled: %v", err),
+		IsError:   true,
+	}
+}
+
+func callToolSafe(ctx context.Context, call relay.Block, handler ToolHandler) (res relay.Block) {
+	if err := ctx.Err(); err != nil {
+		return canceledToolResult(call, err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			res = relay.Block{
+				Type:      "tool_result",
+				ToolUseID: call.ID,
+				Content:   fmt.Sprintf("tool panic: %v", r),
+				IsError:   true,
+			}
+		}
+	}()
+	return handler(ctx, call)
+}
+
 // execCallsWithPolicy schedules a batch of tool_use blocks honoring per-tool
 // ParallelSafe barriers and maxParallel concurrency cap while preserving the
-// exact original call order.
+// exact original call order. Canceled contexts short-circuit queued calls
+// without launching new handlers, and handler panics are isolated as error
+// tool_results instead of crashing the host process.
 func execCallsWithPolicy(ctx context.Context, calls []relay.Block, policies map[string]ToolPolicy, maxParallel int, handler ToolHandler) []relay.Block {
 	limit := normalizeMaxParallel(maxParallel)
 	out := make([]relay.Block, len(calls))
 	for i := 0; i < len(calls); {
+		if err := ctx.Err(); err != nil {
+			out[i] = canceledToolResult(calls[i], err)
+			i++
+			continue
+		}
 		if limit == 1 || !resolveToolPolicy(policies, calls[i].Name).ParallelSafe {
-			out[i] = handler(ctx, calls[i])
+			out[i] = callToolSafe(ctx, calls[i], handler)
 			i++
 			continue
 		}
@@ -82,26 +116,35 @@ func execCallsWithPolicy(ctx context.Context, calls []relay.Block, policies map[
 		}
 		waveLen := j - i
 		if waveLen == 1 {
-			out[i] = handler(ctx, calls[i])
+			out[i] = callToolSafe(ctx, calls[i], handler)
 		} else {
 			var sem chan struct{}
 			if limit > 0 && waveLen > limit {
 				sem = make(chan struct{}, limit)
 			}
 			var wg sync.WaitGroup
-			wg.Add(waveLen)
 			for k := i; k < j; k++ {
 				idx := k
 				call := calls[idx]
-				if sem != nil {
-					sem <- struct{}{}
+				if err := ctx.Err(); err != nil {
+					out[idx] = canceledToolResult(call, err)
+					continue
 				}
+				if sem != nil {
+					select {
+					case sem <- struct{}{}:
+					case <-ctx.Done():
+						out[idx] = canceledToolResult(call, ctx.Err())
+						continue
+					}
+				}
+				wg.Add(1)
 				go func() {
 					defer wg.Done()
 					if sem != nil {
 						defer func() { <-sem }()
 					}
-					out[idx] = handler(ctx, call)
+					out[idx] = callToolSafe(ctx, call, handler)
 				}()
 			}
 			wg.Wait()
