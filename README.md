@@ -30,7 +30,14 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 | `10⁶` branch / fork | **9.4 ms** / `335 B` | — | — | `10⁵`: 1.0 s / `42 MiB` |
 | `10k` crash-cut repair | **auto-repaired** | — | auto-repaired | lost append |
 
-*Full methodology, exact decimals, `full` vs `summary` ablations, and hardware specs: [`benchmarks/evidence/REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json).*
+| `relay` micro-benchmark | Result |
+| --- | ---: |
+| 50 concurrent `relay rpc` workers | **62 ms** ready · **6.9 MiB** RSS/worker |
+| Incremental `Append` (`10k` base) | **2 µs** p50 · `7 µs` p99 |
+| `1,000` MCTS forks (×10 writes) | **126 ms** (`0.13 ms` / `1.7 KiB` per fork) |
+| Deep tree (`20` nested branches) | `0.4 ms` open · `10 µs` path walk |
+
+*Full methodology, exact decimals, and raw JSON: [`benchmarks/evidence/REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json).*
 
 ## Four control verbs
 

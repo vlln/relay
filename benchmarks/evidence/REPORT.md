@@ -130,3 +130,40 @@ Measured with `os.wait4()` (`ru_maxrss` in KiB) and `time.perf_counter_ns()` aft
 - **Compacted vs. uncompacted control**: Reporting both compacted (active tail = 50) and uncompacted full-history runs eliminates cherry-picking and exposes each engine's true $O(\text{tail})$ fast path alongside its $O(N)$ worst-case slope.
 - **dsh event envelope**: To satisfy `dsh` v4's strict turn/step lifecycle validator without inflating event counts beyond $N$ with extra `turn/start`/`step/start` wrapper rows, `dsh` fixtures emit $N$ identified `user/message` events carrying the exact canonical text payloads.
 
+## 10. Relay Micro-Benchmarks (`benchmarks/micro`)
+
+Raw output: [`micro-latest.json`](micro-latest.json) · runner: `go run ./benchmarks/micro --bin ./relay --profile <dir>`.
+
+### 10.1 Concurrent Worker Density (`./relay rpc`)
+
+| Workers | Wall (ms) | Ready p50 (ms) | Ready p99 (ms) | Total RSS (MiB) | Avg RSS / worker (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2.471 | 2.340 | 2.340 | 6.93 | 6.93 |
+| 10 | 12.719 | 8.492 | 10.309 | 68.77 | 6.88 |
+| 25 | 30.635 | 14.281 | 23.750 | 172.38 | 6.90 |
+| 50 | 62.382 | 35.993 | 51.484 | 343.81 | 6.88 |
+
+### 10.2 Incremental `Append` Latency Distribution (1,000 appends)
+
+| Base entries | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | avg (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 0.002 | 0.005 | 0.016 | 0.087 | 0.003 |
+| 1,000 | 0.002 | 0.003 | 0.010 | 0.076 | 0.003 |
+| 10,000 | 0.002 | 0.005 | 0.007 | 0.016 | 0.003 |
+
+### 10.3 MCTS / Beam Search Fork Throughput (10 appends / fork)
+
+After replacing full `manifest.json` rewrites (`1b20d0a`) with append-only `branches.jsonl`, an atomic `HEAD` pointer, and an $O(1)$ branch counter (`8a93d96`):
+
+| Forks | Before (ms) | After (ms) | Per fork (after) | Disk delta / fork | Speedup |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 26.990 | **11.645** | `0.116 ms` | `1,707 B` | 2.3× |
+| 1,000 | 1,388.677 | **125.713** | `0.126 ms` | `1,716 B` | **11.0×** |
+
+Phase breakdown of `1,000` forks × `10` appends (`117.51 ms` profiled run): `1,000 × Checkout` `28.43 ms` (`28.4 µs/op`, `fsync + rename` on `HEAD`), `1,000 × 1st Append` `58.47 ms` (`58.5 µs/op`, `branches.jsonl` + `HEAD` + `open(O_CREATE)`), `9,000 × normal Append` `30.61 ms` (`3.4 µs/op`).
+
+### 10.4 Deep Nested Branch Tree (20 levels × 5 entries = 100 records)
+
+- `Open`: `0.415 ms`
+- `PathToRoot` (100 entries across 20 branches): `0.010 ms`
+- `Checkout` (level 1 / level 20): `0.038 ms` / `0.026 ms`
