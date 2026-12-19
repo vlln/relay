@@ -189,6 +189,10 @@ func Start(cfg Config) (*Client, error) {
 				if cfg.OnError != nil {
 					cfg.OnError(code, msg, retryable)
 				}
+				select {
+				case c.checkoutAck <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
