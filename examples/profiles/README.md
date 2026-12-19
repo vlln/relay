@@ -6,7 +6,7 @@ Ready-to-compile starter profiles for `relay build`. Swap providers/models by ed
 | --- | --- | --- | --- |
 | `coding/` | `fs`, `shell`, `web` (+ `read_skill`) | `AGENTS.md`, `skills/code-review/SKILL.md` | Day-to-day repository editing and debugging |
 | `freehand/` | `shell` (`bash` only) | Minimal descriptive `system.md` | Free-form shell exploration with zero prescribed workflow |
-| `pty/` | `pty` (`pty_open`, `pty_send`, `pty_read`, `pty_close`) | Interactive PTY `system.md` | Stateful REPLs, debuggers, and TUI sessions |
+| `pty/` | `pty` (`pty_open`, `pty_send`, `pty_read`, `pty_list`, `pty_close`) | Interactive PTY `system.md` | Stateful REPLs, debuggers, and TUI sessions |
 | `readonly/` | `read_file`, `glob`, `grep` | Strict read-only `system.md` | Safe code review and Q&A without write/exec tools |
 
 Build and run a preset:

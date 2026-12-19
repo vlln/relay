@@ -26,8 +26,8 @@ func TestRelayToolPTYInteractiveREPLCtrlCAndCleanup(t *testing.T) {
 		t.Fatalf("--list-tools failed: %v", err)
 	}
 	var decls []map[string]any
-	if err := json.Unmarshal(listOut, &decls); err != nil || len(decls) != 4 {
-		t.Fatalf("expected 4 PTY tool declarations, got %d (%v): %s", len(decls), err, string(listOut))
+	if err := json.Unmarshal(listOut, &decls); err != nil || len(decls) != 5 {
+		t.Fatalf("expected 5 PTY tool declarations, got %d (%v): %s", len(decls), err, string(listOut))
 	}
 
 	reg := runtime.NewRegistry()
@@ -38,7 +38,7 @@ func TestRelayToolPTYInteractiveREPLCtrlCAndCleanup(t *testing.T) {
 		Args:          []string{"--max-sessions", "2", "--max-buffer", "4096"},
 		TimeoutMs:     15000,
 		CancelGraceMs: 500,
-		Tools:         []string{"pty_open", "pty_send", "pty_read", "pty_close"},
+		Tools:         []string{"pty_open", "pty_send", "pty_read", "pty_list", "pty_close"},
 	})
 
 	callPTY := func(id, name string, input map[string]any, onProg func(string)) map[string]any {
@@ -122,6 +122,13 @@ func TestRelayToolPTYInteractiveREPLCtrlCAndCleanup(t *testing.T) {
 	}, nil)
 	if !strings.Contains(r5["output"].(string), "KeyboardInterrupt") || r5["running"] != true {
 		t.Fatalf("expected ctrl+c to raise KeyboardInterrupt and keep REPL alive, got: %#v", r5)
+	}
+
+	// 4b. Verify pty_list reports the active python3 session.
+	listed := callPTY("c5b", "pty_list", map[string]any{}, nil)
+	sessions, _ := listed["sessions"].([]any)
+	if len(sessions) != 1 {
+		t.Fatalf("expected 1 active session in pty_list, got: %#v", listed)
 	}
 
 	// 5. Close REPL cleanly.

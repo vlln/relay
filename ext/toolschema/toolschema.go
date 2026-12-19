@@ -119,6 +119,7 @@ func PTY() []Declaration {
 			"max_wait_ms", p("integer", ""),
 			"expect", p("string", ""),
 		)},
+		{"pty_list", "List active PTY sessions with their pty_id, command, running state, and idle time.", obj(nil)},
 		{"pty_close", "Close a PTY session and terminate its child process.", obj([]string{"pty_id"},
 			"pty_id", p("string", ""),
 		)},

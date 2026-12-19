@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,8 +30,19 @@ type ptyResult struct {
 	Output         string `json:"output"`
 }
 
+type ptyInfo struct {
+	PTYID       string `json:"pty_id"`
+	Command     string `json:"command"`
+	Running     bool   `json:"running"`
+	EchoOff     bool   `json:"echo_off"`
+	ExitCode    *int   `json:"exit_code,omitempty"`
+	UnreadBytes int    `json:"unread_bytes"`
+	IdleMs      int64  `json:"idle_ms"`
+}
+
 type ptySession struct {
 	id        string
+	command   string
 	pty       *osPTY
 	maxBuf    int
 	mu        sync.Mutex
@@ -46,9 +58,10 @@ type ptySession struct {
 	closeOnce sync.Once
 }
 
-func newPTYSession(id string, p *osPTY, maxBuf int) *ptySession {
+func newPTYSession(id, command string, p *osPTY, maxBuf int) *ptySession {
 	s := &ptySession{
 		id:       id,
+		command:  command,
 		pty:      p,
 		maxBuf:   maxBuf,
 		lastUsed: time.Now(),
@@ -301,7 +314,7 @@ func (m *ptyManager) open(command string, args []string, cwd string, envMap map[
 		return nil, err
 	}
 	id := fmt.Sprintf("pty_%d", m.nextID.Add(1))
-	sess := newPTYSession(id, p, m.maxBuffer)
+	sess := newPTYSession(id, command, p, m.maxBuffer)
 
 	m.mu.Lock()
 	m.sessions[id] = sess
@@ -314,6 +327,41 @@ func (m *ptyManager) get(id string) (*ptySession, bool) {
 	defer m.mu.Unlock()
 	s, ok := m.sessions[id]
 	return s, ok
+}
+
+func (m *ptyManager) list() []ptyInfo {
+	m.mu.Lock()
+	m.reapLocked()
+	sessions := make([]*ptySession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+
+	now := time.Now()
+	out := make([]ptyInfo, 0, len(sessions))
+	for _, s := range sessions {
+		running, exitCode, echoOff := s.status()
+		s.mu.Lock()
+		unread := len(s.unread)
+		idleMs := now.Sub(s.lastUsed).Milliseconds()
+		s.mu.Unlock()
+		info := ptyInfo{
+			PTYID:       s.id,
+			Command:     s.command,
+			Running:     running,
+			EchoOff:     echoOff,
+			UnreadBytes: unread,
+			IdleMs:      idleMs,
+		}
+		if !running {
+			code := exitCode
+			info.ExitCode = &code
+		}
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PTYID < out[j].PTYID })
+	return out
 }
 
 func (m *ptyManager) closeOne(id string) bool {
@@ -476,6 +524,10 @@ func dispatch(ctx context.Context, mgr *ptyManager, name string, input map[strin
 			return fmt.Sprintf("unknown pty_id %q", ptyID), true
 		}
 		return drainJSON(sess)
+
+	case "pty_list":
+		b, _ := json.Marshal(map[string]any{"sessions": mgr.list()})
+		return string(b), false
 
 	case "pty_close":
 		if !mgr.closeOne(ptyID) {
