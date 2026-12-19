@@ -449,3 +449,82 @@ func TestCompilerExtendsInheritanceAndCycleRejection(t *testing.T) {
 	}
 
 }
+
+func TestRelayHomeEnvOverrideAndExplicitPrecedence(t *testing.T) {
+	tmp := t.TempDir()
+	relayHome := filepath.Join(tmp, "custom-relay-home")
+	explicitHome := filepath.Join(tmp, "explicit-home")
+	workDir := filepath.Join(tmp, "work")
+	if err := os.MkdirAll(filepath.Join(relayHome, "skills", "home-skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(explicitHome, ".relay", "skills", "explicit-skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relayHome, "config.json"), []byte(`{"provider":{"protocol":"anthropic","base_url":"http://127.0.0.1:9","api_key_env":"RELAY_HOME_KEY","model":"claude-home"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relayHome, "AGENTS.md"), []byte("RELAY_HOME_AGENTS"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(explicitHome, ".relay", "config.json"), []byte(`{"provider":{"protocol":"openai_chat","base_url":"http://127.0.0.1:8","api_key_env":"EXPLICIT_KEY","model":"gpt-explicit"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(explicitHome, ".relay", "AGENTS.md"), []byte("EXPLICIT_AGENTS"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("RELAY_HOME", relayHome)
+	if got := compiler.RelayHome(""); got != filepath.Clean(relayHome) {
+		t.Fatalf("RelayHome(\"\") = %q, want %q", got, filepath.Clean(relayHome))
+	}
+	if got := compiler.RelayHome(explicitHome); got != filepath.Join(explicitHome, ".relay") {
+		t.Fatalf("RelayHome(explicitHome) = %q, want %q", got, filepath.Join(explicitHome, ".relay"))
+	}
+
+	prov, err := compiler.DetectProvider("", "")
+	if err != nil {
+		t.Fatalf("DetectProvider with RELAY_HOME failed: %v", err)
+	}
+	if prov.Protocol != "anthropic" || prov.Model != "claude-home" || prov.APIKeyEnv != "RELAY_HOME_KEY" {
+		t.Fatalf("unexpected provider from RELAY_HOME: %+v", prov)
+	}
+	ctxFiles, skillDirs := compiler.DiscoverContextAndSkills(workDir, "")
+	wantAgents := filepath.Join(relayHome, "AGENTS.md")
+	wantSkills := filepath.Join(relayHome, "skills")
+	if len(ctxFiles) != 1 || ctxFiles[0] != wantAgents {
+		t.Fatalf("DiscoverContextAndSkills ctxFiles = %v, want [%q]", ctxFiles, wantAgents)
+	}
+	if len(skillDirs) != 1 || skillDirs[0] != wantSkills {
+		t.Fatalf("DiscoverContextAndSkills skillDirs = %v, want [%q]", skillDirs, wantSkills)
+	}
+
+	// Explicit homeDir takes precedence over RELAY_HOME.
+	provExp, err := compiler.DetectProvider("", explicitHome)
+	if err != nil {
+		t.Fatalf("DetectProvider with explicitHome failed: %v", err)
+	}
+	if provExp.Protocol != "openai_chat" || provExp.Model != "gpt-explicit" || provExp.APIKeyEnv != "EXPLICIT_KEY" {
+		t.Fatalf("unexpected provider from explicitHome: %+v", provExp)
+	}
+	ctxExp, skillsExp := compiler.DiscoverContextAndSkills(workDir, explicitHome)
+	wantExpAgents := filepath.Join(explicitHome, ".relay", "AGENTS.md")
+	wantExpSkills := filepath.Join(explicitHome, ".relay", "skills")
+	if len(ctxExp) != 1 || ctxExp[0] != wantExpAgents {
+		t.Fatalf("DiscoverContextAndSkills(explicit) ctxFiles = %v, want [%q]", ctxExp, wantExpAgents)
+	}
+	if len(skillsExp) != 1 || skillsExp[0] != wantExpSkills {
+		t.Fatalf("DiscoverContextAndSkills(explicit) skillDirs = %v, want [%q]", skillsExp, wantExpSkills)
+	}
+
+	// Empty RELAY_HOME falls back to os.UserHomeDir()/.relay.
+	t.Setenv("RELAY_HOME", "")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if got := compiler.RelayHome(""); got != filepath.Join(home, ".relay") {
+			t.Fatalf("RelayHome fallback = %q, want %q", got, filepath.Join(home, ".relay"))
+		}
+	}
+}

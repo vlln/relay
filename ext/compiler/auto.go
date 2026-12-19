@@ -104,17 +104,32 @@ func splitModelSpec(spec string) (preset *providerPreset, hasAlias bool, model s
 	return matchPreset("", model, ""), false, model
 }
 
+// RelayHome returns the user-level relay directory.
+// If homeDir is explicit, it returns filepath.Join(homeDir, ".relay").
+// Otherwise it honors $RELAY_HOME if set, falling back to ~/.relay.
+func RelayHome(homeDir string) string {
+	if homeDir != "" {
+		return filepath.Join(homeDir, ".relay")
+	}
+	if v := strings.TrimSpace(os.Getenv("RELAY_HOME")); v != "" {
+		return filepath.Clean(v)
+	}
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		return filepath.Join(h, ".relay")
+	}
+	return ""
+}
+
 func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
 	var cfg ProviderConfig
-	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
-	}
-	if raw, err := os.ReadFile(filepath.Join(homeDir, ".relay", "config.json")); err == nil && homeDir != "" {
-		var uc struct {
-			Provider *ProviderConfig `json:"provider"`
-		}
-		if json.Unmarshal(raw, &uc) == nil && uc.Provider != nil {
-			cfg = *uc.Provider
+	if rh := RelayHome(homeDir); rh != "" {
+		if raw, err := os.ReadFile(filepath.Join(rh, "config.json")); err == nil {
+			var uc struct {
+				Provider *ProviderConfig `json:"provider"`
+			}
+			if json.Unmarshal(raw, &uc) == nil && uc.Provider != nil {
+				cfg = *uc.Provider
+			}
 		}
 	}
 
@@ -135,7 +150,7 @@ func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
 		}
 	}
 	if cfg.Protocol == "" {
-		return ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY/DEEPSEEK_API_KEY, or create ~/.relay/config.json")
+		return ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY/DEEPSEEK_API_KEY, or create config.json in RELAY_HOME (~/.relay/config.json)")
 	}
 	if preset == nil {
 		preset = matchPreset("", cfg.Model, cfg.Protocol)
@@ -163,7 +178,7 @@ func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
 	return cfg, nil
 }
 
-// DiscoverContextAndSkills walks upward from workDir to .git root and checks ~/.relay/.
+// DiscoverContextAndSkills walks upward from workDir to .git root and checks RelayHome (RELAY_HOME or ~/.relay).
 func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, skillsDirs []string) {
 	if workDir == "" {
 		workDir = "."
@@ -171,9 +186,6 @@ func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, s
 	absWork, err := filepath.Abs(workDir)
 	if err != nil {
 		absWork = workDir
-	}
-	if homeDir == "" {
-		homeDir, _ = os.UserHomeDir()
 	}
 	var dirs []string
 	for cur := absWork; ; {
@@ -193,9 +205,9 @@ func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, s
 			*dst = append(*dst, p)
 		}
 	}
-	if homeDir != "" {
-		addIf(&contextFiles, false, filepath.Join(homeDir, ".relay", "AGENTS.md"))
-		addIf(&skillsDirs, true, filepath.Join(homeDir, ".relay", "skills"))
+	if rh := RelayHome(homeDir); rh != "" {
+		addIf(&contextFiles, false, filepath.Join(rh, "AGENTS.md"))
+		addIf(&skillsDirs, true, filepath.Join(rh, "skills"))
 	}
 	for _, d := range dirs {
 		addIf(&contextFiles, false, filepath.Join(d, "AGENTS.md"))
