@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "name": "pty",
+  "provider": {
+    "protocol": "openai_chat",
+    "base_url": "https://api.openai.com/v1",
+    "api_key_env": "OPENAI_API_KEY",
+    "model": "gpt-4o"
+  },
+  "options": {
+    "max_tokens": 4096,
+    "timeout_ms": 120000
+  },
+  "tool_sets": ["pty"]
+}
