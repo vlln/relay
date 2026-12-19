@@ -44,8 +44,11 @@ Ship it as a **1,209-line** Go/WASM library (`< 200 KB` added to a host) or a si
 | **Compaction** | Appending a compaction record anchors a summary + `FirstKeptID`. `Project()` drops older tokens for the model; `Open()` scans backwards from EOF and stops at the anchor (`O(tail)`). Old JSONL lines are never rewritten. |
 | **Determinism** | Layer 0 bans `os`, `syscall`, `net/http`, `os/exec`, `time`, and `crypto/rand`. Same `(EffectiveProfile, ActivePath)` produces byte-identical model requests on Linux, macOS, Windows, and WASM. |
 | **Crash safety** | Blobs `> 64 KiB` are `fsync`ed before reference. `Open()` truncates and `fdatasync`s torn trailing JSON before any `O_APPEND`. `ext/driver` replays `ReplaySafe` tools and marks non-idempotent ones `"interrupted; outcome unknown"`. |
+| **Composable & trimmable** | Strict L0 → L1 → L2 layering: embed the pure `1,209`-line kernel in Go/WASM (`< 200 KB`), or pick only the tool subsets you need without dragging in TUI or host bloat. |
+| **Single static binary** | Zero third-party deps, 9-in-1 static BusyBox (`7.69 MiB`) across Linux, macOS, Windows, and WASM—no Node or Python runtime closure. |
+| **Declarative profiles** | Define identity, semantic model options, tool boundaries, `AGENTS.md`, and `skills/*/SKILL.md` as plain files compiled to a fingerprinted `EffectiveProfile` (not a workflow DSL). One binary runs any preset: [`coding`, `freehand`, `pty`, `readonly`](examples/profiles/README.md). |
 | **Wave concurrency** | Contiguous `ParallelSafe` tool calls run concurrently up to `MaxParallelTools` in call order; non-`ParallelSafe` tools act as serial barriers with panic isolation. |
-| **Verification** | `kernel.tla` (`1,631,872` distinct states, `0` errors), 4 rejected mutants, live Go trace replay, **11 native Go fuzzers**, and `-race` across every package. |
+| **Verification** | Layer 0 `kernel.tla` (`1,631,872` distinct states, `0` errors), 4 rejected mutants, live Go trace replay, Layer 1 `driver_policy.tla` + `MemStore`↔disk differential test, **11 native Go fuzzers**, and `-race`. |
 
 ## Architecture
 
@@ -96,5 +99,5 @@ make build build-ext
 ## Specs & verification
 
 - Specs: [Kernel Model](docs/spec/01-kernel-model.md) · [Wire & Trace](docs/spec/02-wire-and-trace.md) · [Binary Layout](docs/spec/03-binary-and-ecosystem.md) · [Acceptance](docs/spec/04-acceptance-criteria.md)
-- Formal: [`kernel.tla`](docs/spec/kernel.tla) · [`KernelMutants.tla`](docs/spec/KernelMutants.tla) · [`KernelTrace.tla`](docs/spec/KernelTrace.tla)
+- Formal: [`kernel.tla`](docs/spec/kernel.tla) · [`KernelMutants.tla`](docs/spec/KernelMutants.tla) · [`KernelTrace.tla`](docs/spec/KernelTrace.tla) · [`driver_policy.tla`](docs/spec/driver_policy.tla) · [`store_diff_test.go`](tests/verification/store_diff_test.go)
 - Gate: `make guard vet test fuzz tlc cross-check`
