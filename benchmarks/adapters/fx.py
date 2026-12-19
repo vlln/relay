@@ -9,7 +9,12 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .base import BenchmarkAdapter, benchmark_cli_command, measure_dir_footprint
+from .base import (
+    BenchmarkAdapter,
+    benchmark_cli_command,
+    inspect_elf_linkage,
+    measure_dir_footprint,
+)
 
 
 def _write_private_json(path: Path, value: object) -> None:
@@ -130,7 +135,7 @@ class FxAdapter(BenchmarkAdapter):
         bin_path = self._binary_path()
         fp = measure_dir_footprint(bin_path)
         return {
-            "delivery_model": "single_native_binary",
+            "delivery_model": inspect_elf_linkage(bin_path),
             "binary_bytes": fp["apparent_bytes"],
             "installed_closure_bytes": fp["apparent_bytes"],
             "installed_file_count": 1,
@@ -150,7 +155,6 @@ class FxAdapter(BenchmarkAdapter):
     def measure_session_scaling(self, scales: List[int], work_dir: Path, seed: int, tail: int) -> Dict[str, Any]:
         bin_path = self._binary_path()
         results: Dict[str, Any] = {}
-        # Approximate canonical byte size (~240 bytes/event) for sparse projected log fixture.
         for n in scales:
             scale_dir = work_dir / f"fx_n{n}"
             if scale_dir.exists():
@@ -171,7 +175,7 @@ class FxAdapter(BenchmarkAdapter):
                 "cli_sessions_list": cli_res,
                 "in_process_open_project_append": {
                     "status": "unsupported",
-                    "reason": "fx is shipped as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead.",
+                    "reason": "fx ships as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append/Fork microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead.",
                 },
             }
             shutil.rmtree(scale_dir, ignore_errors=True)

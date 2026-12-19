@@ -9,7 +9,13 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .base import BenchmarkAdapter, benchmark_cli_command, measure_dir_footprint
+from .base import (
+    BenchmarkAdapter,
+    benchmark_cli_command,
+    extract_crash_summary,
+    inspect_elf_linkage,
+    measure_dir_footprint,
+)
 
 
 class RelayAdapter(BenchmarkAdapter):
@@ -72,7 +78,7 @@ class RelayAdapter(BenchmarkAdapter):
                 if s and not s.startswith("//"):
                     l0_sloc += 1
         return {
-            "delivery_model": "single_static_binary",
+            "delivery_model": inspect_elf_linkage(bin_path),
             "binary_bytes": fp["apparent_bytes"],
             "installed_closure_bytes": fp["apparent_bytes"],
             "installed_file_count": 1,
@@ -90,9 +96,51 @@ class RelayAdapter(BenchmarkAdapter):
             "help": benchmark_cli_command([str(bin_path), *self.config["cli_help_args"]], runs=runs),
         }
 
+    def _run_helper(
+        self,
+        helper_bin: Path,
+        work_dir: Path,
+        n: int,
+        seed: int,
+        tail: int,
+        mode: str,
+        extra: bool,
+    ) -> Dict[str, Any]:
+        scale_dir = work_dir / f"relay_{mode}_n{n}"
+        if scale_dir.exists():
+            shutil.rmtree(scale_dir)
+        scale_dir.mkdir(parents=True, exist_ok=True)
+        open_runs = 5 if n >= 100000 else 10
+        cmd = [
+            str(helper_bin),
+            "--n", str(n),
+            "--seed", str(seed),
+            "--tail", str(tail),
+            "--mode", mode,
+            "--dir", str(scale_dir),
+            "--open-runs", str(open_runs),
+            "--proj-runs", "15",
+            "--append-runs", "15",
+        ]
+        if extra:
+            cmd.append("--extra")
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            if proc.returncode == 0:
+                return json.loads(proc.stdout)
+            return {
+                "status": "error",
+                "exit_code": proc.returncode,
+                "summary": extract_crash_summary(proc.stderr, proc.returncode),
+                "stderr_head": proc.stderr.strip()[:600],
+            }
+        except subprocess.TimeoutExpired:
+            return {"status": "timeout", "timeout_s": 120}
+        finally:
+            shutil.rmtree(scale_dir, ignore_errors=True)
+
     def measure_session_scaling(self, scales: List[int], work_dir: Path, seed: int, tail: int) -> Dict[str, Any]:
         helper = self.repo_root / "benchmarks" / "adapters" / "helpers" / "relay_bench.go"
-        # Pre-compile helper binary once so Go build time is excluded from measurements.
         helper_bin = work_dir / "relay_bench_helper"
         env = os.environ.copy()
         env["PATH"] = f"/home/spark/.local/go/bin:{env.get('PATH', '')}"
@@ -102,44 +150,20 @@ class RelayAdapter(BenchmarkAdapter):
             env=env,
             check=True,
         )
-        results: Dict[str, Any] = {}
+        compacted: Dict[str, Any] = {}
+        uncompacted: Dict[str, Any] = {}
+        extra_n = 10000 if 10000 in scales else scales[0]
         for n in scales:
-            scale_dir = work_dir / f"relay_n{n}"
-            if scale_dir.exists():
-                shutil.rmtree(scale_dir)
-            scale_dir.mkdir(parents=True, exist_ok=True)
-            open_runs = 5 if n >= 100000 else 10
-            try:
-                proc = subprocess.run(
-                    [
-                        str(helper_bin),
-                        "--n", str(n),
-                        "--seed", str(seed),
-                        "--tail", str(tail),
-                        "--dir", str(scale_dir),
-                        "--open-runs", str(open_runs),
-                        "--proj-runs", "20",
-                        "--append-runs", "20",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
-                )
-                if proc.returncode == 0:
-                    results[str(n)] = json.loads(proc.stdout)
-                else:
-                    results[str(n)] = {
-                        "status": "error",
-                        "exit_code": proc.returncode,
-                        "stderr": proc.stderr.strip()[-500:],
-                    }
-            except subprocess.TimeoutExpired:
-                results[str(n)] = {"status": "timeout", "timeout_s": 90}
-            finally:
-                shutil.rmtree(scale_dir, ignore_errors=True)
+            compacted[str(n)] = self._run_helper(
+                helper_bin, work_dir, n, seed, tail, "compacted", extra=(n == extra_n)
+            )
+            uncompacted[str(n)] = self._run_helper(
+                helper_bin, work_dir, n, seed, tail, "uncompacted", extra=False
+            )
         return {
             "engine": self.config["session_engine"],
             "compaction_supported": True,
             "durable_append_fsync": True,
-            "scales": results,
+            "scales": compacted,
+            "uncompacted_scales": uncompacted,
         }

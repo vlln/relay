@@ -9,7 +9,12 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .base import BenchmarkAdapter, benchmark_cli_command, measure_dir_footprint
+from .base import (
+    BenchmarkAdapter,
+    benchmark_cli_command,
+    extract_crash_summary,
+    measure_dir_footprint,
+)
 
 
 class PiAdapter(BenchmarkAdapter):
@@ -79,51 +84,71 @@ class PiAdapter(BenchmarkAdapter):
             "help": benchmark_cli_command([str(bin_path), *self.config["cli_help_args"]], runs=runs, env=env),
         }
 
+    def _run_helper(
+        self,
+        helper: Path,
+        mod_path: Path,
+        work_dir: Path,
+        n: int,
+        seed: int,
+        tail: int,
+        mode: str,
+        extra: bool,
+    ) -> Dict[str, Any]:
+        scale_dir = work_dir / f"pi_{mode}_n{n}"
+        if scale_dir.exists():
+            shutil.rmtree(scale_dir)
+        scale_dir.mkdir(parents=True, exist_ok=True)
+        open_runs = 3 if n >= 1000000 else (5 if n >= 100000 else 10)
+        timeout_s = 60 if n >= 1000000 else 45
+        cmd = [
+            str(self._node_bin()),
+            str(helper),
+            "--n", str(n),
+            "--seed", str(seed),
+            "--tail", str(tail),
+            "--mode", mode,
+            "--dir", str(scale_dir),
+            "--module", str(mod_path),
+            "--open-runs", str(open_runs),
+            "--proj-runs", "15",
+            "--append-runs", "15",
+        ]
+        if extra:
+            cmd.append("--extra")
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, env=self._env_with_node())
+            if proc.returncode == 0:
+                return json.loads(proc.stdout)
+            return {
+                "status": "error",
+                "exit_code": proc.returncode,
+                "summary": extract_crash_summary(proc.stderr, proc.returncode),
+                "stderr_head": proc.stderr.strip()[:600],
+            }
+        except subprocess.TimeoutExpired:
+            return {"status": "timeout", "timeout_s": timeout_s}
+        finally:
+            shutil.rmtree(scale_dir, ignore_errors=True)
+
     def measure_session_scaling(self, scales: List[int], work_dir: Path, seed: int, tail: int) -> Dict[str, Any]:
         helper = self.repo_root / "benchmarks" / "adapters" / "helpers" / "pi_bench.mjs"
         mod_path = self.env_dir / "pi" / "node_modules" / "@mariozechner" / "pi-coding-agent" / "dist" / "core" / "session-manager.js"
-        results: Dict[str, Any] = {}
+        compacted: Dict[str, Any] = {}
+        uncompacted: Dict[str, Any] = {}
+        extra_n = 10000 if 10000 in scales else scales[0]
         for n in scales:
-            scale_dir = work_dir / f"pi_n{n}"
-            if scale_dir.exists():
-                shutil.rmtree(scale_dir)
-            scale_dir.mkdir(parents=True, exist_ok=True)
-            open_runs = 3 if n >= 1000000 else (5 if n >= 100000 else 10)
-            timeout_s = 60 if n >= 1000000 else 45
-            try:
-                proc = subprocess.run(
-                    [
-                        str(self._node_bin()),
-                        str(helper),
-                        "--n", str(n),
-                        "--seed", str(seed),
-                        "--tail", str(tail),
-                        "--dir", str(scale_dir),
-                        "--module", str(mod_path),
-                        "--open-runs", str(open_runs),
-                        "--proj-runs", "20",
-                        "--append-runs", "20",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_s,
-                    env=self._env_with_node(),
+            compacted[str(n)] = self._run_helper(
+                helper, mod_path, work_dir, n, seed, tail, "compacted", extra=(n == extra_n)
+            )
+            if n <= 100000:
+                uncompacted[str(n)] = self._run_helper(
+                    helper, mod_path, work_dir, n, seed, tail, "uncompacted", extra=False
                 )
-                if proc.returncode == 0:
-                    results[str(n)] = json.loads(proc.stdout)
-                else:
-                    results[str(n)] = {
-                        "status": "error",
-                        "exit_code": proc.returncode,
-                        "stderr_head": proc.stderr.strip()[:600],
-                    }
-            except subprocess.TimeoutExpired:
-                results[str(n)] = {"status": "timeout", "timeout_s": timeout_s}
-            finally:
-                shutil.rmtree(scale_dir, ignore_errors=True)
         return {
             "engine": self.config["session_engine"],
             "compaction_supported": True,
             "durable_append_fsync": False,
-            "scales": results,
+            "scales": compacted,
+            "uncompacted_scales": uncompacted,
         }

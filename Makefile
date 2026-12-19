@@ -55,7 +55,7 @@ tlc:
 	TLA2TOOLS="$(TLA2TOOLS)" go test -v -count=1 -race -run TestTLAKernelTraceValidation ./tests/verification/...
 
 build:
-	go build $(BUILDFLAGS) -ldflags "$(LDFLAGS)" -o relay ./cmd/relay
+	CGO_ENABLED=0 go build $(BUILDFLAGS) -ldflags "$(LDFLAGS)" -o relay ./cmd/relay
 
 build-ext: build
 	@mkdir -p bin

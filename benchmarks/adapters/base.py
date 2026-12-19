@@ -31,6 +31,8 @@ def percentile(values: Sequence[float], pct: float) -> float:
 
 def summarize_samples(values: Sequence[float], unit: str) -> Dict[str, Any]:
     xs = [float(v) for v in values]
+    p25 = percentile(xs, 25)
+    p75 = percentile(xs, 75)
     return {
         "n": len(xs),
         "unit": unit,
@@ -40,14 +42,8 @@ def summarize_samples(values: Sequence[float], unit: str) -> Dict[str, Any]:
         "p99": round(percentile(xs, 99), 4),
         "max": round(max(xs), 4),
         "mean": round(statistics.mean(xs), 4),
+        "iqr": round(p75 - p25, 4),
     }
-
-
-def _read_first_line(path: str) -> str:
-    try:
-        return Path(path).read_text(encoding="utf-8").splitlines()[0].strip()
-    except Exception:
-        return ""
 
 
 def _cmd_out(cmd: Sequence[str], env: Optional[Dict[str, str]] = None) -> str:
@@ -57,6 +53,42 @@ def _cmd_out(cmd: Sequence[str], env: Optional[Dict[str, str]] = None) -> str:
         return out.splitlines()[0] if out else ""
     except Exception:
         return ""
+
+
+def inspect_elf_linkage(path: Path) -> str:
+    """Inspect real binary linkage via `file` rather than hardcoding static/dynamic labels."""
+    out = _cmd_out(["file", str(path)])
+    low = out.lower()
+    if "statically linked" in low or "static-pie linked" in low:
+        return "single_static_binary"
+    if "dynamically linked" in low:
+        return "single_dynamic_binary"
+    return "single_native_binary"
+
+
+def evict_page_cache(path: Path) -> None:
+    """Advise Linux kernel to drop cached pages for path via posix_fadvise(POSIX_FADV_DONTNEED)."""
+    if not path.exists() or not path.is_file():
+        return
+    if not hasattr(os, "posix_fadvise") or not hasattr(os, "POSIX_FADV_DONTNEED"):
+        return
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(fd)
+
+
+def extract_crash_summary(stderr: str, exit_code: int) -> str:
+    """Extract the most informative diagnostic line (e.g. V8 FATAL ERROR) from stderr."""
+    lines = [ln.strip() for ln in stderr.splitlines() if ln.strip()]
+    for needle in ("FATAL ERROR:", "RangeError:", "Out of memory", "Error:", "panic:"):
+        for ln in lines:
+            if needle in ln:
+                return f"exit_code={exit_code}: {ln}"
+    if lines:
+        return f"exit_code={exit_code}: {lines[0]}"
+    return f"exit_code={exit_code}"
 
 
 def collect_host_metadata(node_bin: Optional[Path] = None, go_bin: Optional[str] = None) -> Dict[str, Any]:
@@ -78,7 +110,7 @@ def collect_host_metadata(node_bin: Optional[Path] = None, go_bin: Optional[str]
     except Exception:
         pass
 
-    fs_type = _cmd_out(["df", "-T", str(Path.cwd())])
+    fs_type = ""
     try:
         df_lines = subprocess.run(["df", "-T", str(Path.cwd())], capture_output=True, text=True, timeout=5).stdout.splitlines()
         if len(df_lines) >= 2:
@@ -139,57 +171,6 @@ def measure_dir_footprint(path: Path) -> Dict[str, int]:
     }
 
 
-def run_process_with_rusage(
-    cmd: Sequence[str],
-    cwd: Optional[Path] = None,
-    env: Optional[Dict[str, str]] = None,
-    timeout_s: float = 30.0,
-) -> Dict[str, Any]:
-    """Run one subprocess and measure wall-clock ms + child Peak RSS (KiB) via os.wait4."""
-    t0 = time.perf_counter_ns()
-    proc = subprocess.Popen(
-        list(cmd),
-        cwd=str(cwd) if cwd else None,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        # Poll with timeout, then reap via os.wait4 to capture exact child ru_maxrss.
-        deadline = time.monotonic() + timeout_s
-        while proc.poll() is None:
-            if time.monotonic() > deadline:
-                proc.kill()
-                proc.wait()
-                return {
-                    "ok": False,
-                    "timeout": True,
-                    "elapsed_ms": round((time.perf_counter_ns() - t0) / 1e6, 4),
-                    "peak_rss_kib": None,
-                    "exit_code": -9,
-                }
-            # Avoid busy spin while keeping sub-ms polling precision for fast binaries.
-            time.sleep(0.0005)
-        elapsed_ms = (time.perf_counter_ns() - t0) / 1e6
-        # Wait via wait4 is only possible before proc.poll() reaps the child;
-        # so instead we use a dedicated wait4 path below!
-    except Exception:
-        proc.kill()
-        proc.wait()
-        raise
-    stdout_b = proc.stdout.read() if proc.stdout else b""
-    stderr_b = proc.stderr.read() if proc.stderr else b""
-    return {
-        "ok": proc.returncode == 0,
-        "timeout": False,
-        "elapsed_ms": round(elapsed_ms, 4),
-        "peak_rss_kib": None,
-        "exit_code": proc.returncode,
-        "stdout": stdout_b.decode("utf-8", errors="replace"),
-        "stderr": stderr_b.decode("utf-8", errors="replace"),
-    }
-
-
 def measure_process_wait4(
     cmd: Sequence[str],
     cwd: Optional[Path] = None,
@@ -207,13 +188,12 @@ def measure_process_wait4(
     _, status, rusage = os.wait4(proc.pid, 0)
     elapsed_ms = (time.perf_counter_ns() - t0) / 1e6
     exit_code = os.waitstatus_to_exitcode(status)
-    # Mark returncode so Popen.__del__ does not warn or re-wait.
     proc.returncode = exit_code
     return {
         "ok": exit_code == 0,
         "exit_code": exit_code,
         "elapsed_ms": elapsed_ms,
-        "peak_rss_kib": int(rusage.ru_maxrss),  # Linux reports KiB
+        "peak_rss_kib": int(rusage.ru_maxrss),
         "user_ms": round(rusage.ru_utime * 1000.0, 4),
         "sys_ms": round(rusage.ru_stime * 1000.0, 4),
     }
