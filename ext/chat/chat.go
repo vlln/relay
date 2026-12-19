@@ -709,8 +709,12 @@ func printQuickVerify(out io.Writer, sessionDir string) {
 	hdr := l.Header()
 	branch, leaf := l.ActiveBranch(), l.ActiveLeafID()
 	pathLen := len(l.PathToRoot(leaf))
-	fmt.Fprintf(out, "[verify] ok session=%s branches=%d active_branch=%s active_leaf=%s path_entries=%d\n",
-		hdr.ID, len(hdr.Branches), branch, fallbackStr(leaf, "root"), pathLen)
+	shortLeaf := fallbackStr(leaf, "root")
+	if len(shortLeaf) > 6 {
+		shortLeaf = shortLeaf[:6]
+	}
+	fmt.Fprintf(out, "[verify] ok  %s@%s  (%d branches, %d entries)\n",
+		branch, shortLeaf, len(hdr.Branches), pathLen)
 }
 
 func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
@@ -1054,7 +1058,11 @@ func printSessionTreeStyled(out io.Writer, sessionDir string, color bool) {
 	defer l.Close()
 	hdr := l.Header()
 	activeBranch, activeLeaf := l.ActiveBranch(), l.ActiveLeafID()
-	fmt.Fprintf(out, "[tree] session=%s active_branch=%s active_leaf=%s\n", hdr.ID, activeBranch, fallbackStr(activeLeaf, "root"))
+	shortActive := fallbackStr(activeLeaf, "root")
+	if len(shortActive) > 6 {
+		shortActive = shortActive[:6]
+	}
+	fmt.Fprintf(out, "[tree] session=%s  %s@%s\n", hdr.ID, activeBranch, shortActive)
 
 	branches := make([]string, 0, len(hdr.Branches))
 	for b := range hdr.Branches {
@@ -1074,7 +1082,7 @@ func printSessionTreeStyled(out io.Writer, sessionDir string, color bool) {
 				parent += "@" + *meta.ParentRecordID
 			}
 		}
-		fmt.Fprintf(out, "  %s branch %s (from %s)\n", mark, b, parent)
+		fmt.Fprintf(out, "  %s %s  (from %s)\n", mark, b, parent)
 	}
 
 	path := l.PathToRoot(activeLeaf)
@@ -1104,11 +1112,26 @@ func printSessionTreeStyled(out io.Writer, sessionDir string, color bool) {
 			}
 		}
 		preview = clipText(preview, 60)
-		srcTag := e.Type
-		if e.Source != "" {
-			srcTag += ":" + e.Source
+		shortID := e.ID
+		if len(shortID) > 6 {
+			shortID = shortID[:6]
 		}
-		fmt.Fprintf(out, "  [%s] (%s) %s%s\n", e.ID, srcTag, preview, head)
+		role := "asst"
+		switch {
+		case e.Type == trace.TypeCompaction:
+			role = "comp"
+		case e.Source == "user":
+			role = "user"
+		case e.Source == "tool":
+			role = "tool"
+			if preview == "" {
+				preview = "(result)"
+			}
+		case strings.HasPrefix(preview, "tool_use(") && strings.HasSuffix(preview, ")"):
+			role = "call"
+			preview = strings.TrimSuffix(strings.TrimPrefix(preview, "tool_use("), ")")
+		}
+		fmt.Fprintf(out, "  %s  %-4s  %s%s\n", styleANSI(color, "2", shortID), styleANSI(color, "2", role), preview, head)
 	}
 }
 

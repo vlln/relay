@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"time"
 
 	"relay/ext/procutil"
 	"relay/internal/trace"
@@ -42,6 +43,7 @@ type Client struct {
 	stdin               io.WriteCloser
 	mu                  sync.Mutex
 	turnDone            chan TurnEnd
+	checkoutAck         chan struct{}
 	readDone            chan struct{}
 	closed              bool
 	stateMu             sync.Mutex
@@ -77,8 +79,9 @@ func Start(cfg Config) (*Client, error) {
 	c := &Client{
 		cmd:      cmd,
 		stdin:    stdin,
-		turnDone: make(chan TurnEnd, 16),
-		readDone: make(chan struct{}),
+		turnDone:    make(chan TurnEnd, 16),
+		checkoutAck: make(chan struct{}, 1),
+		readDone:    make(chan struct{}),
 	}
 	readyCh := make(chan struct{}, 1)
 	go func() {
@@ -168,6 +171,10 @@ func Start(cfg Config) (*Client, error) {
 						}
 						cfg.OnCheckout(branch, leaf)
 					}
+					select {
+					case c.checkoutAck <- struct{}{}:
+					default:
+					}
 				}
 			case "error":
 				code, _ := ev["code"].(string)
@@ -242,7 +249,21 @@ func (c *Client) Abort() error {
 }
 
 func (c *Client) Checkout(targetID *string) error {
-	return c.Send(map[string]any{"type": "checkout", "target_id": targetID})
+	select {
+	case <-c.checkoutAck:
+	default:
+	}
+	if err := c.Send(map[string]any{"type": "checkout", "target_id": targetID}); err != nil {
+		return err
+	}
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-c.checkoutAck:
+	case <-c.readDone:
+	case <-timer.C:
+	}
+	return nil
 }
 
 func (c *Client) WaitTurnEnd() TurnEnd {
