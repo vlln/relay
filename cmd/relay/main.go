@@ -310,7 +310,7 @@ func cmdProject(args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	switch *mode {
 	case "request":
-		return enc.Encode(trace.ProjectWithBlobStrings(prof, path, log.ReadBlobStringCached))
+		return enc.Encode(trace.Project(prof, path, log.ReadBlobStringCached))
 	case "dataset":
 		hdr := log.Header()
 		inherited := make(map[string]bool)
@@ -334,7 +334,7 @@ func cmdProject(args []string) error {
 					"profile_fingerprint":        hdr.ProfileFingerprint,
 					"parent_profile_fingerprint": hdr.ParentProfileFingerprint,
 					"loss_mask":                  mask,
-					"request":                    trace.ProjectWithBlobStrings(prof, path[:i], log.ReadBlobStringCached),
+					"request":                    trace.Project(prof, path[:i], log.ReadBlobStringCached),
 					"action":                     e,
 				}
 				if err := enc.Encode(row); err != nil {

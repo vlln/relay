@@ -1,8 +1,7 @@
 // Package driver provides a reusable Layer 1 turn-execution seam over Layer 0
 // (pkg/relay.Engine) with zero third-party dependencies and zero UI coupling.
 //
-// Layer 0's egressPump already provides non-blocking FIFO delivery with
-// block-aware delta coalescing; Driver layers on:
+// Driver wraps Layer 0 with a non-blocking CoalescingSink and layers on:
 //   - Tool-use loop execution with iteration cap
 //   - Exponential backoff retries honoring HTTP Retry-After (Event.RetryAfterMs)
 //   - Bounded single-attempt compact_retry on context-length overflow
@@ -117,6 +116,7 @@ type activeStep struct {
 // Driver orchestrates single-session turns over a Layer 0 pkg/relay.Engine.
 type Driver struct {
 	eng     *relay.Engine
+	sink    *CoalescingSink
 	tools   ToolExecutor
 	compact CompactFunc
 	retry   RetryPolicy
@@ -131,13 +131,15 @@ type Driver struct {
 // Open opens a Layer 0 Engine and wraps it in a Layer 1 Driver.
 func Open(opts OpenOptions) (*Driver, relay.ReadyInfo, error) {
 	d := &Driver{tools: opts.Tools, compact: opts.Compact, retry: opts.Retry}
+	d.sink = NewCoalescingSink(relay.SinkFunc(d.onEvent))
 	eng, ready, err := relay.Open(relay.OpenOptions{
 		Profile:  opts.Profile,
 		Store:    opts.Store,
 		Provider: opts.Provider,
-		Egress:   relay.SinkFunc(d.onEvent),
+		Egress:   d.sink,
 	})
 	if err != nil {
+		d.sink.Close()
 		return nil, relay.ReadyInfo{}, err
 	}
 	d.eng = eng
@@ -162,6 +164,7 @@ func (d *Driver) bumpAndAbort() {
 func (d *Driver) Close() {
 	d.bumpAndAbort()
 	d.eng.Close()
+	d.sink.Close()
 }
 
 // RecoverPendingTools re-executes any dangling tool_use blocks on the active leaf.
@@ -203,6 +206,7 @@ func (d *Driver) AbortPendingTools(reason string) (int, error) {
 func (d *Driver) Reset() (*string, string, error) {
 	d.bumpAndAbort()
 	d.eng.WaitIdle()
+	d.sink.Flush()
 	d.turnMu.Lock()
 	defer d.turnMu.Unlock()
 	return d.eng.Checkout(nil)
@@ -312,6 +316,7 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 		}
 
 		st := &activeStep{cb: opts.Callbacks, textBuf: &textBuf, usage: &res.Usage, done: make(chan relay.Event, 1)}
+		d.sink.Flush()
 		d.step.Store(st)
 		d.eng.Run()
 
@@ -323,6 +328,7 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 			d.eng.Abort()
 			d.eng.WaitIdle()
 			d.step.Store(nil)
+			d.sink.Flush()
 			if r, err, stop := interrupted(); stop {
 				return r, err
 			}

@@ -7,24 +7,15 @@ import (
 	"relay/internal/profile"
 )
 
-func Project(prof *profile.EffectiveProfile, activePath []Entry) ModelRequest {
-	return ProjectWithBlobs(prof, activePath, nil)
-}
-
-// ProjectWithBlobs projects (EffectiveProfile, ActivePath) -> ModelRequest, applying
-// compaction cuts (first_kept_id + summary) verbatim without synthesizing prompt markup.
-func ProjectWithBlobs(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) ([]byte, error)) ModelRequest {
-	var readStr func(string) (string, error)
-	if readBlob != nil {
-		readStr = func(h string) (string, error) {
-			b, err := readBlob(h)
-			if err != nil {
-				return "", err
-			}
-			return string(b), nil
-		}
+// Project projects (EffectiveProfile, activePath) -> ModelRequest, applying compaction cuts
+// and optional CAS blob string hydration.
+func Project(prof *profile.EffectiveProfile, activePath []Entry, readBlob ...func(sha256 string) (string, error)) ModelRequest {
+	var rb func(string) (string, error)
+	if len(readBlob) > 0 {
+		rb = readBlob[0]
 	}
-	return ProjectWithBlobStrings(prof, activePath, readStr)
+	window, summary := CompactionWindow(activePath)
+	return ProjectWindow(prof, window, summary, rb)
 }
 
 func ApplyCompactionCut(e Entry, gIdx int, startIdx *int, summary *string, resolve func(string) (int, bool)) {
@@ -82,15 +73,10 @@ func ProjectStore(prof *profile.EffectiveProfile, s Store) ModelRequest {
 			return string(b), nil
 		}
 	}
-	return ProjectWindowWithBlobStrings(prof, window, summary, readBlob)
+	return ProjectWindow(prof, window, summary, readBlob)
 }
 
-func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
-	window, summary := CompactionWindow(activePath)
-	return ProjectWindowWithBlobStrings(prof, window, summary, readBlob)
-}
-
-func ProjectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry, summary string, readBlob func(sha256 string) (string, error)) ModelRequest {
+func ProjectWindow(prof *profile.EffectiveProfile, window []Entry, summary string, readBlob func(sha256 string) (string, error)) ModelRequest {
 	messages := make([]ModelMessage, 0, len(window)+1)
 	if strings.TrimSpace(summary) != "" {
 		messages = appendMessage(messages, "user", []Block{{

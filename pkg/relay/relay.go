@@ -26,7 +26,6 @@ type StreamProvider = kernel.StreamProvider
 type ModelRequest = kernel.ModelRequest
 type ModelMessage = kernel.ModelMessage
 type SessionHeader = trace.SessionHeader
-type ForkResult = trace.ForkResult
 type Store = trace.Store
 type Profile = profile.EffectiveProfile
 type Manifest = profile.Manifest

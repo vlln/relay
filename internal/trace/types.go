@@ -23,8 +23,6 @@ const (
 	SourceUser = "user"
 	SourceTool = "tool"
 
-	DefaultBlobThreshold = 64 * 1024 // 64 KiB (matches AHS v4 default)
-	BlobPreviewChars     = 256       // 256 runes (matches AHS v4 default)
 )
 
 // BlobRef references an immutable, content-addressed raw payload in blobs/sha256-<sha256>.
@@ -51,7 +49,6 @@ type Block struct {
 	Data       string            `json:"data,omitempty"`
 	Label      string            `json:"label,omitempty"`
 	BlobRef    *BlobRef          `json:"blob_ref,omitempty"`
-	SessionIDs []string          `json:"session_ids,omitempty"`
 }
 
 type Usage struct {
@@ -117,16 +114,6 @@ type ModelRequest struct {
 	Tools    []profile.ToolDeclaration `json:"tools,omitempty"`
 	Model    string                    `json:"model"`
 	Options  profile.Options           `json:"options"`
-}
-
-type ForkResult struct {
-	SessionID                string `json:"session_id"`
-	SessionDir               string `json:"session_dir"`
-	ProfileFingerprint       string `json:"profile_fingerprint"`
-	ParentSession            string `json:"parent_session"`
-	ParentProfileFingerprint string `json:"parent_profile_fingerprint"`
-	ForkedFrom               string `json:"forked_from"`
-	ForkBoundary             string `json:"fork_boundary"`
 }
 
 var ErrProfileMismatch = errors.New("profile fingerprint mismatch")

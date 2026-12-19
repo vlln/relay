@@ -94,7 +94,7 @@ func TestSessionV3CASBlobsTwoLevelFoldAndForkIsolation(t *testing.T) {
 	}
 
 	// 3. Before Level-1 folding: ProjectWithBlobs hydrates BOTH payloadA and payloadB.
-	reqFull := trace.ProjectWithBlobs(profA, log.ActivePath(), log.ReadBlob)
+	reqFull := trace.Project(profA, log.ActivePath(), log.ReadBlobStringCached)
 	foundFullA, foundFullB := false, false
 	for _, m := range reqFull.Messages {
 		for _, b := range m.Content {
@@ -115,9 +115,10 @@ func TestSessionV3CASBlobsTwoLevelFoldAndForkIsolation(t *testing.T) {
 		t.Fatalf("append compaction: %v", err)
 	}
 	blobReads := make(map[string]int)
-	reqCompacted := trace.ProjectWithBlobs(profA, log.ActivePath(), func(h string) ([]byte, error) {
+	reqCompacted := trace.Project(profA, log.ActivePath(), func(h string) (string, error) {
 		blobReads[h]++
-		return log.ReadBlob(h)
+		b, err := log.ReadBlob(h)
+		return string(b), err
 	})
 	if blobReads[hexA] != 0 {
 		t.Fatalf("compacted blob A should incur ZERO disk reads, got %d", blobReads[hexA])
@@ -229,7 +230,7 @@ func TestSessionV3ExternalEventBlobFraming(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := trace.ProjectWithBlobs(prof, log.ActivePath(), log.ReadBlob)
+	req := trace.Project(prof, log.ActivePath(), log.ReadBlobStringCached)
 	if len(req.Messages) != 1 || len(req.Messages[0].Content) != 1 {
 		t.Fatalf("expected 1 message with 1 framed block, got msgs=%d blocks=%d",
 			len(req.Messages), len(req.Messages[0].Content))
@@ -453,9 +454,10 @@ func TestSessionV3TwoLevelCompactionCombinations(t *testing.T) {
 	}
 
 	reads := map[string]int{}
-	req := trace.ProjectWithBlobs(prof, log.ActivePath(), func(h string) ([]byte, error) {
+	req := trace.Project(prof, log.ActivePath(), func(h string) (string, error) {
 		reads[h]++
-		return log.ReadBlob(h)
+		b, err := log.ReadBlob(h)
+		return string(b), err
 	})
 
 	if reads[h1] != 0 || reads[h2] != 0 || reads[h3] != 1 {
@@ -512,7 +514,7 @@ func TestSessionV3ConcurrentRaceSafety(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 80; i++ {
 				p := log.ActivePath()
-				_ = trace.ProjectWithBlobs(prof, p, log.ReadBlob)
+				_ = trace.Project(prof, p, log.ReadBlobStringCached)
 				_ = log.Header()
 				_ = log.ActiveBranch()
 			}
@@ -717,9 +719,10 @@ func TestSessionV3MonotonicCompactionPreventsResurrection(t *testing.T) {
 	}
 
 	reads := map[string]int{}
-	req := trace.ProjectWithBlobs(prof, log.ActivePath(), func(h string) ([]byte, error) {
+	req := trace.Project(prof, log.ActivePath(), func(h string) (string, error) {
 		reads[h]++
-		return log.ReadBlob(h)
+		b, err := log.ReadBlob(h)
+		return string(b), err
 	})
 	if reads[h1] != 0 {
 		t.Fatalf("monotonicity violated: expected 0 disk reads for h1, got h1=%d", reads[h1])
@@ -829,7 +832,7 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 
 	// 1. Text-only profile: ZERO blob disk reads; both degrade to metadata text.
 	reads := map[string]int{}
-	reqText := trace.ProjectWithBlobStrings(profText, log2.ActivePath(), func(h string) (string, error) {
+	reqText := trace.Project(profText, log2.ActivePath(), func(h string) (string, error) {
 		reads[h]++
 		return log2.ReadBlobStringCached(h)
 	})
@@ -842,7 +845,7 @@ func TestSessionV3MultimodalCASAndAdaptiveProjection(t *testing.T) {
 
 	// 2. Vision profile: hydrates image/png, skips audio/ogg with ZERO disk reads!
 	reads = map[string]int{}
-	reqVision := trace.ProjectWithBlobStrings(profVision, log2.ActivePath(), func(h string) (string, error) {
+	reqVision := trace.Project(profVision, log2.ActivePath(), func(h string) (string, error) {
 		reads[h]++
 		return log2.ReadBlobStringCached(h)
 	})

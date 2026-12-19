@@ -174,7 +174,7 @@ func TestSWECorpusReplayAndCompactionInvariants(t *testing.T) {
 		if len(reopened.ActivePath()) != activeCount {
 			t.Fatalf("row %d active len mismatch: got %d want %d", i, len(reopened.ActivePath()), activeCount)
 		}
-		req := trace.ProjectWithBlobStrings(prof, reopened.ActivePath(), reopened.ReadBlobStringCached)
+		req := trace.Project(prof, reopened.ActivePath(), reopened.ReadBlobStringCached)
 		if len(req.Messages) == 0 {
 			t.Fatalf("row %d projected 0 messages", i)
 		}
@@ -233,7 +233,7 @@ func BenchmarkSWECorpusProject(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		_ = trace.ProjectWithBlobStrings(prof, reopened.ActivePath(), reopened.ReadBlobStringCached)
+		_ = trace.Project(prof, reopened.ActivePath(), reopened.ReadBlobStringCached)
 		_ = reopened.Close()
 	}
 }

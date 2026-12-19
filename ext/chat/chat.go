@@ -207,14 +207,14 @@ func (s *chatSession) watchSignals() func() {
 	return func() { signal.Stop(sigCh) }
 }
 
-func (s *chatSession) forkAndRestart(newProfile, newSession string) (trace.ForkResult, error) {
+func (s *chatSession) forkAndRestart(newProfile, newSession string) (store.ForkResult, error) {
 	if _, err := store.LoadProfile(newProfile); err != nil {
-		return trace.ForkResult{}, fmt.Errorf("invalid target profile %s: %w", newProfile, err)
+		return store.ForkResult{}, fmt.Errorf("invalid target profile %s: %w", newProfile, err)
 	}
 	s.getProc().Stop()
 	forkRes, err := store.Fork(s.cfg.SessionDir, newSession, "", newProfile, true)
 	if err != nil {
-		return trace.ForkResult{}, fmt.Errorf("fork failed: %w", err)
+		return store.ForkResult{}, fmt.Errorf("fork failed: %w", err)
 	}
 	s.cfg.ProfileDir, s.cfg.SessionDir = newProfile, newSession
 	if s.compOp != nil {
@@ -223,7 +223,7 @@ func (s *chatSession) forkAndRestart(newProfile, newSession string) (trace.ForkR
 	}
 	nextProc, err := s.startSessionRPC()
 	if err != nil {
-		return trace.ForkResult{}, err
+		return store.ForkResult{}, err
 	}
 	s.setProc(nextProc)
 	reportStatus(s.cfg.Out, "idle")

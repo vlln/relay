@@ -26,8 +26,8 @@ const (
 	SourceUser = trace.SourceUser
 	SourceTool = trace.SourceTool
 
-	DefaultBlobThreshold = trace.DefaultBlobThreshold
-	BlobPreviewChars     = trace.BlobPreviewChars
+	DefaultBlobThreshold = 64 * 1024 // 64 KiB (matches AHS v4 default)
+	BlobPreviewChars     = 256       // 256 runes (matches AHS v4 default)
 )
 
 type (
@@ -40,7 +40,6 @@ type (
 	Entry         = trace.Entry
 	ModelMessage  = trace.ModelMessage
 	ModelRequest  = trace.ModelRequest
-	ForkResult    = trace.ForkResult
 )
 
 var (
@@ -55,3 +54,13 @@ func NewID() string {
 	return hex.EncodeToString(b[:])
 }
 func NowTS() string        { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+type ForkResult struct {
+	SessionID                string `json:"session_id"`
+	SessionDir               string `json:"session_dir"`
+	ProfileFingerprint       string `json:"profile_fingerprint"`
+	ParentSession            string `json:"parent_session"`
+	ParentProfileFingerprint string `json:"parent_profile_fingerprint"`
+	ForkedFrom               string `json:"forked_from"`
+	ForkBoundary             string `json:"fork_boundary"`
+}

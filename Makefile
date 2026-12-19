@@ -1,8 +1,8 @@
 .PHONY: guard vet test fuzz downstream-check bench pareto test-lock tlc build build-ext cross-check all
 
 # Layer 0 Pareto complexity ratchet (raise only with explicit justification).
-L0_MAX_SLOC ?= 1350
-L0_MAX_API_CROSS ?= 122
+L0_MAX_SLOC ?= 1230
+L0_MAX_API_CROSS ?= 118
 VERSION ?= 3.0.0-dev
 LDFLAGS ?= -X relay/ext/toolhost.Version=$(VERSION)
 

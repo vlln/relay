@@ -95,33 +95,15 @@ type Kernel struct {
 	cancelCurrent context.CancelFunc
 	workerDone    chan struct{}
 	mailbox       []trace.Entry
-	pumpOnce      sync.Once
-	pump          *egressPump
 }
 
 func New(prof *profile.EffectiveProfile, log trace.Store, prov StreamProvider, egress EgressSink) *Kernel {
 	return &Kernel{Profile: prof, Log: log, Provider: prov, Egress: egress}
 }
 
-func (k *Kernel) getPump() *egressPump {
-	if k.Egress == nil {
-		return nil
-	}
-	k.pumpOnce.Do(func() {
-		k.pump = newEgressPump(k.Egress)
-	})
-	return k.pump
-}
-
 func (k *Kernel) emit(event Event) {
-	if p := k.getPump(); p != nil {
-		p.push(event)
-	}
-}
-
-func (k *Kernel) flushEgress() {
-	if p := k.getPump(); p != nil {
-		p.flush()
+	if k.Egress != nil {
+		k.Egress.Emit(event)
 	}
 }
 
@@ -178,7 +160,6 @@ func (k *Kernel) Append(entry trace.Entry) (bool, error) {
 		return false, err
 	}
 	k.emitTrace(committed)
-	k.flushEgress()
 	return false, nil
 }
 
@@ -234,16 +215,12 @@ func (k *Kernel) WaitIdle() {
 	if done != nil {
 		<-done
 	}
-	k.flushEgress()
 }
 
 // Close aborts any active step, waits for idle, closes the egress pump, and releases the session lock.
 func (k *Kernel) Close() {
 	k.Abort()
 	k.WaitIdle()
-	if k.pump != nil {
-		k.pump.close()
-	}
 	if k.Log != nil {
 		_ = k.Log.Close()
 	}
@@ -473,96 +450,3 @@ func strPtr(s string) *string {
 	return &s
 }
 
-type egressPump struct {
-	sink     EgressSink
-	mu       sync.Mutex
-	cond     *sync.Cond
-	idle     *sync.Cond
-	queue    []Event
-	flushing bool
-	closed   bool
-	done     chan struct{}
-}
-
-func newEgressPump(sink EgressSink) *egressPump {
-	p := &egressPump{sink: sink, done: make(chan struct{})}
-	p.cond = sync.NewCond(&p.mu)
-	p.idle = sync.NewCond(&p.mu)
-	go p.run()
-	return p
-}
-
-func intPtrEq(a, b *int) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func (p *egressPump) push(ev Event) {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return
-	}
-	if ev.Type == "delta" && len(p.queue) > 0 {
-		last := &p.queue[len(p.queue)-1]
-		if last.Type == "delta" && len(last.Text) < 64*1024 &&
-			intPtrEq(last.BlockIndex, ev.BlockIndex) &&
-			last.BlockType == ev.BlockType &&
-			last.ToolUseID == ev.ToolUseID &&
-			last.ToolName == ev.ToolName {
-			last.Text += ev.Text
-			p.mu.Unlock()
-			return
-		}
-	}
-	p.queue = append(p.queue, ev)
-	p.cond.Signal()
-	p.mu.Unlock()
-}
-
-func (p *egressPump) run() {
-	defer close(p.done)
-	for {
-		p.mu.Lock()
-		for len(p.queue) == 0 && !p.closed {
-			p.cond.Wait()
-		}
-		if len(p.queue) == 0 && p.closed {
-			p.mu.Unlock()
-			return
-		}
-		batch := p.queue
-		p.queue = nil
-		p.flushing = true
-		p.mu.Unlock()
-
-		for i := range batch {
-			p.sink.Emit(batch[i])
-		}
-
-		p.mu.Lock()
-		p.flushing = false
-		if len(p.queue) == 0 {
-			p.idle.Broadcast()
-		}
-		p.mu.Unlock()
-	}
-}
-
-func (p *egressPump) flush() {
-	p.mu.Lock()
-	for len(p.queue) > 0 || p.flushing {
-		p.idle.Wait()
-	}
-	p.mu.Unlock()
-}
-
-func (p *egressPump) close() {
-	p.mu.Lock()
-	p.closed = true
-	p.cond.Broadcast()
-	p.mu.Unlock()
-	<-p.done
-}

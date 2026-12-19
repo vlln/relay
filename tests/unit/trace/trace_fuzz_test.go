@@ -31,6 +31,6 @@ func FuzzTraceOpenAndProject(f *testing.F) {
 		defer log.Close()
 		prof := testutil.MakeProfile(t, "http://127.0.0.1:9", nil)
 		_ = log.PathToRoot(log.ActiveLeafID())
-		_ = trace.ProjectWithBlobStrings(prof, log.ActivePath(), log.ReadBlobStringCached)
+		_ = trace.Project(prof, log.ActivePath(), log.ReadBlobStringCached)
 	})
 }
