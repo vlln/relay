@@ -25,6 +25,7 @@ import (
 	"relay/ext/procutil"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
+	"relay/ext/provider"
 	"relay/ext/store"
 	"relay/internal/trace"
 )
@@ -677,7 +678,7 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 	case "/model":
 		if arg == "" {
 			if curProf, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
-				fmt.Fprintf(s.cfg.Out, "[model] current=%s/%s\n", curProf.Manifest.Provider.Protocol, curProf.Manifest.Provider.Model)
+				fmt.Fprintf(s.cfg.Out, "[model] current=%s/%s\n", provider.ParseTransport(curProf.RawManifest).Protocol, curProf.Manifest.Provider.Model)
 			} else {
 				fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
 			}
@@ -743,7 +744,7 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 func (s *chatSession) printSessionBanner() {
 	modelDesc := s.cfg.ProfileDir
 	if prof, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
-		modelDesc = prof.Manifest.Provider.Protocol + "/" + prof.Manifest.Provider.Model
+		modelDesc = provider.ParseTransport(prof.RawManifest).Protocol + "/" + prof.Manifest.Provider.Model
 	}
 	sid, leaf := s.getProc().Status()
 	if l, err := store.Open(s.cfg.SessionDir); err == nil {

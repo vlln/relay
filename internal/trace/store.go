@@ -3,56 +3,83 @@ package trace
 import (
 	"fmt"
 	"sync"
-	"time"
-
-	"relay/internal/profile"
 )
 
 // Store is the minimal causal-DAG persistence seam required by Layer 0 Kernel.
-// ext/store.*Log implements Store over AHS v4 POSIX files; *MemStore implements Store purely in memory.
+// It exposes only storage primitives (including O(k) post-compaction ActiveWindow)
+// with zero knowledge of EffectiveProfile, ModelRequest, or CAS blob layout.
 type Store interface {
 	Header() SessionHeader
 	ActiveBranch() string
 	ActiveLeaf() (Entry, bool)
 	ActiveLeafID() string
 	ActivePath() []Entry
+	ActiveWindow() (entries []Entry, summary string)
 	Append(entries ...Entry) ([]Entry, error)
 	Checkout(targetID *string) error
-	Project(prof *profile.EffectiveProfile) ModelRequest
-	ReadBlob(sha256Hex string) ([]byte, error)
 	Close() error
+}
+
+// BlobReader is an optional capability implemented by stores with externalized CAS blobs.
+type BlobReader interface {
+	ReadBlob(sha256Hex string) ([]byte, error)
+}
+
+// BlobStringReader is an optional fast-path capability for cached UTF-8 CAS blob hydration.
+type BlobStringReader interface {
+	ReadBlobStringCached(sha256Hex string) (string, error)
 }
 
 var _ Store = (*MemStore)(nil)
 
-// MemStore is a zero-disk, thread-safe in-memory Store implementing the exact
-// same multi-branch causal DAG and compaction projection algebra as ext/store.Log.
+// MemStore is a zero-disk, thread-safe, 100% deterministic in-memory Store
+// implementing the exact same multi-branch causal DAG algebra as ext/store.Log.
 type MemStore struct {
 	mu           sync.RWMutex
 	header       SessionHeader
 	branches     map[string][]Entry
 	byID         map[string]entryLoc
 	activeLeafID string
+	entrySeq     uint64
+	branchSeq    uint64
 }
 
-// NewMemStore creates a new in-memory causal session store with zero filesystem I/O.
+// NewMemStore creates a new deterministic in-memory causal session store.
 func NewMemStore(sessionID, profileFingerprint string) *MemStore {
 	if sessionID == "" {
-		sessionID = "mem-" + NewID()
+		sessionID = "mem"
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
 	return &MemStore{
 		header: SessionHeader{
-			Type:               "session",
+			Type:               TypeSession,
 			Version:            3,
 			ID:                 sessionID,
-			TS:                 now,
 			ProfileFingerprint: profileFingerprint,
-			Branches:           map[string]BranchMeta{"main": {CreatedAt: now}},
+			Branches:           map[string]BranchMeta{"main": {}},
 			HEAD:               HeadPointer{Branch: "main"},
 		},
 		branches: map[string][]Entry{"main": nil},
 		byID:     map[string]entryLoc{},
+	}
+}
+
+func (m *MemStore) nextEntryIDLocked() string {
+	for {
+		m.entrySeq++
+		id := fmt.Sprintf("e%d", m.entrySeq)
+		if _, exists := m.byID[id]; !exists {
+			return id
+		}
+	}
+}
+
+func (m *MemStore) nextBranchLocked() string {
+	for {
+		m.branchSeq++
+		name := fmt.Sprintf("b%03d", m.branchSeq)
+		if _, exists := m.header.Branches[name]; !exists {
+			return name
+		}
 	}
 }
 
@@ -71,17 +98,8 @@ func (m *MemStore) Header() SessionHeader {
 	return h
 }
 
-func (m *MemStore) ActiveBranch() string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.header.HEAD.Branch
-}
-
-func (m *MemStore) ActiveLeafID() string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.activeLeafID
-}
+func (m *MemStore) ActiveBranch() string { m.mu.RLock(); defer m.mu.RUnlock(); return m.header.HEAD.Branch }
+func (m *MemStore) ActiveLeafID() string { m.mu.RLock(); defer m.mu.RUnlock(); return m.activeLeafID }
 
 func (m *MemStore) ActiveLeaf() (Entry, bool) {
 	m.mu.RLock()
@@ -127,11 +145,8 @@ func (m *MemStore) walkLocked(leafID string) []Entry {
 	return out
 }
 
-func (m *MemStore) ActivePath() []Entry {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.walkLocked(m.activeLeafID)
-}
+func (m *MemStore) ActivePath() []Entry             { m.mu.RLock(); defer m.mu.RUnlock(); return m.walkLocked(m.activeLeafID) }
+func (m *MemStore) ActiveWindow() ([]Entry, string) { return CompactionWindow(m.ActivePath()) }
 
 func (m *MemStore) Append(entries ...Entry) ([]Entry, error) {
 	if len(entries) == 0 {
@@ -155,10 +170,7 @@ func (m *MemStore) Append(entries ...Entry) ([]Entry, error) {
 	committed := make([]Entry, 0, len(entries))
 	for _, e := range entries {
 		if e.ID == "" {
-			e.ID = NewID()
-		}
-		if e.TS == "" {
-			e.TS = time.Now().UTC().Format(time.RFC3339Nano)
+			e.ID = m.nextEntryIDLocked()
 		}
 		if e.Type == TypeObservation && e.Ephemeral == nil {
 			e.Ephemeral = BoolPtr(false)
@@ -178,12 +190,11 @@ func (m *MemStore) Append(entries ...Entry) ([]Entry, error) {
 	if m.header.HEAD.RecordID != nil {
 		bEntries := m.branches[curBranch]
 		if len(bEntries) == 0 || bEntries[len(bEntries)-1].ID != *m.header.HEAD.RecordID {
-			newBranch := "b-" + NewID()
+			newBranch := m.nextBranchLocked()
 			pb, pr := curBranch, *m.header.HEAD.RecordID
 			m.header.Branches[newBranch] = BranchMeta{
 				ParentBranch:   &pb,
 				ParentRecordID: &pr,
-				CreatedAt:      time.Now().UTC().Format(time.RFC3339Nano),
 			}
 			m.header.HEAD = HeadPointer{Branch: newBranch}
 			curBranch = newBranch
@@ -204,8 +215,8 @@ func (m *MemStore) Checkout(targetID *string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if targetID == nil || *targetID == "" {
-		newBranch := "b-" + NewID()
-		m.header.Branches[newBranch] = BranchMeta{CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		newBranch := m.nextBranchLocked()
+		m.header.Branches[newBranch] = BranchMeta{}
 		m.header.HEAD = HeadPointer{Branch: newBranch}
 		m.activeLeafID = ""
 		return nil
@@ -223,14 +234,6 @@ func (m *MemStore) Checkout(targetID *string) error {
 	}
 	m.activeLeafID = *targetID
 	return nil
-}
-
-func (m *MemStore) Project(prof *profile.EffectiveProfile) ModelRequest {
-	return ProjectWithBlobStrings(prof, m.ActivePath(), nil)
-}
-
-func (m *MemStore) ReadBlob(sha256Hex string) ([]byte, error) {
-	return nil, fmt.Errorf("memstore: blob %q not found", sha256Hex)
 }
 
 func (m *MemStore) Close() error { return nil }

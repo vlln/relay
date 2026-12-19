@@ -313,7 +313,7 @@ func (k *Kernel) stepLoop(ctx context.Context, cancel context.CancelFunc, done c
 		}
 
 		// Pure deterministic projection & streaming inference.
-		req := k.Log.Project(k.Profile)
+		req := trace.ProjectStore(k.Profile, k.Log)
 		partials := make(map[partialKey]*partialBlock)
 		if k.Provider == nil {
 			errMsg := "no provider configured"

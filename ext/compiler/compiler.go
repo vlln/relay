@@ -17,12 +17,42 @@ import (
 	"relay/internal/profile"
 )
 
+// ProviderConfig extends Layer 0 semantic ProviderConfig with build-time HTTP transport fields.
+type ProviderConfig struct {
+	Protocol      string            `json:"protocol,omitempty"`
+	BaseURL       string            `json:"base_url,omitempty"`
+	APIKeyEnv     string            `json:"api_key_env,omitempty"`
+	Model         string            `json:"model"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	Modalities    []string          `json:"modalities,omitempty"`
+	MaxMediaBytes int               `json:"max_media_bytes,omitempty"`
+}
+
+// Options extends Layer 0 semantic Options with build-time HTTP timeout settings.
+type Options struct {
+	MaxTokens     int                       `json:"max_tokens,omitempty"`
+	Temperature   *float64                  `json:"temperature,omitempty"`
+	TopP          *float64                  `json:"top_p,omitempty"`
+	StopSequences []string                  `json:"stop_sequences,omitempty"`
+	Reasoning     *profile.ReasoningOptions `json:"reasoning,omitempty"`
+	TimeoutMs     int                       `json:"timeout_ms,omitempty"`
+}
+
+// CompiledManifest is the single-file manifest.json written by Layer 1 compiler.
+type CompiledManifest struct {
+	Version  int                       `json:"version"`
+	Name     string                    `json:"name"`
+	Provider ProviderConfig            `json:"provider"`
+	Options  Options                   `json:"options,omitempty"`
+	Tools    []profile.ToolDeclaration `json:"tools,omitempty"`
+}
+
 type SourceManifest struct {
 	Extends  string                    `json:"extends,omitempty"`
 	Version  int                       `json:"version,omitempty"`
 	Name     string                    `json:"name,omitempty"`
-	Provider *profile.ProviderConfig   `json:"provider,omitempty"`
-	Options  *profile.Options          `json:"options,omitempty"`
+	Provider *ProviderConfig           `json:"provider,omitempty"`
+	Options  *Options                  `json:"options,omitempty"`
 	Tools    []profile.ToolDeclaration `json:"tools,omitempty"`
 	ToolSets []string                  `json:"tool_sets,omitempty"`
 }
@@ -60,7 +90,7 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 		return BuildResult{}, err
 	}
 
-	var merged profile.Manifest
+	var merged CompiledManifest
 	merged.Version = 3
 	var toolSets []string
 	systemParts := make(map[string]string)
@@ -171,7 +201,7 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 	return finalizeProfile(merged, systemParts, skills, toolSets, opts, outDir)
 }
 
-func finalizeProfile(merged profile.Manifest, systemParts map[string]string, skills map[string]skillMeta, toolSets []string, opts BuildOptions, outDir string) (BuildResult, error) {
+func finalizeProfile(merged CompiledManifest, systemParts map[string]string, skills map[string]skillMeta, toolSets []string, opts BuildOptions, outDir string) (BuildResult, error) {
 	// Explicit --context files (e.g. project AGENTS.md).
 	for i, cf := range opts.ContextFiles {
 		cf = strings.TrimSpace(cf)
@@ -302,7 +332,8 @@ func finalizeProfile(merged profile.Manifest, systemParts map[string]string, ski
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("compiled profile invalid: %w", err)
 	}
-	return BuildResult{OutDir: loaded.Dir, Fingerprint: loaded.Fingerprint}, nil
+	absOut, _ := filepath.Abs(outDir)
+	return BuildResult{OutDir: absOut, Fingerprint: loaded.Fingerprint}, nil
 }
 
 func loadSkillsDir(dir string, out map[string]skillMeta) error {

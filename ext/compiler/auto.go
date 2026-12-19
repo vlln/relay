@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"relay/ext/store"
-	"relay/internal/profile"
 )
 
 type AutoConfig struct {
@@ -105,14 +104,14 @@ func splitModelSpec(spec string) (preset *providerPreset, hasAlias bool, model s
 	return matchPreset("", model, ""), false, model
 }
 
-func DetectProvider(modelSpec, homeDir string) (profile.ProviderConfig, error) {
-	var cfg profile.ProviderConfig
+func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
+	var cfg ProviderConfig
 	if homeDir == "" {
 		homeDir, _ = os.UserHomeDir()
 	}
 	if raw, err := os.ReadFile(filepath.Join(homeDir, ".relay", "config.json")); err == nil && homeDir != "" {
 		var uc struct {
-			Provider *profile.ProviderConfig `json:"provider"`
+			Provider *ProviderConfig `json:"provider"`
 		}
 		if json.Unmarshal(raw, &uc) == nil && uc.Provider != nil {
 			cfg = *uc.Provider
@@ -121,7 +120,7 @@ func DetectProvider(modelSpec, homeDir string) (profile.ProviderConfig, error) {
 
 	preset, hasAlias, model := splitModelSpec(modelSpec)
 	if preset != nil && (hasAlias || preset.protocol != cfg.Protocol) {
-		cfg = profile.ProviderConfig{Protocol: preset.protocol}
+		cfg = ProviderConfig{Protocol: preset.protocol}
 	}
 	if model != "" {
 		cfg.Model = model
@@ -136,13 +135,13 @@ func DetectProvider(modelSpec, homeDir string) (profile.ProviderConfig, error) {
 		}
 	}
 	if cfg.Protocol == "" {
-		return profile.ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY/DEEPSEEK_API_KEY, or create ~/.relay/config.json")
+		return ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY/DEEPSEEK_API_KEY, or create ~/.relay/config.json")
 	}
 	if preset == nil {
 		preset = matchPreset("", cfg.Model, cfg.Protocol)
 	}
 	if preset == nil {
-		return profile.ProviderConfig{}, fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)
+		return ProviderConfig{}, fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)
 	}
 	if cfg.BaseURL == "" {
 		if preset.baseURLEnv != "" {
@@ -217,11 +216,11 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 		return BuildResult{}, err
 	}
 	ctxFiles, skillDirs := DiscoverContextAndSkills(workDir, cfg.HomeDir)
-	m := profile.Manifest{
+	m := CompiledManifest{
 		Version:  3,
 		Name:     "relay-auto",
 		Provider: prov,
-		Options:  profile.Options{MaxTokens: 8192},
+		Options:  Options{MaxTokens: 8192},
 	}
 	sys := map[string]string{
 		"00-system.md": "You are Relay, a concise, accurate coding agent. Inspect files before editing, verify changes with tests, and keep responses direct.",
@@ -247,7 +246,12 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	if model == "" {
 		return BuildResult{}, fmt.Errorf("model name is required")
 	}
-	prov := base.Manifest.Provider
+	var m CompiledManifest
+	_ = json.Unmarshal(base.RawManifest, &m)
+	m.Version = base.Manifest.Version
+	m.Name = base.Manifest.Name
+	m.Tools = base.Manifest.Tools
+	prov := m.Provider
 	isKnownPresetURL := false
 	for i := range providerPresets {
 		if prov.BaseURL == providerPresets[i].baseURL {
@@ -262,16 +266,16 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	} else {
 		prov.Model = model
 	}
-	m := base.Manifest
 	m.Provider = prov
 	sys := map[string]string{}
 	if base.System != "" {
 		sys["00-system.md"] = base.System
 	}
+	absBase, _ := filepath.Abs(baseProfileDir)
 	if cacheRoot == "" {
-		cacheRoot = filepath.Dir(base.Dir)
+		cacheRoot = filepath.Dir(absBase)
 	}
-	return buildAndCacheProfile(m, sys, nil, BuildOptions{}, filepath.Join(base.Dir, "skills"), cacheRoot)
+	return buildAndCacheProfile(m, sys, nil, BuildOptions{}, filepath.Join(absBase, "skills"), cacheRoot)
 }
 
 func ShortFingerprint(fp string) string {
@@ -282,7 +286,7 @@ func ShortFingerprint(fp string) string {
 	return s
 }
 
-func buildAndCacheProfile(m profile.Manifest, sys map[string]string, toolSets []string, opts BuildOptions, extraSkillsDir, cacheRoot string) (BuildResult, error) {
+func buildAndCacheProfile(m CompiledManifest, sys map[string]string, toolSets []string, opts BuildOptions, extraSkillsDir, cacheRoot string) (BuildResult, error) {
 	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
 		return BuildResult{}, err
 	}
@@ -303,11 +307,13 @@ func buildAndCacheProfile(m profile.Manifest, sys map[string]string, toolSets []
 	}
 	target := filepath.Join(cacheRoot, ShortFingerprint(res.Fingerprint))
 	if existing, err := store.LoadProfile(target); err == nil && existing.Fingerprint == res.Fingerprint {
-		return BuildResult{OutDir: existing.Dir, Fingerprint: existing.Fingerprint}, nil
+		absTarget, _ := filepath.Abs(target)
+		return BuildResult{OutDir: absTarget, Fingerprint: existing.Fingerprint}, nil
 	}
 	if err := os.Rename(tmpOut, target); err != nil {
 		if existing, lerr := store.LoadProfile(target); lerr == nil && existing.Fingerprint == res.Fingerprint {
-			return BuildResult{OutDir: existing.Dir, Fingerprint: existing.Fingerprint}, nil
+			absTarget, _ := filepath.Abs(target)
+		return BuildResult{OutDir: absTarget, Fingerprint: existing.Fingerprint}, nil
 		}
 		return BuildResult{}, err
 	}
@@ -315,7 +321,8 @@ func buildAndCacheProfile(m profile.Manifest, sys map[string]string, toolSets []
 	if err != nil {
 		return BuildResult{}, err
 	}
-	return BuildResult{OutDir: loaded.Dir, Fingerprint: loaded.Fingerprint}, nil
+	absTarget, _ := filepath.Abs(target)
+	return BuildResult{OutDir: absTarget, Fingerprint: loaded.Fingerprint}, nil
 }
 
 // ListSessions returns valid session directories under sessionsRoot sorted newest-first.

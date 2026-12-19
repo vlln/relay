@@ -30,11 +30,11 @@ func assertStoresEqual(t testing.TB, step string, prof *profile.EffectiveProfile
 			t.Fatalf("%s: ActivePath[%d] mismatch:\n  mem =%+v\n  disk=%+v", step, i, mp[i], dp[i])
 		}
 	}
-	mProj, err := json.Marshal(mem.Project(prof))
+	mProj, err := json.Marshal(trace.ProjectStore(prof, mem))
 	if err != nil {
 		t.Fatalf("%s: marshal mem Project: %v", step, err)
 	}
-	dProj, err := json.Marshal(disk.Project(prof))
+	dProj, err := json.Marshal(trace.ProjectStore(prof, disk))
 	if err != nil {
 		t.Fatalf("%s: marshal disk Project: %v", step, err)
 	}

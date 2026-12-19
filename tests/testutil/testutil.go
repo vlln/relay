@@ -106,16 +106,16 @@ func MakeProfile(t testing.TB, baseURL string, tools []profile.ToolDeclaration) 
 func MakeProfileForProtocol(t testing.TB, proto, baseURL string, tools []profile.ToolDeclaration) *profile.EffectiveProfile {
 	t.Helper()
 	dir := t.TempDir()
-	m := profile.Manifest{
-		Version: 3,
-		Name:    "boundary-test",
-		Provider: profile.ProviderConfig{
-			Protocol: proto,
-			BaseURL:  baseURL,
-			Model:    "claude-test",
+	m := map[string]any{
+		"version": 3,
+		"name":    "boundary-test",
+		"provider": map[string]any{
+			"protocol": proto,
+			"base_url": baseURL,
+			"model":    "claude-test",
 		},
-		Options: profile.Options{MaxTokens: 512},
-		Tools:   tools,
+		"options": map[string]any{"max_tokens": 512},
+		"tools":   tools,
 	}
 	b, _ := json.Marshal(m)
 	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0644); err != nil {

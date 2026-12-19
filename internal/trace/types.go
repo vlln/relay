@@ -1,12 +1,9 @@
-// Package trace defines Relay v3's pure causal-DAG types, projection algebra,
-// Store interface, and zero-disk MemStore with zero OS/filesystem imports.
+// Package trace defines Relay v3's pure deterministic causal-DAG types, projection algebra,
+// Store interface, and zero-disk MemStore with zero OS, time, or randomness imports.
 package trace
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"time"
 
 	"relay/internal/profile"
 )
@@ -138,11 +135,3 @@ type entryLoc struct {
 	branch string
 	idx    int
 }
-
-func NewID() string {
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
-}
-
-func NowTS() string { return time.Now().UTC().Format(time.RFC3339Nano) }

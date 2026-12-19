@@ -232,7 +232,8 @@ func cmdChat(args []string) error {
 	if *profileDir == "" && sessFP != "" && *modelSpec == "" {
 		cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(sessFP))
 		if p, err := store.LoadProfile(cand); err == nil && p.Fingerprint == sessFP {
-			*profileDir = p.Dir
+			absCand, _ := filepath.Abs(cand)
+			*profileDir = absCand
 		}
 	}
 	if *profileDir == "" {

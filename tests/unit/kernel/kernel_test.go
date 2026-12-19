@@ -402,25 +402,17 @@ func FuzzProviderSSEAndToolJSON(f *testing.F) {
 	protos := []string{provider.ProtocolAnthropic, provider.ProtocolOpenAIChat, provider.ProtocolOpenAIResponses}
 	clients := make([]*provider.Client, len(protos))
 	for i, proto := range protos {
-		prof := &profile.EffectiveProfile{
-			Manifest: profile.Manifest{
-				Version: 3,
-				Name:    "fuzz",
-				Provider: profile.ProviderConfig{
-					Protocol: proto,
-					BaseURL:  srv.URL,
-					Model:    "fuzz-model",
-				},
-				Options: profile.Options{MaxTokens: 64, TimeoutMs: 2000},
-			},
-		}
-		clients[i] = provider.NewClient(prof)
+		clients[i] = provider.NewClientWithTransport(provider.TransportConfig{
+			Protocol:  proto,
+			BaseURL:   srv.URL,
+			TimeoutMs: 2000,
+		})
 	}
 
 	req := trace.ModelRequest{
 		Model:    "fuzz-model",
 		Messages: []trace.ModelMessage{{Role: "user", Content: []trace.Block{{Type: trace.BlockText, Text: "hi"}}}},
-		Options:  profile.Options{MaxTokens: 64, TimeoutMs: 2000},
+		Options:  profile.Options{MaxTokens: 64},
 	}
 
 	f.Fuzz(func(t *testing.T, protoSel uint8, rawSSE []byte) {
@@ -524,8 +516,7 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		prof := testutil.MakeProfile(t, srv.URL, nil)
-		prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
+		prof := testutil.MakeProfileForProtocol(t, provider.ProtocolOpenAIChat, srv.URL, nil)
 		log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "fault-storm", prof.Fingerprint)
 		if err != nil {
 			t.Fatal(err)

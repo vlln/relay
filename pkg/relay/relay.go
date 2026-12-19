@@ -175,7 +175,12 @@ func (e *Engine) Header() SessionHeader { return e.k.Log.Header() }
 func (e *Engine) ActivePath() []Entry { return e.k.Log.ActivePath() }
 
 // ReadBlob reads a content-addressed blob by its 64-char hex SHA-256 digest.
-func (e *Engine) ReadBlob(sha256Hex string) ([]byte, error) { return e.k.Log.ReadBlob(sha256Hex) }
+func (e *Engine) ReadBlob(sha256Hex string) ([]byte, error) {
+	if br, ok := e.k.Log.(trace.BlobReader); ok {
+		return br.ReadBlob(sha256Hex)
+	}
+	return nil, fmt.Errorf("store does not support CAS blobs: %q", sha256Hex)
+}
 
 // Close aborts any active turn, waits for idle, and releases the underlying Store.
 func (e *Engine) Close() { e.k.Close() }

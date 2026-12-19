@@ -485,19 +485,19 @@ func TestDriverPureInMemoryZeroHTTPZeroDisk(t *testing.T) {
 		t.Fatalf("NewProfile without protocol/base_url failed: %v", err)
 	}
 	// Semantic fingerprint must be invariant to transport/deployment fields.
-	profWithHTTP, err := relay.NewProfile(relay.Manifest{
-		Version: 3,
-		Name:    "pure-mem",
-		Provider: relay.ProviderConfig{
-			Protocol:  "openai_chat",
-			BaseURL:   "https://proxy.example.com/v1",
-			APIKeyEnv: "SOME_KEY",
-			Headers:   map[string]string{"X-Trace": "1"},
-			Model:     "local-mlx-7b",
+	profWithHTTP, err := relay.ParseProfile([]byte(`{
+		"version": 3,
+		"name": "pure-mem",
+		"provider": {
+			"protocol": "openai_chat",
+			"base_url": "https://proxy.example.com/v1",
+			"api_key_env": "SOME_KEY",
+			"headers": {"X-Trace": "1"},
+			"model": "local-mlx-7b"
 		},
-		Options: relay.Options{TimeoutMs: 5000},
-		Tools:   []relay.ToolDeclaration{{Name: "ping", Description: "ping"}},
-	}, "You are a pure in-memory agent.")
+		"options": {"timeout_ms": 5000},
+		"tools": [{"name": "ping", "description": "ping"}]
+	}`), []byte("You are a pure in-memory agent."))
 	if err != nil {
 		t.Fatal(err)
 	}

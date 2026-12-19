@@ -109,10 +109,9 @@ done
 			}))
 			defer srv.Close()
 
-			prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{
+			prof := testutil.MakeProfileForProtocol(t, tc.protocol, srv.URL, []profile.ToolDeclaration{
 				{Name: "prog_tool", Description: "Streaming progress tool"},
 			})
-			prof.Manifest.Provider.Protocol = tc.protocol
 
 			eventsPath := filepath.Join(t.TempDir(), "events.jsonl")
 			log, err := store.OpenOrCreate(eventsPath, "ux-sess", prof.Fingerprint)

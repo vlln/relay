@@ -44,7 +44,8 @@ func ApplyCompactionCut(e Entry, gIdx int, startIdx *int, summary *string, resol
 	}
 }
 
-func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
+// CompactionWindow computes the post-compaction suffix and latest summary of activePath.
+func CompactionWindow(activePath []Entry) ([]Entry, string) {
 	startIdx := 0
 	var summary string
 	var idIndex map[string]int
@@ -63,7 +64,30 @@ func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, 
 			ApplyCompactionCut(e, i, &startIdx, &summary, resolve)
 		}
 	}
-	return ProjectWindowWithBlobStrings(prof, activePath[startIdx:], summary, readBlob)
+	return activePath[startIdx:], summary
+}
+
+// ProjectStore projects any Store via its O(k) ActiveWindow and optional CAS BlobReader.
+func ProjectStore(prof *profile.EffectiveProfile, s Store) ModelRequest {
+	window, summary := s.ActiveWindow()
+	var readBlob func(string) (string, error)
+	if bs, ok := s.(BlobStringReader); ok {
+		readBlob = bs.ReadBlobStringCached
+	} else if br, ok := s.(BlobReader); ok {
+		readBlob = func(h string) (string, error) {
+			b, err := br.ReadBlob(h)
+			if err != nil {
+				return "", err
+			}
+			return string(b), nil
+		}
+	}
+	return ProjectWindowWithBlobStrings(prof, window, summary, readBlob)
+}
+
+func ProjectWithBlobStrings(prof *profile.EffectiveProfile, activePath []Entry, readBlob func(sha256 string) (string, error)) ModelRequest {
+	window, summary := CompactionWindow(activePath)
+	return ProjectWindowWithBlobStrings(prof, window, summary, readBlob)
 }
 
 func ProjectWindowWithBlobStrings(prof *profile.EffectiveProfile, window []Entry, summary string, readBlob func(sha256 string) (string, error)) ModelRequest {

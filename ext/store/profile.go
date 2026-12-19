@@ -30,6 +30,5 @@ func LoadProfile(dir string) (*profile.EffectiveProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	prof.Dir = absDir
 	return prof, nil
 }

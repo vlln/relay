@@ -13,6 +13,8 @@ guard:
 	@! grep -rn '"net/http"' internal/ pkg/ ext/driver/ || (echo "ERROR: net/http is forbidden in Layer 0 Core and ext/driver" && exit 1)
 	@! grep -rn '"os"' internal/ pkg/ ext/driver/ || (echo "ERROR: os is forbidden in Layer 0 Core and ext/driver (must remain WASM-pure)" && exit 1)
 	@! grep -rn '"syscall"' internal/ pkg/ ext/driver/ || (echo "ERROR: syscall is forbidden in Layer 0 Core and ext/driver (must remain WASM-pure)" && exit 1)
+	@! grep -rn '"time"' internal/ pkg/ || (echo "ERROR: time is forbidden in Layer 0 Core (must remain purely deterministic)" && exit 1)
+	@! grep -rn '"crypto/rand"' internal/ pkg/ || (echo "ERROR: crypto/rand is forbidden in Layer 0 Core (must remain purely deterministic)" && exit 1)
 	@! grep -rnE '"\.\./\.\./' tests/ --include='*.go' || (echo "ERROR: hardcoded ../../ paths forbidden in tests/; use testutil.BuildBinary or testutil.RepoRoot()" && exit 1)
 	@for d in tests/*/; do base=$$(basename "$$d"); case "$$base" in unit|integration|conformance|verification|bench|testutil) ;; *) echo "ERROR: invalid tests/ subdir: $$base" && exit 1;; esac; done
 	@for d in tests/unit/*/; do b=$$(basename "$$d"); m=$$(echo "$$b" | tr '_' '-'); [ "$$b" = "pkg_relay" ] && m="pkg/relay"; [ -d "internal/$$m" ] || [ -d "ext/$$m" ] || [ -d "$$m" ] || (echo "ERROR: tests/unit/$$b has no matching module" && exit 1); done

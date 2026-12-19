@@ -3,7 +3,13 @@
 // static cross-profile Fork, and disk EffectiveProfile loading.
 package store
 
-import "relay/internal/trace"
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"time"
+
+	"relay/internal/trace"
+)
 
 const (
 	TypeSession     = trace.TypeSession
@@ -43,5 +49,9 @@ var (
 )
 
 func BoolPtr(v bool) *bool { return trace.BoolPtr(v) }
-func NewID() string        { return trace.NewID() }
-func NowTS() string        { return trace.NowTS() }
+func NewID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+func NowTS() string        { return time.Now().UTC().Format(time.RFC3339Nano) }

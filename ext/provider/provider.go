@@ -61,8 +61,57 @@ func (e *HTTPError) Unwrap() error {
 	return &relay.ProviderError{Code: code, Message: e.Error(), Retryable: retryable, RetryAfterMs: retryMs}
 }
 
+// TransportConfig holds Layer 1 HTTP/SSE transport settings decoded from a profile's
+// raw manifest JSON (supporting both flat provider.*/options.timeout_ms and top-level transport.*).
+type TransportConfig struct {
+	Protocol  string            `json:"protocol,omitempty"`
+	BaseURL   string            `json:"base_url,omitempty"`
+	APIKeyEnv string            `json:"api_key_env,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	TimeoutMs int               `json:"timeout_ms,omitempty"`
+}
+
+// ParseTransport extracts HTTP transport fields from raw manifest.json bytes.
+func ParseTransport(rawManifest []byte) TransportConfig {
+	if len(rawManifest) == 0 {
+		return TransportConfig{}
+	}
+	var env struct {
+		Provider  TransportConfig  `json:"provider"`
+		Options   struct {
+			TimeoutMs int `json:"timeout_ms"`
+		} `json:"options"`
+		Transport *TransportConfig `json:"transport"`
+	}
+	if err := json.Unmarshal(rawManifest, &env); err != nil {
+		return TransportConfig{}
+	}
+	cfg := env.Provider
+	if env.Options.TimeoutMs > 0 {
+		cfg.TimeoutMs = env.Options.TimeoutMs
+	}
+	if env.Transport != nil {
+		if env.Transport.Protocol != "" {
+			cfg.Protocol = env.Transport.Protocol
+		}
+		if env.Transport.BaseURL != "" {
+			cfg.BaseURL = env.Transport.BaseURL
+		}
+		if env.Transport.APIKeyEnv != "" {
+			cfg.APIKeyEnv = env.Transport.APIKeyEnv
+		}
+		if len(env.Transport.Headers) > 0 {
+			cfg.Headers = env.Transport.Headers
+		}
+		if env.Transport.TimeoutMs > 0 {
+			cfg.TimeoutMs = env.Transport.TimeoutMs
+		}
+	}
+	return cfg
+}
+
 type Client struct {
-	cfg  profile.ProviderConfig
+	cfg  TransportConfig
 	http *http.Client
 }
 
@@ -88,14 +137,18 @@ func WithHTTPClient(hc *http.Client) ClientOption {
 }
 
 func NewClient(prof *profile.EffectiveProfile, opts ...ClientOption) *Client {
+	return NewClientWithTransport(ParseTransport(prof.RawManifest), opts...)
+}
+
+func NewClientWithTransport(cfg TransportConfig, opts ...ClientOption) *Client {
 	timeout := 120 * time.Second
-	if prof.Manifest.Options.TimeoutMs > 0 {
-		timeout = time.Duration(prof.Manifest.Options.TimeoutMs) * time.Millisecond
+	if cfg.TimeoutMs > 0 {
+		timeout = time.Duration(cfg.TimeoutMs) * time.Millisecond
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = timeout
 	c := &Client{
-		cfg:  prof.Manifest.Provider,
+		cfg:  cfg,
 		http: &http.Client{Transport: tr},
 	}
 	for _, opt := range opts {
@@ -106,9 +159,7 @@ func NewClient(prof *profile.EffectiveProfile, opts ...ClientOption) *Client {
 	return c
 }
 
-// NewClientFromProfileDir loads a frozen EffectiveProfile directory and constructs
-// the matching Layer 1 HTTP/SSE StreamProvider.
-func validateHTTPConfig(cfg profile.ProviderConfig) error {
+func validateHTTPConfig(cfg TransportConfig) error {
 	switch cfg.Protocol {
 	case ProtocolAnthropic, ProtocolOpenAIChat, ProtocolOpenAIResponses:
 	default:
@@ -120,15 +171,18 @@ func validateHTTPConfig(cfg profile.ProviderConfig) error {
 	return nil
 }
 
+// NewClientFromProfileDir loads a frozen EffectiveProfile directory and constructs
+// the matching Layer 1 HTTP/SSE StreamProvider.
 func NewClientFromProfileDir(profileDir string, opts ...ClientOption) (*Client, error) {
 	prof, err := store.LoadProfile(profileDir)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateHTTPConfig(prof.Manifest.Provider); err != nil {
+	cfg := ParseTransport(prof.RawManifest)
+	if err := validateHTTPConfig(cfg); err != nil {
 		return nil, err
 	}
-	return NewClient(prof, opts...), nil
+	return NewClientWithTransport(cfg, opts...), nil
 }
 
 func (c *Client) apiKey() string {

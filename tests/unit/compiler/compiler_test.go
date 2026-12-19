@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"relay/ext/provider"
 	"relay/ext/store"
 	"relay/tests/testutil"
 	"strings"
@@ -353,7 +354,8 @@ func TestEdgeCasesModelVendorSwitchCustomProxyAndPunctuatedRefs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile.Load oai: %v", err)
 	}
-	if oaiProf.Manifest.Provider.BaseURL != "https://api.openai.com/v1" || oaiProf.Manifest.Provider.APIKeyEnv != "OPENAI_API_KEY" || !oaiProf.Manifest.Provider.SupportsMedia("image/png") {
+	oaiTr := provider.ParseTransport(oaiProf.RawManifest)
+	if oaiTr.BaseURL != "https://api.openai.com/v1" || oaiTr.APIKeyEnv != "OPENAI_API_KEY" || !oaiProf.Manifest.Provider.SupportsMedia("image/png") {
 		t.Fatalf("expected vendor switch to OpenAI, got %+v", oaiProf.Manifest.Provider)
 	}
 
@@ -374,7 +376,8 @@ func TestEdgeCasesModelVendorSwitchCustomProxyAndPunctuatedRefs(t *testing.T) {
 		t.Fatalf("DeriveModelProfile custom: %v", err)
 	}
 	customProf, _ := store.LoadProfile(derivedCustom.OutDir)
-	if customProf.Manifest.Provider.BaseURL != "http://127.0.0.1:11434/v1" || customProf.Manifest.Provider.APIKeyEnv != "LOCAL_KEY" || customProf.Manifest.Provider.Model != "llama3.3" {
+	customTr := provider.ParseTransport(customProf.RawManifest)
+	if customTr.BaseURL != "http://127.0.0.1:11434/v1" || customTr.APIKeyEnv != "LOCAL_KEY" || customProf.Manifest.Provider.Model != "llama3.3" {
 		t.Fatalf("custom proxy should preserve BaseURL/APIKeyEnv, got %+v", customProf.Manifest.Provider)
 	}
 

@@ -398,7 +398,7 @@ func (s *acpServer) handleSessionNew(id, params json.RawMessage) {
 	if len(params) > 0 {
 		_ = json.Unmarshal(params, &p)
 	}
-	sessID := "sess_" + trace.NewID()
+	sessID := "sess_" + store.NewID()
 	sessDir := filepath.Join(s.sessionsDir, sessID)
 	if err := os.MkdirAll(sessDir, 0o755); err != nil {
 		s.sendError(id, -32000, fmt.Sprintf("create session dir: %v", err))
@@ -439,13 +439,12 @@ func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 	for _, t := range baseProf.Manifest.Tools {
 		seen[t.Name] = true
 	}
-	merged := baseProf.Manifest
-	merged.Tools = append([]profile.ToolDeclaration(nil), baseProf.Manifest.Tools...)
+	tools := append([]profile.ToolDeclaration(nil), baseProf.Manifest.Tools...)
 	added := 0
 	for _, t := range extraTools {
 		if strings.TrimSpace(t.Name) != "" && !seen[t.Name] {
 			seen[t.Name] = true
-			merged.Tools = append(merged.Tools, t)
+			tools = append(tools, t)
 			added++
 		}
 	}
@@ -455,7 +454,10 @@ func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 	if err := os.MkdirAll(sessProfileDir, 0o755); err != nil {
 		return "", err
 	}
-	manifestBytes, err := json.MarshalIndent(merged, "", "  ")
+	mergedMap := map[string]any{}
+	_ = json.Unmarshal(baseProf.RawManifest, &mergedMap)
+	mergedMap["tools"] = tools
+	manifestBytes, err := json.MarshalIndent(mergedMap, "", "  ")
 	if err != nil {
 		return "", err
 	}

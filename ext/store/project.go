@@ -6,11 +6,10 @@ import (
 )
 
 func (l *Log) Project(prof *profile.EffectiveProfile) ModelRequest {
-	window, summary := l.activeProjectWindow()
-	return trace.ProjectWindowWithBlobStrings(prof, window, summary, l.ReadBlobStringCached)
+	return trace.ProjectStore(prof, l)
 }
 
-func (l *Log) activeProjectWindow() ([]Entry, string) {
+func (l *Log) ActiveWindow() ([]Entry, string) {
 	l.mu.RLock()
 	needPrefix := len(l.branchPrefixOffset) > 0 && (l.header.HEAD.RecordID != nil || len(l.branchCompactions[l.header.HEAD.Branch]) == 0)
 	if needPrefix {

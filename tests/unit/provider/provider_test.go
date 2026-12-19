@@ -236,10 +236,9 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 			defer srv.Close()
 
 			_ = toolScript
-			prof := testutil.MakeProfile(t, srv.URL, []profile.ToolDeclaration{
+			prof := testutil.MakeProfileForProtocol(t, tc.protocol, srv.URL, []profile.ToolDeclaration{
 				{Name: "side_effect", Description: "Side-effecting tool that runs even with empty args"},
 			})
-			prof.Manifest.Provider.Protocol = tc.protocol
 
 			log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "malformed-sess", prof.Fingerprint)
 			if err != nil {
@@ -312,8 +311,7 @@ func TestAudit_OpenAIReasoningAbortSeparatesBlocks(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 
-	prof := testutil.MakeProfile(t, srv.URL, nil)
-	prof.Manifest.Provider.Protocol = provider.ProtocolOpenAIChat
+	prof := testutil.MakeProfileForProtocol(t, provider.ProtocolOpenAIChat, srv.URL, nil)
 	log, err := store.OpenOrCreate(filepath.Join(t.TempDir(), "events.jsonl"), "audit-oa", prof.Fingerprint)
 	if err != nil {
 		t.Fatal(err)
