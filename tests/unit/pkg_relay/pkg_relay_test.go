@@ -2,6 +2,7 @@ package pkg_relay_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -401,5 +402,37 @@ func TestPkgRelayCustomInProcessStreamProvider(t *testing.T) {
 	eng.WaitIdle()
 	if gotErr.Code != "rate_limit" || !gotErr.Retryable || gotErr.RetryAfterMs != 1234 {
 		t.Fatalf("unexpected ProviderError event: %+v", gotErr)
+	}
+}
+
+func TestOpenRejectsStoreProfileFingerprintMismatch(t *testing.T) {
+	profA, err := relay.NewProfile(relay.Manifest{
+		Version:  3,
+		Name:     "a",
+		Provider: relay.ProviderConfig{Model: "model-a"},
+	}, "sys-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profB, err := relay.NewProfile(relay.Manifest{
+		Version:  3,
+		Name:     "b",
+		Provider: relay.ProviderConfig{Model: "model-b"},
+	}, "sys-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mem := relay.NewMemStore("sess-mem", profA.Fingerprint)
+	if _, _, err := relay.Open(relay.OpenOptions{Profile: profB, Store: mem}); !errors.Is(err, relay.ErrProfileMismatch) {
+		t.Fatalf("expected ErrProfileMismatch for mismatched MemStore, got %v", err)
+	}
+	eng, ready, err := relay.Open(relay.OpenOptions{Profile: profA, Store: mem})
+	if err != nil {
+		t.Fatalf("expected matching MemStore to open cleanly, got %v", err)
+	}
+	defer eng.Close()
+	if ready.ProfileFingerprint != profA.Fingerprint {
+		t.Fatalf("unexpected fingerprint: %s", ready.ProfileFingerprint)
 	}
 }

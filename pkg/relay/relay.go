@@ -57,7 +57,7 @@ func (f SinkFunc) Emit(event Event) { f(event) }
 // ErrBusy is returned by Checkout when the kernel is actively running a turn.
 var ErrBusy = kernel.ErrBusy
 
-// ErrProfileMismatch is returned by disk stores when a session's immutable profile_fingerprint differs.
+// ErrProfileMismatch is returned when a session store's immutable profile_fingerprint differs from the opened Profile.
 var ErrProfileMismatch = trace.ErrProfileMismatch
 
 // ReadyInfo summarizes the opened session state (matching the RPC `ready` frame).
@@ -94,8 +94,11 @@ func Open(opts OpenOptions) (*Engine, ReadyInfo, error) {
 	if store == nil {
 		store = trace.NewMemStore("", opts.Profile.Fingerprint)
 	}
-	k := kernel.New(opts.Profile, store, opts.Provider, opts.Egress)
 	hdr := store.Header()
+	if hdr.ProfileFingerprint != "" && hdr.ProfileFingerprint != opts.Profile.Fingerprint {
+		return nil, ReadyInfo{}, fmt.Errorf("%w: store=%s profile=%s", ErrProfileMismatch, hdr.ProfileFingerprint, opts.Profile.Fingerprint)
+	}
+	k := kernel.New(opts.Profile, store, opts.Provider, opts.Egress)
 	e := &Engine{k: k}
 	var leafPtr *string
 	if id := store.ActiveLeafID(); id != "" {
