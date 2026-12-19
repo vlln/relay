@@ -39,6 +39,10 @@ Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB**
 </p>
 <p align="center"><em>Every session change reduces to four verbs over an append-only branch DAG. Checkout + append forks without copying history.</em></p>
 
+<p align="center">
+  <img src="docs/assets/branching.svg" alt="Time-travel branching DAG with zero-copy fork" width="100%" />
+</p>
+
 ## Why relay
 
 | Property | How it works | Enables |
