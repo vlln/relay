@@ -1,0 +1,32 @@
+{
+  "title": "Relay: A Zero-Copy Causal-DAG Kernel for Deterministic LLM Agent Sessions",
+  "description": "Relay is an embeddable, deterministic AI agent microkernel in pure Go with zero dependencies. Session state is an append-only causal DAG reduced to four control operations (append, run, abort, checkout) over a TLA+ formally specified kernel, with crash-safe multi-branch persistence, byte-exact provider compatibility, and reproducible benchmarks. This Zenodo archive snapshots a tagged v3.x.x release of the Relay repository at https://github.com/vlln/relay .",
+  "upload_type": "software",
+  "access_right": "open",
+  "license": "MIT",
+  "creators": [
+    {
+      "name": "Gao, Sheng",
+      "orcid": "0009-0006-2878-614X",
+      "affiliation": "University of Chinese Academy of Sciences"
+    }
+  ],
+  "keywords": [
+    "llm-agents",
+    "microkernel",
+    "formal-verification",
+    "tla-plus",
+    "causal-dag",
+    "deterministic-replay",
+    "go",
+    "webassembly"
+  ],
+  "related_identifiers": [
+    {
+      "relation": "isSupplementTo",
+      "identifier": "https://github.com/vlln/relay",
+      "scheme": "url"
+    }
+  ],
+  "language": "eng"
+}
