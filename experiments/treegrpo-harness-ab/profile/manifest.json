@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "name": "harness-ab",
+  "provider": {
+    "protocol": "openai_chat",
+    "base_url": "http://127.0.0.1:1/v1",
+    "api_key_env": "NONE",
+    "model": "stub"
+  },
+  "options": { "max_tokens": 16, "timeout_ms": 1000 }
+}
