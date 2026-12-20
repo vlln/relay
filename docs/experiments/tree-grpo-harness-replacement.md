@@ -51,7 +51,7 @@ Source: `AMAP-ML/Tree-GRPO` `search_r1/llm_agent/tree_node.py`,
 | `depth` | derived from path length | no need to store |
 | `is_root` | first entry in branch | implicit |
 | `is_leaf` / `is_active` | `Entry.Opaque["is_leaf"]`, `["is_active"]` | control-plane flags |
-| `original_score`, `final_score`, `subtree_leaf_score` | `Entry.Opaque["original_score"]`, etc. | reward metadata |
+| `original_score`, `final_score`, `subtree_leaf_score` | read-only derived sidecar keyed by entry_id, or NEW appended score entries | these are computed in tree post-processing; do NOT mutate historical `Entry.Opaque` (append-only log) |
 | `valid_action_stats`, `valid_search_stats` | `Entry.Opaque[...]` | counters |
 | `reward_mode`, `margin` | Profile-level constants | not per-node |
 
@@ -83,8 +83,11 @@ Source: `AMAP-ML/Tree-GRPO` `search_r1/llm_agent/tree_node.py`,
 - `get_expand_node(n, mode)` -> sampling over Relay DAG nodes (keep Tree-GRPO heuristic).
 - `sample_leaf(k)` + `_prune_subtree()` -> prune = checkout to selected leaves; Relay
   `Checkout(targetID)` gives O(1) branch switch with zero disk rewrite.
-- `calculate_final_score_from_root()` -> DFS over Relay DAG, writes back into
-  `Entry.Opaque` via AppendObservation/compaction-free metadata update.
+- `calculate_final_score_from_root()` -> DFS over Relay DAG (read-only). Relay
+  `records/*.jsonl` is an **append-only immutable log**: historical nodes'
+  `Entry.Opaque` cannot be rewritten in place. Emit scores as NEW appended
+  score/reward entries (keyed by the target entry_id), or export a read-only
+  derived sidecar `map[entry_id] -> score`. Never mutate history.
 - `get_token_level_score_from_leaf()` -> adapter consumes Opaque masks + logprobs.
 - `delete_tree_from_root()` -> Relay session close / store drop.
 

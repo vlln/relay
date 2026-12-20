@@ -198,10 +198,26 @@ def main():
         g4 = all(isinstance(v, float) for v in scores.values())
         print(f"[G4 score backprop] {'PASS' if g4 else 'FAIL'}  ({len(scores)} nodes scored)")
 
+        g1b = check_same_branch_chain()
         print("\n=== SUMMARY ===")
         print(json.dumps({"G1_topology": g1, "G2_active_path": g2,
                           "G3_sample_leaf": g3, "G4_score": g4,
+                          "G1b_same_branch_chain": g1b,
                           "nodes": len(logical), "branches": len(h.branches())}, indent=2))
+    finally:
+        h.close()
+
+
+def check_same_branch_chain() -> bool:
+    session = str(Path(SESSION).parent / "chain_regression")
+    h = RelayHarness(RELAY_BIN, PROFILE, session, session_id="chain")
+    h.open(fresh=True)
+    try:
+        ids = {n: h.append(n) for n in ["root", "a", "b", "c"]}
+        path = [e["content"][0]["text"] for e in h.path_to_root(ids["c"])]
+        ok = path == ["root", "a", "b", "c"]
+        print(f"[G1b same-branch chain] {'PASS' if ok else 'FAIL'}  path={path}")
+        return ok
     finally:
         h.close()
 

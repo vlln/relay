@@ -15,7 +15,7 @@ import os
 import subprocess
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class RelayHarness:
@@ -34,8 +34,15 @@ class RelayHarness:
         self._proc: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
         self._next_id = 1
-        self._events: List[Dict[str, Any]] = []
+        self._events: List[Dict[str, Any]] = []       # bounded tail (debug only)
+        self._seen_record_ids: set = set()            # guard against stale trace reuse
         self._ready: Optional[Dict[str, Any]] = None
+        # Incremental read-side index: avoids O(total nodes) full-directory scan
+        # on every path_to_root call (which would pollute latency A/B gates).
+        self._index_stamp: Optional[Tuple] = None
+        self._rec_to_branch: Dict[str, str] = {}
+        self._branch_entries: Dict[str, List[Dict[str, Any]]] = {}
+        self._branches_cache: Dict[str, Dict[str, Any]] = {}
 
     # ---- lifecycle ----
     def open(self, fresh: bool = True):
@@ -63,7 +70,13 @@ class RelayHarness:
             self._proc = None
 
     # ---- NDJSON plumbing ----
-    def _send(self, frame: Dict[str, Any]) -> Dict[str, Any]:
+    def _send(self, frame: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        """Send one frame, return (ack, events received during THIS call only).
+
+        The RPC append ack carries no entry_id (rpc.go:129), so callers must read
+        the trace event emitted in the same exchange. Returning only this call's
+        events avoids silently reusing a stale trace from an earlier append.
+        """
         with self._lock:
             fid = frame.get("id")
             if fid is None:
@@ -80,80 +93,109 @@ class RelayHarness:
             raise RuntimeError(f"relay rpc EOF; stderr={self._proc.stderr.read()[:500]}")
         return json.loads(line)
 
+    def _record(self, ev: Dict[str, Any]) -> None:
+        self._events.append(ev)
+        if len(self._events) > 200:
+            del self._events[:len(self._events) - 200]
+
     def _read_until_type(self, typ: str) -> Dict[str, Any]:
         while True:
             ev = self._readline()
-            self._events.append(ev)
+            self._record(ev)
             if ev.get("type") == typ:
                 return ev
 
-    def _read_ack(self, fid: str) -> Dict[str, Any]:
+    def _read_ack(self, fid: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        call_events: List[Dict[str, Any]] = []
         while True:
             ev = self._readline()
-            self._events.append(ev)
+            self._record(ev)
+            call_events.append(ev)
             if ev.get("id") == fid and ev.get("type") in ("ack", "error"):
                 if ev.get("type") == "error":
                     raise RuntimeError(f"relay rpc error: {ev}")
-                return ev
+                return ev, call_events
 
     # ---- harness verbs ----
     def append(self, text: str, opaque: Optional[Dict[str, str]] = None, source: str = "user") -> str:
         content: Any = text
         if opaque:
             content = [{"type": "text", "text": text, "opaque": opaque}]
-        ack = self._send({"type": "append", "kind": "observation", "source": source, "content": content})
-        # The record ID is emitted in the accompanying `trace` event; find the last trace id.
-        for ev in reversed(self._events):
+        ack, call_events = self._send(
+            {"type": "append", "kind": "observation", "source": source, "content": content}
+        )
+        # Only look at trace events received during THIS call (never global _events).
+        for ev in call_events:
             if ev.get("type") == "trace" and "entry" in ev:
-                return ev["entry"]["id"]
-        raise RuntimeError("no trace event for append")
+                rid = ev["entry"]["id"]
+                if rid in self._seen_record_ids:
+                    raise RuntimeError(f"relay rpc returned a reused record id {rid}")
+                self._seen_record_ids.add(rid)
+                return rid
+        raise RuntimeError(f"no trace event for append ack={ack} (queued append needs RPC ack to carry entry_id)")
 
     def checkout(self, target_id: Optional[str]) -> Dict[str, Any]:
-        return self._send({"type": "checkout", "target_id": target_id})
+        ack, _ = self._send({"type": "checkout", "target_id": target_id})
+        return ack
 
     # ---- read-side topology (from Relay's own on-disk source of truth) ----
-    def branches(self) -> Dict[str, Dict[str, Any]]:
-        out: Dict[str, Dict[str, Any]] = {}
-        p = self.session_dir / "branches.jsonl"
-        if p.exists():
-            for line in p.read_text(encoding="utf-8").splitlines():
+    def _index_stamp_of_dir(self) -> Tuple:
+        """Cheap stamp: (file count, sum of sizes, max mtime) of records + branches."""
+        files = list((self.session_dir / "records").glob("*.jsonl"))
+        bf = self.session_dir / "branches.jsonl"
+        if bf.exists():
+            files.append(bf)
+        return (len(files), sum(p.stat().st_size for p in files),
+                max((p.stat().st_mtime_ns for p in files), default=0))
+
+    def _refresh_index(self) -> None:
+        """Rebuild the in-memory index only when the on-disk log changed."""
+        stamp = self._index_stamp_of_dir()
+        if stamp == self._index_stamp:
+            return
+        self._rec_to_branch = {}
+        self._branch_entries = {}
+        for p in sorted((self.session_dir / "records").glob("*.jsonl")):
+            ents = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self._branch_entries[p.stem] = ents
+            for e in ents:
+                self._rec_to_branch[e["id"]] = p.stem
+        self._branches_cache = {}
+        bp = self.session_dir / "branches.jsonl"
+        if bp.exists():
+            for line in bp.read_text(encoding="utf-8").splitlines():
                 if line.strip():
                     r = json.loads(line)
-                    out[r["name"]] = r
-        return out
+                    self._branches_cache[r["name"]] = r
+        self._index_stamp = stamp
+
+    def branches(self) -> Dict[str, Dict[str, Any]]:
+        self._refresh_index()
+        return dict(self._branches_cache)
 
     def entries(self) -> List[Dict[str, Any]]:
+        self._refresh_index()
         out: List[Dict[str, Any]] = []
-        for p in sorted((self.session_dir / "records").glob("*.jsonl")):
-            for line in p.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    out.append(json.loads(line))
+        for ents in self._branch_entries.values():
+            out.extend(ents)
         return out
 
     def path_to_root(self, node_id: str) -> List[Dict[str, Any]]:
-        """Walk parent_branch/parent_record_id lineage from any node to root."""
-        branches = self.branches()
-        # map record id -> the branch file it lives in
-        rec_to_branch: Dict[str, str] = {}
-        for p in sorted((self.session_dir / "records").glob("*.jsonl")):
-            for line in p.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    rec_to_branch[json.loads(line)["id"]] = p.stem
-        if node_id not in rec_to_branch:
+        """Walk parent_branch/parent_record_id lineage, O(path length) via cached index."""
+        self._refresh_index()
+        if node_id not in self._rec_to_branch:
             return []
         chain: List[Dict[str, Any]] = []
         cur = node_id
         seen = set()
         while cur and cur not in seen:
             seen.add(cur)
-            br = rec_to_branch[cur]
-            p = self.session_dir / "records" / f"{br}.jsonl"
-            br_entries = [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
-            # collect entries in this branch from root up to and including cur
+            br = self._rec_to_branch[cur]
+            br_entries = self._branch_entries[br]
             idx_cur = next((i for i, e in enumerate(br_entries) if e["id"] == cur), -1)
-            seg = br_entries[:idx_cur + 1]
-            chain = list(reversed(seg)) + chain
-            meta = branches.get(br, {})
+            seg = br_entries[:idx_cur + 1]   # already [root -> cur] in order
+            chain = seg + chain              # parent segments prepend; do NOT reverse
+            meta = self._branches_cache.get(br, {})
             parent_rec = meta.get("parent_record_id")
             if not parent_rec:
                 break

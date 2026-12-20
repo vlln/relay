@@ -40,6 +40,23 @@ python3 experiments/treegrpo-harness-ab/ab_driver.py
 
 Paths are configurable via `RELAY_BIN`, `RELAY_PROFILE`, `RELAY_SESSION`.
 
+## Caveats for later gates
+
+- **Gate 3 (crash recovery)**: construct the harness with `fresh=False` — the
+  default `open(fresh=True)` calls `shutil.rmtree()` on the session dir, which
+  would delete the very state the recovery test needs to inspect.
+- **Gate 2 (latency/fork A/B)**: this adapter maintains an incremental in-memory
+  index, so `path_to_root()` is O(path length), not an O(total nodes) full scan.
+  Even so, any latency measured through this Python adapter includes adapter
+  overhead. To measure **Relay's real** checkout/path latency, call the Go
+  `ext/store.Log.PathToRoot()` directly (it has a `byID` index + lazy branch
+  loading) rather than timing the Python adapter.
+- The `relay rpc` append ack carries no `entry_id` (`rpc.go:129`); the adapter
+  reads the `trace` event emitted in the same exchange and guards against
+  reusing a stale id from a previous append. If a future `queued` append defers
+  its `trace` event past the ack, the RPC protocol should be extended to return
+  `entry_id` in the ack.
+
 ## Why this matters
 
 G1–G4 passing means the **control-plane half** of Tree-GRPO's `TreeNode` —
