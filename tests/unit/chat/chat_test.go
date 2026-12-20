@@ -230,7 +230,15 @@ func TestCoverageChatSlashCommandsAndHerdr(t *testing.T) {
 	tmp := t.TempDir()
 
 	// Start a mock Herdr unix socket server to verify pane.report_agent & pane.release_agent.
-	sockPath := filepath.Join(tmp, "herdr.sock")
+	// macOS limits sockaddr_un sun_path to 104 bytes; t.TempDir() embeds the
+	// long test name and overflows it. Keep the socket in a short-lived,
+	// short-named directory while tmp continues to hold session fixtures.
+	sockDir, err := os.MkdirTemp("", "h")
+	if err != nil {
+		t.Fatalf("socket dir: %v", err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "s")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Fatalf("listen unix: %v", err)
