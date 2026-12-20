@@ -1,0 +1,568 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+
+\usepackage[letterpaper,margin=0.63in,columnsep=0.24in]{geometry}
+\usepackage{mathptmx}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{hyperref}
+
+\definecolor{primary}{RGB}{185,28,28}
+\definecolor{fxcolor}{RGB}{21,128,61}
+\definecolor{dshcolor}{RGB}{180,83,9}
+\definecolor{picolor}{RGB}{37,99,235}
+\definecolor{ink}{RGB}{31,35,40}
+\definecolor{muted}{RGB}{100,116,139}
+\definecolor{softbg}{RGB}{248,250,252}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=primary,
+  citecolor=primary,
+  urlcolor=primary,
+  pdftitle={Relay: A Zero-Copy Causal-DAG Kernel for Deterministic LLM Agent Sessions}
+}
+
+\linespread{1.02}
+\setlength{\parskip}{3.2pt plus 1pt minus 0.5pt}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\setlength{\intextsep}{6pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{6pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.85}
+\renewcommand{\dbltopfraction}{0.9}
+\renewcommand{\dblfloatpagefraction}{0.85}
+\setlength{\parindent}{0pt}
+\emergencystretch=1.5em
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\takeaway}[2]{%
+  \vspace{5pt}\noindent\colorbox{primary!6}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep\relax}{%
+      \vspace{3.5pt}\small\textbf{\color{primary}#1}\hspace{0.45em}#2\vspace{3.5pt}%
+    }%
+  }\vspace{5pt}%
+}
+\newcommand{\examplebox}[2]{%
+  \vspace{5pt}\noindent\colorbox{softbg}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep\relax}{%
+      \vspace{3.5pt}\small\textbf{\color{ink}#1}\par\vspace{2pt}#2\vspace{3.5pt}%
+    }%
+  }\vspace{5pt}%
+}
+
+\title{\textbf{Relay: A Zero-Copy Causal-DAG Kernel for\\Deterministic LLM Agent Sessions}}
+\author{\textbf{Sheng Gao}\\
+\small University of Chinese Academy of Sciences $\cdot$ ORCID: \href{https://orcid.org/0009-0006-2878-614X}{\code{0009-0006-2878-614X}}\\
+\small \href{mailto:gaosheng24@mails.ucas.ac.cn}{\code{gaosheng24@mails.ucas.ac.cn}} $\cdot$ \code{github.com/Vlln/relay} $\cdot$ branch \code{v3} $\cdot$ commit \code{58f5af8}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Stateful Large Language Model (LLM) agent runtimes commonly combine session storage, tool execution, prompt assembly, and interface orchestration inside a single monolithic process. As sessions grow or fork across tree search and reinforcement learning (RL) rollouts, this coupling degrades startup latency, multiplies disk usage, breaks request reproducibility, and leaves crash-recovery windows unverified.
+
+We present \textbf{Relay}, a zero-dependency microkernel that isolates agent state semantics behind four control operations over an append-only causal directed acyclic graph (DAG). Its transition system and seven invariants are formally verified in TLA+ (6.01M generated states, 1.63M distinct states, zero violations) and enforced continuously via mutant rejection, trace replay, differential testing, 11 fuzz targets, and race detection. Evaluated against \code{fx}~(0.0.21), \code{pi}~(0.73.1), and \code{dsh}~(0.3.0-rc.4), Relay achieves a 7.69~MiB static binary, 0.289~ms compacted cold opens at $10^6$ events, 335~B fork deltas, 100/100 fail-closed crash recovery, a $23.0\times$ disk reduction across 1,000 end-to-end rollouts, request-level byte equivalence with \code{pi~0.73.1}, and 0.013\%--0.022\% runtime overhead over live LLM streaming calls. We also show how the same 1,209-line kernel underpins five deployment patterns ranging from browser-embedded editors to multi-agent auditing.
+\end{abstract}
+
+\section{Introduction}
+
+Modern LLM agents alternate between language reasoning and external actions~\cite{react}, often exploring multiple candidate trajectories before committing to an answer~\cite{tot}. Systems engineers supporting interactive coding assistants, tree-search planners, and RL rollout pipelines confront three structural tensions in monolithic harnesses such as \code{fx}~\cite{fx}, \code{pi}~\cite{pi}, and \code{dsh}~\cite{dsh}:
+
+\begin{enumerate}
+  \item \textbf{Protocol consistency under faults and concurrency.} Tool-calling APIs require strict adjacency between a model's tool invocation and the matching tool result. Concurrent user messages, cancellations, or partial writes during crashes can break that pairing unless deferral and recovery live inside the state machine itself.
+  \item \textbf{Sub-linear branching cost.} Rewind, Monte Carlo Tree Search (MCTS), and parallel rollouts fork from interior conversation states. Flat logs and copy-on-branch directories incur $O(N)$ disk amplification per fork and $\sum_{i=1}^{D} i = \Theta(D^2)$ space over a $D$-level tree.
+  \item \textbf{Reproducible request projection.} Fine-tuning, evaluation, and RL attribution require reconstructing the exact request issued at any historical step, free from hidden host state such as working directories, environment variables, or mutable caches.
+\end{enumerate}
+
+Database-oriented execution stacks such as DBOS~\cite{dbos} leverage full transactions and replay, whereas replacing a flat JSONL file with an embedded SQL database solves indexing but does not define how concurrent inputs wait during tool execution, when temporary observations expire, or how branched histories stay reproducible across machines. Relay~\cite{relay} addresses these questions by separating a tiny, pure \emph{state kernel} (Section~\ref{sec:model}) from \emph{storage, transport, and tool execution} (Section~\ref{sec:impl}).
+
+\examplebox{Running Example: Why Coupling Fails}{%
+Consider a four-step coding session:
+\textbf{(1)} The user asks to fix a failing test (\code{e1}).
+\textbf{(2)} The model emits a \code{bash} tool invocation (\code{e2}) and pauses for the result.
+\textbf{(3)} While \code{bash} is running, the user sends a follow-up question. If appended directly after \code{e2}, the transcript violates tool-call adjacency; Relay instead buffers it in a FIFO mailbox until the tool result arrives.
+\textbf{(4)} Suppose the process crashes before the tool result is recorded, \emph{or} the planner later wants to try an alternative edit starting from \code{e2}. On crash reopen, Relay surfaces the dangling call so the host records an interrupted error instead of re-running a potentially destructive command. On rewind, \code{checkout(e2)} starts a new branch (\code{e5}, \code{e6}) without copying \code{e1}--\code{e4}.}
+
+\section{Formal Kernel Model}\label{sec:model}
+
+\subsection{State Representation and Pure Projection}
+
+A Relay session stores two artifacts: an immutable configuration fingerprint $P$ and an append-only causal DAG $G = (V, E)$ with an active cursor $h$ (\emph{branch}, \emph{record}). The fingerprint $P$ hashes the model identifier, supported modalities, and tool schemas while excluding host paths and credentials. If any of those change, the runtime opens a derived session anchored to the same prefix, keeping past requests reproducible across machines.
+
+Let $\pi(G, h)$ denote the unique root-to-$h$ path in $G$. Every vertex $v \in V$ belongs to one of three record classes:
+\begin{itemize}
+  \item \textbf{Observation:} external input (user prompt, tool result, or system notice), tagged with a source label and an \emph{ephemeral} bit.
+  \item \textbf{Action:} model output, optionally containing one or more tool invocations.
+  \item \textbf{Compaction:} a summary paired with a causal cut pointer \code{first\_kept\_id} on $\pi(G, h)$.
+\end{itemize}
+
+Every model request is a pure function of $(P, G, h)$:
+\begin{equation}
+  \mathrm{Req}(P, G, h) = \mathrm{Project}\bigl(P,\; \pi(G, h)\bigr).
+\end{equation}
+Unlike model-managed hierarchical memory in MemGPT~\cite{memgpt}, two deterministic kernel rules keep context bounded without discarding history. First, the latest \emph{compaction} on $\pi(G, h)$ emits its summary and skips records preceding \code{first\_kept\_id}, while leaving older vertices intact on disk. Second, an ephemeral observation is visible \emph{if and only if} no later \emph{action} appears on $\pi(G, h)$, ensuring temporary hints never leak across turns. Large payloads exceeding a fixed threshold are stored as content-addressed SHA-256 blobs referenced by digest.
+
+\subsection{Control Operations and State Machine}
+
+The kernel performs zero side effects. When an \emph{action} contains tool invocations, the kernel commits the record and yields control cooperatively to the host runtime. All runtime interaction reduces to four operations (Table~\ref{tab:verbs}); offline session duplication sits outside the turn loop. Echoing Raft's emphasis on a small, understandable state-machine core~\cite{raft}, this interface is minimal: dropping \code{abort} removes bounded cancellation, while carrying \code{compaction} inside \code{append} avoids a fifth verb at the cost of checking one causal-cut invariant.
+
+\begin{table}[!t]
+\centering
+\caption{Kernel control operations and concurrency rules.}
+\label{tab:verbs}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}llX@{}}
+\toprule
+\textbf{Operation} & \textbf{Precondition} & \textbf{Effect} \\
+\midrule
+\textbf{\code{append}} & Always ok & Enqueues an \emph{observation} or \emph{compaction} into the bounded FIFO mailbox. \\
+\textbf{\code{run}} & Idempotent & Advances the turn until a tool invocation yields or no queued \code{run} remains. \\
+\textbf{\code{abort}} & Idempotent & Cancels active inference, records an aborted \emph{action}, drains the mailbox, and returns to \code{Idle}. \\
+\textbf{\code{checkout}} & \code{Idle} only & Moves $h$ to any vertex (or root); the next append forks a new branch at $h$. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Figure~\ref{fig:model} maps these four operations to the TLA+ transition system~\cite{tlaplus} (\code{kernel.tla}). During \code{awaitingTool}, non-tool appends wait inside the FIFO mailbox so tool-call adjacency is preserved without blocking callers.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}[
+  >=Stealth,
+  node distance=1.35cm and 1.0cm,
+  state/.style={draw=ink, rounded corners=4pt, fill=white, thick, font=\scriptsize\sffamily, minimum width=1.58cm, minimum height=0.64cm, align=center},
+  astate/.style={state, draw=primary, fill=primary!7, text=primary!85!black},
+  dag/.style={draw=muted, circle, fill=white, thick, font=\scriptsize\ttfamily, inner sep=2pt, minimum size=0.50cm},
+  fdag/.style={dag, draw=primary, fill=primary!10, text=primary!90!black},
+  lbl/.style={font=\tiny\sffamily, text=muted}
+]
+  % Top: State Machine
+  \node[state] (ready) {\textbf{Idle}\\(Ready)};
+  \node[state, right=1.30cm of ready] (run) {\textbf{Running}};
+  \node[astate, below=0.78cm of run] (await) {\textbf{Idle}\\(awaitingTool)};
+
+  \draw[->, thick, ink] (ready) -- node[above, lbl] {\code{run}} (run);
+  \draw[->, thick, primary] (run) -- node[right, lbl, text=primary] {tool\_use yield} (await);
+  \draw[->, thick, ink] (run.north) to[out=145,in=35] node[above=2pt, lbl] {text complete / \code{abort}} (ready.north);
+  \draw[->, thick, ink] (await) -- node[below left=-1pt, lbl] {tool\_result / \code{checkout}} (ready);
+  \draw[->, thick, muted] (await) edge[loop right] node[right, lbl] {\code{append} (defer)} (await);
+  \draw[->, thick, muted] (run) edge[loop right] node[right, lbl] {\code{run}/\code{append} (queue)} (run);
+
+  % Divider
+  \draw[dashed, muted!60] (-0.9,-1.84) -- (4.15,-1.84);
+  \node[anchor=west, font=\tiny\sffamily\bfseries, text=muted] at (-0.9,-2.06) {CAUSAL DAG ($O(1)$ BRANCH DELTA)};
+
+  % Bottom: Causal DAG
+  \node[dag] (e1) at (-0.45,-2.58) {e1};
+  \node[dag] (e2) at (0.65,-2.58) {e2};
+  \node[dag] (e3) at (1.90,-2.58) {e3};
+  \node[dag] (e4) at (3.05,-2.58) {e4};
+  \node[fdag] (e5) at (1.90,-3.32) {e5};
+  \node[fdag, fill=primary, text=white] (e6) at (3.05,-3.32) {e6};
+
+  \draw[->, thick, muted] (e1) -- (e2);
+  \draw[->, thick, muted] (e2) -- (e3);
+  \draw[->, thick, muted] (e3) -- (e4);
+  \draw[->, thick, primary, dashed] (e2) to[out=-65,in=180] node[below left=-2pt, lbl, text=primary] {\code{checkout}(e2)} (e5);
+  \draw[->, thick, primary] (e5) -- (e6);
+
+  \node[lbl, right=0.12cm of e4] {main};
+  \node[lbl, right=0.12cm of e6, text=primary, font=\tiny\ttfamily\bfseries] {HEAD};
+\end{tikzpicture}
+\caption{Kernel state machine (top) and append-only causal DAG (bottom), matching the running example.}
+\label{fig:model}
+\end{figure}
+
+Seven safety invariants hold across every reachable state in \code{kernel.cfg}:
+\begin{itemize}
+  \item \textbf{TypeOK:} value domains for states, identifiers, branches, and mailbox capacity.
+  \item \textbf{BranchTopologyInv:} every branch anchors strictly to an earlier vertex, guaranteeing acyclicity.
+  \item \textbf{BlobClosureInv:} external blobs persist before any record referencing their digest is appended.
+  \item \textbf{CompactionCausalInv:} every \code{first\_kept\_id} cut lies on the active causal path $\pi(G, h)$.
+  \item \textbf{WireAtomicityInv:} a tool-invocation \emph{action} is followed only by a valid successor record class.
+  \item \textbf{PendingToolsExactInv:} \code{awaitingTool} holds \emph{iff} the leaf contains unresolved tool invocations; deferred appends flush strictly after the tool result.
+  \item \textbf{QuiescenceInv:} an \code{Idle}, non-awaiting worker holds an empty mailbox and no unserved \code{runReq}.
+\end{itemize}
+
+\section{Architecture \& Verification}\label{sec:impl}
+
+The Go~1.27.5 reference implementation enforces strict inward dependencies across three layers (Figure~\ref{fig:arch}):
+\begin{itemize}
+  \item \textbf{Layer~0 (Kernel, 1,209 SLOC).} Zero external dependencies and zero OS, network, clock, or randomness imports. Implements pure projection, state transitions, and an in-memory DAG store (\code{MemStore}).
+  \item \textbf{Layer~1 (Runtime \& Driver).} Adds OS-locked append-only branch files, backward summary-tail scanning, atomic \code{HEAD} updates, append-only branch ancestry (\code{branches.jsonl}), SSE provider adapters, retry backoff, and profile compilation.
+  \item \textbf{Layer~2 (External Hosts \& Tools).} Connects standalone tool servers and protocol bridges (MCP, ACP, compaction) over resident JSONL stdio pipes.
+\end{itemize}
+
+\begin{figure}[!t]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  >=Stealth,
+  box/.style={draw=ink, rounded corners=4pt, thick, minimum width=7.2cm, minimum height=1.22cm},
+  chip/.style={draw=muted!80, rounded corners=2pt, fill=white, font=\tiny\sffamily, inner xsep=4.5pt, inner ysep=2.6pt, minimum width=1.95cm, align=center},
+  hdr/.style={font=\scriptsize\sffamily\bfseries, anchor=north}
+]
+  % Layer 2
+  \node[box, fill=softbg] (l2) at (0,0) {};
+  \node[hdr, text=ink] at ([yshift=-3.5pt]l2.north) {Layer 2: External Hosts \& Protocol Bridges};
+  \node[chip] at (-2.15,-0.24) {CLI / IDE};
+  \node[chip] at (0.00,-0.24) {MCP / ACP Tools};
+  \node[chip] at (2.15,-0.24) {Browser / Node WASM};
+
+  % Layer 1
+  \node[box, fill=picolor!6] (l1) at (0,-1.80) {};
+  \node[hdr, text=ink] at ([yshift=-3.5pt]l1.north) {Layer 1: Runtime, Storage \& Driver};
+  \node[chip] at (-2.15,-2.04) {Append-only DAG};
+  \node[chip] at (0.00,-2.04) {Tail Scan};
+  \node[chip] at (2.15,-2.04) {SSE / Retry / Profile};
+
+  % Layer 0
+  \node[box, draw=primary, fill=primary!7] (l0) at (0,-3.60) {};
+  \node[hdr, text=primary] at ([yshift=-3.5pt]l0.north) {Layer 0: Verified Microkernel (1,209 SLOC, 0 deps)};
+  \node[chip, draw=primary!65] at (-2.15,-3.84) {4 Control Ops};
+  \node[chip, draw=primary!65] at (0.00,-3.84) {Pure Project()};
+  \node[chip, draw=primary!65] at (2.15,-3.84) {MemStore};
+
+  \draw[->, thick, ink] (l2.south) -- node[right, font=\tiny\sffamily, text=muted] {stdio JSONL / Go API} (l1.north);
+  \draw[->, thick, primary] (l1.south) -- node[right, font=\tiny\sffamily, text=primary] {inward imports only} (l0.north);
+\end{tikzpicture}}
+\caption{Three-layer dependency structure. Layer~0 excludes all I/O and compiles unchanged to native binaries and WebAssembly.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Portability and Byte Equivalence}
+
+Because Layer~0 and the turn driver exclude OS and network imports, both compile directly to \code{js/wasm} and \code{wasip1/wasm}. A standalone external Go module importing both layers with \code{MemStore} ran end-to-end inside Node.js~v24.24.0 (completing a tool round-trip and branch fork), producing a 4.92~MiB raw binary (1.35~MiB \code{gzip -9}).
+
+Work on agent--computer interfaces~\cite{sweagent} demonstrates that coding models are sensitive to tool and prompt formatting, so post-trained models risk silent quality loss under subtle shifts unless requests match identically. Using a declarative profile and an opt-in tool server implementing \code{pi~0.73.1}'s four default tools (\code{read}, \code{bash}, \code{edit}, \code{write})~\cite{pi}, automated HTTP interception on \code{/v1/chat/completions} confirmed byte-exact equivalence on both the system prompt (2,424~B, \code{sha256:6a413e95f838ae2d}) and the tool schema array (\code{sha256:e4e9a029cef4840c}).
+
+\subsection{Five-Stage Verification Pipeline}
+
+Inspired by industrial TLA+ practice~\cite{awsfm}, small-scope protocol verification in IronFleet~\cite{ironfleet}, and microkernel discipline in seL4~\cite{sel4}, every change passes five automated gates:
+\begin{enumerate}
+  \item {\raggedright\textbf{Model checking \& mutant rejection.} TLC verifies \code{kernel.tla} (\code{MaxEntries=4}, \code{MaxBranches=2}, \code{MaxMailbox=1}, \code{MaxBlobs=1}), checking 6,011,207 generated states (1,631,872 distinct states, depth 17) in 41~s with zero invariant violations (collision probability $5.6\times10^{-8}$). TLC rejects all four fault mutants in \code{KernelMutants.tla} (\code{dangling\_blob}, \code{cross\_branch\_compaction}, \code{mailbox\_while\_idle\_no\_tool}, \code{stale\_awaiting\_tool}). Recorded traces replay through \code{KernelTrace.tla}.\par}
+  \item \textbf{Differential testing.} Because file systems vary widely in write-ordering and crash semantics~\cite{pillai}, randomized sequences assert exact equivalence between the durable disk store (enforcing blob-before-record ordering and tail truncation on reopen) and \code{MemStore}.
+  \item \textbf{Native Go fuzzing.} Eleven fuzz targets cover partial-write recovery, RPC framing, strict manifest loading, SSE decoding, backoff math, event coalescing, and arbitrary session forking.
+  \item \textbf{Race detection.} Tests execute under \code{-race} across 22 internal packages plus an external host module.
+  \item \textbf{Complexity regression gates.} CI enforces zero third-party deps, forbidden-import bans, \code{L\_sloc}~$\le$~1,230 (1,209 actual), and cross-package API bounds (\code{L\_api\_cross}~$\le$~118, 116 actual).
+\end{enumerate}
+
+\section{Evaluation}\label{sec:eval}
+
+All benchmarks ran on one Linux~6.12.117+ x86\_64 host (Intel Xeon~6985P-C, 2 logical cores, 7.76~GiB RAM, \code{xfs}) using Go~1.27.5 and Node~v24.24.0. Deterministic workloads (\code{SplitMix64}, seed \code{20261219}) span $N \in \{10^2, 10^4, 10^5, 10^6\}$ events (178.9--181.4~B/event; compacted sessions retain a 50-event tail). Evicted cold opens drop page cache via \code{posix\_fadvise} outside the timer.
+
+\subsection{Footprint and Startup Latency}
+
+\textbf{Takeaway:} Static compilation cuts total deployment footprint by $2.3\times$ to $107.5\times$ compared with baseline harnesses.
+
+\begin{table}[!t]
+\centering
+\caption{Packaging, total install size (with runtime), and warm CLI startup latency (p50, $n=15$). Lower ($\downarrow$) is better.}
+\label{tab:footprint}
+\renewcommand{\arraystretch}{1.14}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Metric} & \textbf{\color{primary}relay} & \textbf{fx 0.0.21} & \textbf{pi 0.73.1} & \textbf{dsh 0.3.0-rc.4} \\
+\midrule
+Transitive pkgs ($\downarrow$) & \textbf{0} & \textbf{0} & 196 & 737 \\
+Files on disk ($\downarrow$) & \textbf{1} & \textbf{1} & 19,659 & 43,437 \\
+Total size, MiB ($\downarrow$) & \textbf{7.69} & 17.55 & 263.07 & 826.56 \\
+\code{--version}, ms ($\downarrow$) & 1.947 & \textbf{0.344} & 612.779 & 104.523 \\
+Peak RSS, MiB ($\downarrow$) & \textbf{9.62} & \textbf{9.62} & 148.70 & 62.07 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Removing Node's 121.07~MiB runtime closure gives Relay a $34.2\times$ size edge over \code{pi}~\cite{pi} and a $107.5\times$ edge over \code{dsh}~\cite{dsh} (Table~\ref{tab:footprint}). Even with built-in extensions compiled out, the Go binary floor sits at 7.13~MiB (7,479,456~B), bounded by Go's runtime and TLS stack.
+
+\subsection{Cold Opens, Branching, and Recovery}
+
+\textbf{Takeaway:} Backward summary-tail scanning keeps cold opens flat at $\approx$0.29~ms through $10^6$ events, while append-only branching cuts deep-tree disk usage by up to $14.0\times$.
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+  \begin{loglogaxis}[
+    width=0.98\linewidth,
+    height=4.2cm,
+    xlabel={Events ($N$)},
+    ylabel={Cold open (ms)},
+    xmin=70, xmax=1600000,
+    ymin=0.15, ymax=14000,
+    xtick={100,10000,100000,1000000},
+    xticklabels={$10^2$,$10^4$,$10^5$,$10^6$},
+    ytick={0.3,1,10,100,1000,10000},
+    yticklabels={0.3,1,10,100,1k,10k},
+    grid=major,
+    grid style={dotted, gray!40},
+    tick label style={font=\scriptsize},
+    label style={font=\small},
+    legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west, draw=gray!40, fill=white, fill opacity=0.94},
+    legend cell align=left,
+    mark size=2.1pt,
+    thick
+  ]
+    \addplot[color=primary, mark=*] coordinates {(100,0.293) (10000,0.298) (100000,0.289) (1000000,0.289)};
+    \addlegendentry{relay (tail=50)}
+    \addplot[color=primary, dashed, mark=o] coordinates {(100,0.280) (10000,40.885) (100000,206.939) (1000000,2551.933)};
+    \addlegendentry{relay (full)}
+    \addplot[color=fxcolor, mark=square*] coordinates {(100,0.529) (10000,0.518) (100000,0.512) (1000000,0.525)};
+    \addlegendentry{fx (sessions)}
+    \addplot[color=dshcolor, mark=triangle*] coordinates {(100,6.010) (10000,69.030) (100000,515.315) (1000000,4937.689)};
+    \addlegendentry{dsh (zstd full)}
+    \addplot[color=picolor, mark=diamond*] coordinates {(100,1.156) (10000,46.318) (100000,626.343)};
+    \addlegendentry{pi ($10^6$: $>$60s)}
+  \end{loglogaxis}
+\end{tikzpicture}
+\caption{Evicted cold-open latency from $N=10^2$ to $10^6$ events (log-log). Compacted Relay opens remain $O(\text{tail})$.}
+\label{fig:scaling}
+\end{figure}
+
+Figure~\ref{fig:scaling} separates $O(\text{tail})$ scanning from $O(N)$ full replay. Compacted Relay opens hold steady at 0.289--0.298~ms (0.84~MiB heap at $10^6$). Without compaction, Relay replays $10^6$ events in 2,551.933~ms versus \code{dsh}'s 4,937.689~ms, while \code{pi} times out past 60~s.
+
+\begin{table*}[!t]
+\centering
+\caption{Maximum-scale fork cost, $10^4$-event partial-write recovery, concurrency density, append latency, and MCTS throughput. Bold marks the best durable result per row; lower ($\downarrow$) is better.}
+\label{tab:scaling}
+\renewcommand{\arraystretch}{1.16}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Benchmark Metric} & \textbf{\color{primary}relay (v3)} & \textbf{fx 0.0.21} & \textbf{pi 0.73.1} & \textbf{dsh 0.3.0-rc.4} \\
+\midrule
+Fork latency @ max $N$ ($\downarrow$) & \textbf{9.45~ms} ($N=10^6$) & 591.8~ms ($N=10^5$) & 1,007.9~ms ($N=10^5$) & 753.8~ms ($N=10^5$) \\
+Fork delta size, bytes ($\downarrow$) & \textbf{335~B} & 18,893,989~B & 44,022,882~B & 20,166,870~B \\
+$10^4$ partial-write crash recovery & \textbf{auto (43.0~ms)} & copy (34.6~ms) & \textbf{\color{primary}lost append} & auto (58.7~ms) \\
+Concurrent workers (wall / RSS) ($\downarrow$) & 50: \textbf{62.4~ms} / 6.88~MiB & 50: 64.3~ms / \textbf{5.99~MiB} & 25: 15.5~s / 142.2~MiB & 25: 28.6~s / 236.9~MiB \\
+Append $10^4$ p50 / p99 ($\downarrow$) & \textbf{2 / 7~$\mu$s} & 13 / 22~$\mu$s$^\dagger$ & 7 / 15~$\mu$s & 93 / 126~$\mu$s \\
+1,000 MCTS forks wall time ($\downarrow$) & \textbf{125.71~ms} & 2,251.70~ms & 77.31~ms$^\ddagger$ & 1,827.38~ms \\
+MCTS bytes / fork ($\downarrow$) & \textbf{1,716~B} & 18,696~B & 1,679~B$^\ddagger$ & 20,188~B \\
+20-level tree disk (100 records) ($\downarrow$) & \textbf{16,290~B} & 228,605~B & 17,407~B & 210,434~B \\
+\bottomrule
+\end{tabular}}
+\vspace{3pt}
+\parbox{\textwidth}{\footnotesize $^\dagger$Format-level CRC32C append (\code{fx} exposes no CLI append verb). $^\ddagger$\code{pi} in-file \code{branch()} updates a memory pointer without \code{fsync}; standalone export takes 84.48~ms and 9,274~B/fork.}
+\end{table*}
+
+Table~\ref{tab:scaling} highlights two durability-versus-speed findings. First, on a $10^4$-event log with a truncated trailing line followed by an append, \code{pi} loses the new append (10,000 vs.\ 10,001 entries), while Relay, \code{dsh}, and \code{fx} recover all valid records. Second, switching Relay from full manifest rewrites to append-only branch metadata accelerated 1,000 MCTS forks by $11.0\times$ (1,388.677~ms to 125.713~ms), trading 48.4~ms against \code{pi}'s buffered pointer update for atomic \code{fsync+rename} durability on \code{HEAD}. On a 20-level nested tree (100 records), Relay occupies \textbf{16,290~B}---$14.0\times$ smaller than \code{fx} and $12.9\times$ smaller than \code{dsh}.
+
+\subsection{End-to-End Rollouts and Crash Injection}
+
+\textbf{Takeaway:} Across full driver, store, and tool-loop execution, zero-copy DAG branching saves $23.0\times$ disk at 1,000 rollouts, and crash recovery passes 100/100 trials.
+
+Starting from a 100-entry session (25 four-event turns), we execute 100 and 1,000 rollouts, each calling \code{checkout} followed by a prompt with one tool round-trip (Figure~\ref{fig:e2e}). At 100 branches, zero-copy branching is $3.2\times$ faster and $19.3\times$ smaller (22.50~ms, 97.1~KiB vs.\ 71.97~ms, 1.83~MiB); at 1,000 branches, it is $2.1\times$ faster and $23.0\times$ smaller (262.29~ms, 813.2~KiB vs.\ 556.74~ms, 18.28~MiB).
+
+\begin{figure}[!t]
+\centering
+\begin{tikzpicture}
+  \begin{axis}[
+    ybar,
+    bar width=16pt,
+    width=0.95\linewidth,
+    height=3.3cm,
+    ylabel={Disk footprint (MiB)},
+    symbolic x coords={100 branches,1{,}000 branches},
+    xtick=data,
+    ymin=0, ymax=24,
+    enlarge x limits=0.35,
+    ymajorgrids=true,
+    grid style={dotted, gray!40},
+    tick label style={font=\scriptsize},
+    label style={font=\small},
+    legend style={font=\scriptsize, at={(0.03,0.96)}, anchor=north west, draw=gray!40, fill=white},
+    nodes near coords,
+    every node near coord/.append style={font=\scriptsize, /pgf/number format/fixed, /pgf/number format/precision=2}
+  ]
+    \addplot[fill=primary!85, draw=primary] coordinates {(100 branches,0.09) (1{,}000 branches,0.79)};
+    \addlegendentry{Zero-copy DAG}
+    \addplot[fill=muted!60, draw=muted] coordinates {(100 branches,1.83) (1{,}000 branches,18.28)};
+    \addlegendentry{Directory copy}
+  \end{axis}
+\end{tikzpicture}
+\caption{End-to-end disk footprint for 100 and 1,000 branched rollouts from a 100-entry base session.}
+\label{fig:e2e}
+\end{figure}
+
+\takeaway{Crash-Injection Sweep (100/100):}{Across 100 consecutive trials injecting a crash after committing a dangling tool-invocation \emph{action}, cold reopen detected every pending call (100/100), fail-closed recovery completed without replaying the tool (100/100), subsequent turns succeeded (100/100), and zero adjacency violations occurred (0/100), averaging \textbf{0.051~ms} per reopen and recovery.}
+
+\subsection{Live LLM API Validation}
+
+\textbf{Takeaway:} Against a live OpenAI-compatible streaming endpoint (\code{deepseek-v4.1-flash}), Relay's kernel, store, and tool-dispatch overhead accounts for only \textbf{0.013\%--0.022\%} of total turn latency, and fail-closed crash recovery produces valid follow-up requests with zero upstream protocol errors.
+
+To move beyond stubbed providers, we ran three live experiments through Relay's production \code{ext/provider}, \code{ext/driver}, and \code{ext/store} stack:
+\begin{itemize}
+  \item \textbf{Multi-turn tool round-trip:} A live prompt triggering \code{get\_status} (2 streaming calls, 643 input / 49 output tokens, TTFT 1.16--1.37~s) completed in 2,911.57~ms wall-clock, of which 2,910.93~ms was upstream inference and \textbf{0.64~ms (0.022\%)} was Relay overhead.
+  \item \textbf{Branched rollout from an interior node:} Forking 8 branches from the seed observation via \code{checkout} (16 streaming calls, 5,256 input / 1,496 output tokens) completed 8/8 branches in 47,749.52~ms, with \textbf{6.04~ms (0.013\%, 0.76~ms/branch)} total Relay overhead. (Total store size grew from a 1.33~KiB 4-entry seed to 14.9~KiB---a 13.6~KiB delta dominated by the 1,496 newly generated output tokens and tool records across 8 branches, averaging 1.70~KiB per branch.)
+  \item \textbf{Crash recovery with live continuation:} After cold-reopening a session containing a dangling \code{tool\_use} record, Relay detected the pending call in \textbf{0.106~ms}, executed fail-closed recovery, and issued a follow-up live turn (\code{348} in / \code{29} out tokens) that succeeded with \textbf{HTTP 200 and zero adjacency errors}.
+\end{itemize}
+
+\subsection{External Harness and Tree-Rollout Validation}\label{sec:tree-rollout}
+To assess Relay as an external harness control plane for tree-rollout agent workloads, we combine a subprocess RPC scaling benchmark with end-to-end \texttt{vLLM} rollouts across two model families.
+
+First, driving the compiled \texttt{relay rpc} binary over NDJSON with opaque raw \texttt{token\_ids}/\texttt{log\_probs} payloads (\texttt{harness-rpc-bench.json}) yields disk reductions over duplicated flat JSONL trajectories of $1.85\times$ ($T{=}4,B{=}4,P{=}4$: 112.3\,KB vs.\ 207.6\,KB), $2.67\times$ ($T{=}8,B{=}8,P{=}6$: 413.3\,KB vs.\ 1{,}103.2\,KB), and $3.69\times$ ($T{=}8,B{=}8,P{=}12$: 521.3\,KB vs.\ 1{,}921.2\,KB). Median per-branch \texttt{checkout}+2$\times$\texttt{append} latency remains constant at $0.355$--$0.417$\,ms, while cold reopen stays flat at $4.07$--$4.37$\,ms at 64 branches versus $4.97$--$6.79$\,ms for full flat-log loading. Raw buffered Python writes without IPC or durability remain faster in absolute wall time (6.04\,ms vs.\ 41.64\,ms for 64 branches), representing $<0.06\%$ of a 71\,s rollout.
+
+Second, we run 100 sanitized MBPP tasks (\texttt{branches}=4, \texttt{max\_turns}=3, torn-tail injection every 10 nodes) via \texttt{vLLM 0.35.0} with prefix caching enabled, then run three-seed (42, 43, 44) LoRA non-inferiority checks on all 157 held-out MBPP test tasks (Table~\ref{tab:tree-rollout}). On both models, Relay's DAG session store cuts disk footprints ($1.30\times$--$1.42\times$ vs.\ flat, $1.37\times$--$1.53\times$ vs.\ TreeRL exports), avoids redundant inference tokens on recovery (18{,}014 and 8{,}439 saved tokens), and achieves non-inferior \texttt{pass@1} without heuristic $R/\sqrt{|L|}$ weighting while training $4.1\times$--$7.4\times$ faster than full-node \texttt{flat} baselines.
+
+\begin{table}[t]
+\centering
+\caption{Tree-rollout storage, recovery, and 3-seed LoRA non-inferiority on 157 held-out MBPP tasks (\texttt{Qwen3-4B} evaluated with native \texttt{enable\_thinking=False}).}
+\label{tab:tree-rollout}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Metric / Variant & Qwen2.5-3B-Inst & Qwen3-4B \\
+\midrule
+Rollout time (100 tasks, s) & 71.1 & 35.1 \\
+DAG / Flat / TreeRL (KB) & 654 / 850 / 893 & 378 / 537 / 578 \\
+Faults recovered / saved tok. & 42 / 18{,}014 & 39 / 8{,}439 \\
+\midrule
+\texttt{base} \texttt{pass@1} & 0.5287 & 0.5159 \\
+\texttt{flat} \texttt{pass@1} (train s) & $0.5308{\pm}0.0036$ (47.1) & $0.5202{\pm}0.0097$ (51.1) \\
+\texttt{treerl} \texttt{pass@1} (train s) & $0.5647{\pm}0.0073$ (6.4) & $0.5223{\pm}0.0064$ (12.7) \\
+\texttt{relay\_pos} \texttt{pass@1} (train s) & $0.5669{\pm}0.0064$ (6.4) & $0.5159{\pm}0.0110$ (12.5) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ablation Summary}
+
+Table~\ref{tab:ablation} isolates the contribution of each storage design choice by toggling one mechanism at a time under identical workloads.
+
+\begin{table}[!t]
+\centering
+\caption{Single-factor ablations isolating Relay's three primary storage optimizations.}
+\label{tab:ablation}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xrrr@{}}
+\toprule
+\textbf{Optimization} & \textbf{Off / Base} & \textbf{On (Relay)} & \textbf{\color{primary}Gain ($\uparrow$)} \\
+\midrule
+Tail scan ($10^6$ open)$^\ast$ & 2,551.93~ms & \textbf{0.289~ms} & \textbf{\color{primary}8,830$\times$} \\
+Append-only branch meta (1k MCTS) & 1,388.68~ms & \textbf{125.71~ms} & \textbf{\color{primary}11.0$\times$} \\
+Zero-copy DAG (1k rollouts, disk) & 18.28~MiB & \textbf{813.2~KiB} & \textbf{\color{primary}23.0$\times$} \\
+\bottomrule
+\end{tabularx}
+\vspace{2pt}
+\parbox{\linewidth}{\raggedright\footnotesize $^\ast$Compares compacted summary + backward \code{tail=50} scan against uncompacted full-history replay.}
+\end{table}
+
+\section{Applications \& Deployment Patterns}\label{sec:apps}
+
+Although our micro-benchmarks focus on core runtime overhead, the same four-operation kernel serves five broader deployment patterns without altering Layer~0 (Table~\ref{tab:apps}):
+
+\begin{table*}[!t]
+\centering
+\caption{Five deployment patterns supported by Relay's unchanged 1,209-line Layer~0 kernel.}
+\label{tab:apps}
+\renewcommand{\arraystretch}{1.18}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Application Pattern} & \textbf{Kernel Mechanism Used} & \textbf{Verified / Structural Payoff} \\
+\midrule
+\textbf{Coding Agents \& IDEs} & WASM compilation, \code{MemStore}, declarative profiles & Single native binary (\textbf{7.69~MiB}) or browser core (\textbf{1.35~MiB gz}); byte-exact \code{pi~0.73.1} parity. \\
+\textbf{RL / SFT Pipelines} & Pure $\mathrm{Project}(P,\pi(G,h))$, immutable fingerprint $P$ & Exact historical request replay across machines; 50 workers in \textbf{6.88~MiB RSS} each. \\
+\textbf{Tree Search \& MCTS} & \code{checkout}, append-only causal DAG & \textbf{335~B} fork delta at $10^6$; \textbf{23.0$\times$} disk savings at 1,000 end-to-end rollouts. \\
+\textbf{Long-Running Automation} & \code{awaitingTool}, FIFO deferral, fail-closed reopen & \textbf{100/100} safe crash recovery; live HTTP~200 continuation with zero protocol errors. \\
+\textbf{Multi-Agent Auditing} & Layer~2 stdio bridges (MCP/ACP), SHA-256 blobs & Decoupled tool servers and verifiable provenance without monolithic coupling. \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\textbf{Unifying CLI, IDE, and browser clients.} Because Layer~0 performs no OS I/O, a desktop CLI backed by append-only branch files, an IDE extension, and a browser tab running \code{js/wasm} with \code{MemStore} execute identical state transitions. Teams debug turn logic once rather than maintaining separate client state machines.
+
+\textbf{Reproducible training and search.} In RL/SFT pipelines and tree-search planners such as Tree of Thoughts~\cite{tot} and LATS~\cite{lats}, branching and exact request replay are native storage primitives instead of brittle log post-processing. A researcher can fork 1,000 rollouts from an interior decision point in 262.29~ms and 813.2~KiB of disk while guaranteeing that each branch's reconstructed prompt matches the original configuration fingerprint $P$.
+
+\textbf{Safe unattended execution.} Agents that modify repositories, send messages, or invoke external APIs cannot safely retry arbitrary tool calls after a crash. Surfacing dangling invocations at reopen makes fail-closed recovery the default behavior for both human-in-the-loop and automated workflows.
+
+\section{Related Work}\label{sec:related}
+
+\textbf{Agent harnesses.} Open-source coding agents expose different runtime trade-offs. \code{fx}~\cite{fx} delivers a compact Zig binary and fast session indexing, though full-history branching copies large state snapshots. \code{pi}~\cite{pi} offers fast in-file branching via an in-memory pointer, sacrificing partial-write durability and shipping a large Node.js closure. \code{dsh}~\cite{dsh} provides checksummed \code{zstd} persistence with auto-repair, but couples cold opens to full-archive decompression. Relay combines single-binary deployment, byte-exact compatibility with \code{pi}, and verified crash recovery inside a dependency-free kernel.
+
+\textbf{LLM reasoning and search frameworks.} ReAct~\cite{react} popularized interleaving reasoning with tool observations, SWE-agent~\cite{sweagent} highlighted the impact of agent--computer interface design, and Tree of Thoughts~\cite{tot} and LATS~\cite{lats} demonstrated multi-path backtracking search. Meanwhile, MemGPT~\cite{memgpt} virtualizes context via model-invoked memory operations. Relay complements these algorithms with a deterministic, branchable runtime substrate and kernel-level non-destructive compaction.
+
+\textbf{Formally verified kernels.} Decoupling a concise, verified core from outer layers follows seL4~\cite{sel4}, Raft's minimalism~\cite{raft}, and TLA+-verified engineering as practiced in IronFleet~\cite{ironfleet,tlaplus} and AWS~\cite{awsfm}. Relay applies this methodology to single-node agent execution, grounding disk persistence assumptions in empirical crash-consistency lessons~\cite{pillai} while remaining much lighter than full DBMS-backed workflow stacks such as DBOS~\cite{dbos}. Rather than attempting full mechanized proofs over OS filesystems, Relay pairs small-scope TLC checking and mutant rejection with trace replay, differential store testing, and native fuzzing.
+
+\section{Threats to Validity}\label{sec:limits}
+
+\begin{itemize}
+  \item \textbf{Comparison asymmetry.} Relay and \code{dsh} flush durably per append, whereas \code{pi} writes buffered without \code{fsync}. Compacted Relay cold opens scan backward to a summary snapshot; full-history Relay numbers are included alongside to keep comparisons transparent.
+  \item \textbf{Scale and provider scope.} Baseline standalone fork tests stop at $N=10^5$. High-count (100/1,000-branch) rollouts use a deterministic stub provider to isolate storage overhead; live API tests ($K=8$) confirm Relay adds $\le$0.022\% latency, while disk ($23.0\times$) and per-worker RSS (6.88~MiB vs.\ 142--237~MiB) govern maximum concurrent rollout density per host.
+  \item \textbf{Platform and binary floor.} Timings come from one 2-core Linux \code{xfs} host. Standard Go sets the native core floor at 7.13~MiB and the \code{js/wasm} floor at 1.35~MiB (\code{gzip -9}); smaller browser payloads require TinyGo or another runtime conforming to the same specification.
+  \item \textbf{Small-scope verification bound.} TLC exhaustively checks the abstract model up to \code{MaxEntries=4}, \code{MaxBranches=2}, \code{MaxMailbox=1}, and \code{MaxBlobs=1}; larger histories and OS crash behavior rely on differential testing, fuzzing, and the 100-trial crash-injection sweep.
+\end{itemize}
+
+\section{Conclusion}\label{sec:conclusion}
+
+Relay shows that isolating LLM agent state semantics behind four control operations, pure request projection, and an append-only causal DAG---continuously verified by TLA+ (6.01M states generated, 1.63M distinct), mutant rejection, differential checks, and fuzzing---simultaneously improves runtime efficiency, crash safety, and portability across CLI, browser, RL, and multi-agent deployments. In 1,209 lines of zero-dependency Go, it sustains sub-millisecond compacted cold opens, $O(1)$ fork deltas, 100/100 fail-closed recovery, and byte-exact request equivalence with \code{pi~0.73.1}.
+
+\section*{Artifact Availability}
+{\raggedright All source code, TLA+ specifications (\code{kernel.tla}, \code{KernelMutants.tla}, \code{KernelTrace.tla}), benchmarks, and raw JSON evidence are available at \url{https://github.com/Vlln/relay} (branch \code{v3}, commit \code{58f5af8}). Every claim in this report reproduces via \code{make guard vet test tlc cross-check} and the deterministic workload seed \code{20261219} (\code{SplitMix64}).\par}
+
+\begin{thebibliography}{99}
+\raggedright
+\bibitem{tlaplus}
+L.~Lamport, \emph{Specifying Systems: The TLA+ Language and Tools for Hardware and Software Engineers}. Addison-Wesley, 2002.
+
+\bibitem{sel4}
+G.~Klein, K.~Elphinstone, G.~Heiser, et al., ``seL4: Formal verification of an OS kernel,'' in \emph{Proc.\ SOSP}, 2009.
+
+\bibitem{ironfleet}
+C.~Hawblitzel, J.~Howell, M.~Kapritsos, et al., ``IronFleet: Proving practical distributed systems correct,'' in \emph{Proc.\ SOSP}, 2015.
+
+\bibitem{react}
+S.~Yao, J.~Zhao, D.~Yu, N.~Du, I.~Shafran, K.~Narasimhan, and Y.~Cao, ``ReAct: Synergizing reasoning and acting in language models,'' in \emph{Proc.\ ICLR}, 2023.
+
+\bibitem{tot}
+S.~Yao, D.~Yu, J.~Zhao, I.~Shafran, T.~L.~Griffiths, Y.~Cao, and K.~Narasimhan, ``Tree of thoughts: Deliberate problem solving with large language models,'' in \emph{Proc.\ NeurIPS}, 2023.
+
+\bibitem{awsfm}
+C.~Newcombe, T.~Rath, F.~Zhang, B.~Munteanu, M.~Brooker, and M.~Deardeuff, ``How Amazon Web Services uses formal methods,'' \emph{Commun.\ ACM}, vol.~58, no.~4, pp.~66--73, 2015.
+
+\bibitem{raft}
+D.~Ongaro and J.~Ousterhout, ``In search of an understandable consensus algorithm,'' in \emph{Proc.\ USENIX ATC}, 2014.
+
+\bibitem{pillai}
+T.~S.~Pillai, V.~Chidambaram, R.~Alagappan, S.~Al-Kiswany, A.~C.~Arpaci-Dusseau, and R.~H.~Arpaci-Dusseau, ``All file systems are not created equal: On the complexity of crafting crash-consistent applications,'' in \emph{Proc.\ USENIX OSDI}, 2014.
+
+\bibitem{dbos}
+A.~Skiadopoulos, Q.~Li, P.~Kraft, et al., ``DBOS: A DBMS-oriented operating system,'' in \emph{Proc.\ VLDB}, 2022.
+
+\bibitem{sweagent}
+J.~Yang, C.~E.~Jimenez, A.~Wettig, et al., ``SWE-agent: Agent-computer interfaces enable automated software engineering,'' in \emph{Proc.\ NeurIPS}, 2024.
+
+\bibitem{lats}
+A.~Zhou, K.~Yan, M.~Shlapentokh-Rothman, H.~Wang, and Y.-X.~Wang, ``Language agent tree search unifies reasoning, acting, and planning in language models,'' in \emph{Proc.\ ICML}, 2024.
+
+\bibitem{memgpt}
+C.~Packer, S.~Wooders, K.~Lin, V.~Fang, S.~G.~Patil, I.~Stoica, and J.~E.~Gonzalez, ``MemGPT: Towards LLMs as operating systems,'' \emph{arXiv:2310.08560}, 2023.
+
+\bibitem{fx}
+Vercel Labs, ``fx,'' v0.0.21, \url{https://github.com/vercel-labs/fx}.
+
+\bibitem{dsh}
+DeepSeek AI, ``DeepSeek Harness (dsh),'' v0.3.0-rc.4, \url{https://github.com/deepseek-ai/deepseek-harness}.
+
+\bibitem{pi}
+Earendil Works, ``pi,'' v0.73.1, \url{https://github.com/earendil-works/pi}.
+
+\bibitem{relay}
+Relay Project, ``Relay v3,'' commit \code{58f5af8}, \url{https://github.com/Vlln/relay}.
+\end{thebibliography}
+
+\end{document}

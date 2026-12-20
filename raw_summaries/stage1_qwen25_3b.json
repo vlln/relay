@@ -1,0 +1,30 @@
+{
+  "model": "Qwen/Qwen2.5-3B-Instruct",
+  "num_tasks": 100,
+  "branches": 4,
+  "max_turns": 3,
+  "workers": 16,
+  "stage1_rc": 0,
+  "stage1_seconds": 71.1,
+  "total_seconds": 411.5,
+  "stage1_summary": {
+    "profile_fingerprint": "8612938f891c86f14cfcd8fcf056bb28eb63d963019c2248e66c5681cd4e971d",
+    "model": "Qwen/Qwen2.5-3B-Instruct",
+    "dataset": "mbpp",
+    "num_tasks": 100,
+    "total_prompt_tokens": 168654,
+    "total_completion_tokens": 103788,
+    "total_llm_ms": 799963.31,
+    "faults_recovered": 42,
+    "saved_tokens_vs_flat_restart": 18014,
+    "repaired_torn_lines_on_open": 1,
+    "leaves": 229,
+    "unique_nodes": 523,
+    "flat_expanded_bytes": 849687,
+    "treerl_sqrt_norm_bytes": 893423,
+    "relay_dag_dedup_bytes": 683332,
+    "dag_disk_bytes": 654212,
+    "flat_rows": 229,
+    "pass_leaves": 80
+  }
+}

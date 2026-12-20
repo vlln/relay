@@ -1,0 +1,50 @@
+[
+  {
+    "shape": "T=4,B=4,P=4,S=2",
+    "total_branches": 16,
+    "relay_bytes": 112301,
+    "flat_bytes": 207648,
+    "deepcopy_bytes": 207024,
+    "disk_ratio_flat_over_relay": 1.85,
+    "disk_ratio_dc_over_relay": 1.84,
+    "relay_write_ms": 64.74,
+    "flat_write_ms": 0.95,
+    "dc_write_ms": 1.76,
+    "relay_reopen_ms": 3.44,
+    "flat_reopen_ms": 0.76,
+    "relay_fork_p50_ms": 0.417,
+    "relay_fork_p99_ms": 1.107
+  },
+  {
+    "shape": "T=8,B=8,P=6,S=2",
+    "total_branches": 64,
+    "relay_bytes": 413279,
+    "flat_bytes": 1103232,
+    "deepcopy_bytes": 1100736,
+    "disk_ratio_flat_over_relay": 2.67,
+    "disk_ratio_dc_over_relay": 2.66,
+    "relay_write_ms": 37.16,
+    "flat_write_ms": 4.92,
+    "dc_write_ms": 8.42,
+    "relay_reopen_ms": 4.37,
+    "flat_reopen_ms": 4.97,
+    "relay_fork_p50_ms": 0.355,
+    "relay_fork_p99_ms": 1.191
+  },
+  {
+    "shape": "T=8,B=8,P=12,S=2",
+    "total_branches": 64,
+    "relay_bytes": 521271,
+    "flat_bytes": 1921152,
+    "deepcopy_bytes": 1918656,
+    "disk_ratio_flat_over_relay": 3.69,
+    "disk_ratio_dc_over_relay": 3.68,
+    "relay_write_ms": 41.64,
+    "flat_write_ms": 6.04,
+    "dc_write_ms": 10.08,
+    "relay_reopen_ms": 4.07,
+    "flat_reopen_ms": 6.79,
+    "relay_fork_p50_ms": 0.362,
+    "relay_fork_p99_ms": 1.752
+  }
+]
