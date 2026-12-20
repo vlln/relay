@@ -12,7 +12,7 @@ repository-code: "https://github.com/vlln/relay"
 url: "https://github.com/vlln/relay"
 license: MIT
 version: "3.0.0"
-date-released: "2026-12-19"
+date-released: "2026-12-20"
 keywords:
   - llm-agents
   - microkernel
