@@ -304,6 +304,8 @@ def main() -> None:
     ap.add_argument("--out-dir", default="./tree_rollout_out")
     ap.add_argument("--inject-fault-every", type=int, default=0, help="Simulate torn write + resume check every N nodes")
     ap.add_argument("--workers", type=int, default=8, help="Parallel LLM workers (default: 8)")
+    ap.add_argument("--progress-every", type=int, default=10,
+                    help="Print a progress line every N LLM calls (0 to disable)")
     args = ap.parse_args()
 
     fp_raw = f"model={args.model}|dataset={args.dataset}|branches={args.branches}|max_turns={args.max_turns}"
@@ -319,6 +321,8 @@ def main() -> None:
     saved_tokens_if_flat_restart = 0
     faults_recovered = 0
     step_counter = 0
+    t_start = time.perf_counter()
+    expected_calls = len(tasks) * (1 + args.branches * max(0, args.max_turns - 1))
 
     workers = max(1, args.workers)
 
@@ -347,6 +351,22 @@ def main() -> None:
         total_comp_tok += rec["completion_tokens"]
         total_llm_ms += rec["llm_ms"]
         step_counter += 1
+        if args.progress_every > 0 and (
+            step_counter == 1 or step_counter % args.progress_every == 0
+        ):
+            elapsed = time.perf_counter() - t_start
+            pct = 100.0 * step_counter / expected_calls if expected_calls else 0.0
+            passed = sum(
+                1 for n in nodes_view.values()
+                if n.get("role") == "assistant" and n.get("passed")
+            )
+            print(
+                f"[progress] {step_counter} calls (max {expected_calls}, {pct:.1f}%) | "
+                f"nodes={len(nodes_view)} passed={passed} | "
+                f"elapsed={elapsed:.1f}s",
+                file=sys.stderr,
+                flush=True,
+            )
 
     # --- Phase A: root + turn-1 for every task (parallel across tasks) ---
     for t in tasks:
