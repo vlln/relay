@@ -1,0 +1,1763 @@
+{
+  "schema_version": 2,
+  "host": {
+    "captured_at_utc": "2026-12-19T14:47:32Z",
+    "os": "Linux",
+    "os_release": "6.12.117+",
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) 6985P-C",
+    "cpu_logical_cores": 2,
+    "memory_total_gib": 7.76,
+    "workdir_filesystem": "xfs",
+    "toolchains": {
+      "go": "go version go1.27.5 linux/amd64",
+      "node": "v24.24.0",
+      "python": "3.11.2",
+      "git": "git version 2.39.5"
+    }
+  },
+  "corpus": {
+    "generator": "benchmarks/corpus/generate.py",
+    "prng": "SplitMix64",
+    "seed": 20261219,
+    "base_timestamp_ms": 1797638400000,
+    "compaction_tail_events": 50,
+    "scales": {
+      "100": {
+        "event_count": 100,
+        "compaction_at_index": 50,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 178.9,
+        "boundary_sha256": "edf1541aed1ae2883b0ce2cb382154944012316c7da03cca2b7409105a52f7f2"
+      },
+      "10000": {
+        "event_count": 10000,
+        "compaction_at_index": 9950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 180.2,
+        "boundary_sha256": "ff99b8b6d2602d31ad7e01a027b650f15c2130fec3b45074bb17bccd284e9f08"
+      },
+      "100000": {
+        "event_count": 100000,
+        "compaction_at_index": 99950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 180.8,
+        "boundary_sha256": "160f6d815349c68cda11dc75610601e3e3e4ae24d4a2c2af7fc39b9bbba18950"
+      },
+      "1000000": {
+        "event_count": 1000000,
+        "compaction_at_index": 999950,
+        "active_tail_events": 50,
+        "avg_logical_event_bytes": 181.4,
+        "boundary_sha256": "514863f46212f7492da5d03853ab5b43fba88417452737eeb797050e90610a1c"
+      }
+    }
+  },
+  "targets": {
+    "relay": {
+      "version": {
+        "id": "relay",
+        "name": "Relay",
+        "language": "Go",
+        "pinned_version": "3.0.0-dev",
+        "observed_version": "relay 3.0.0-dev",
+        "git_sha": "4120aa8f79b2d9ad6a1597b356a35b454a053372",
+        "git_dirty": true,
+        "runtime": "none",
+        "session_engine": "ext/store (append-only JSONL branch log + O(tail) compaction tail reader)"
+      },
+      "footprint": {
+        "delivery_model": "single_static_binary",
+        "binary_bytes": 8061088,
+        "installed_closure_bytes": 8061088,
+        "installed_file_count": 1,
+        "runtime_binary_bytes": 0,
+        "total_with_runtime_bytes": 8061088,
+        "direct_dependencies": 0,
+        "transitive_packages": 0,
+        "layer0_core_sloc": 1209
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/relay/relay",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 1.6655,
+            "p50": 1.9469,
+            "p95": 2.2027,
+            "p99": 2.2392,
+            "max": 2.2484,
+            "mean": 1.9466,
+            "iqr": 0.188
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9856.0,
+            "p50": 9856.0,
+            "p95": 9856.0,
+            "p99": 9856.0,
+            "max": 9856.0,
+            "mean": 9856.0,
+            "iqr": 0.0
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/relay/relay",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 1.5457,
+            "p50": 1.8141,
+            "p95": 1.9614,
+            "p99": 2.0364,
+            "max": 2.0552,
+            "mean": 1.7932,
+            "iqr": 0.1723
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9856.0,
+            "p50": 9856.0,
+            "p95": 9856.0,
+            "p99": 9856.0,
+            "max": 9856.0,
+            "mean": 9856.0,
+            "iqr": 0.0
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "ext/store (append-only JSONL branch log + O(tail) compaction tail reader)",
+        "compaction_supported": true,
+        "durable_append_fsync": true,
+        "scales": {
+          "100": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.468494,
+              "p50": 1.849754,
+              "p95": 2.0431726999999995,
+              "p99": 2.2810769399999997,
+              "max": 2.340553,
+              "mean": 1.8448482666666666,
+              "iqr": 0.12401149999999994
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 7.666347
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.24664,
+              "p50": 0.293038,
+              "p95": 0.5213804999999996,
+              "p99": 0.6612729000000002,
+              "max": 0.696246,
+              "mean": 0.3235253,
+              "iqr": 0.036947749999999946
+            },
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.182854,
+              "p50": 0.19008150000000001,
+              "p95": 0.23814585,
+              "p99": 0.23977557000000002,
+              "max": 0.240183,
+              "mean": 0.20140090000000002,
+              "iqr": 0.021032500000000037
+            },
+            "event_count": 100,
+            "fixture_bytes": 23612,
+            "go_heap_alloc_kib": 418,
+            "go_sys_kib": 12062,
+            "mode": "compacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.017602,
+              "p50": 0.024276,
+              "p95": 0.3824951999999996,
+              "p99": 0.5854022399999997,
+              "max": 0.636129,
+              "mean": 0.08158446666666667,
+              "iqr": 0.012809500000000001
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          },
+          "10000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.669698,
+              "p50": 1.927432,
+              "p95": 2.2173192,
+              "p99": 2.34712384,
+              "max": 2.379575,
+              "mean": 1.9535441999999996,
+              "iqr": 0.08307699999999985
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 8.625089
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.265526,
+              "p50": 0.2979075,
+              "p95": 0.5840748499999997,
+              "p99": 0.68985977,
+              "max": 0.716306,
+              "mean": 0.35561279999999995,
+              "iqr": 0.11953949999999997
+            },
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.150261,
+              "p50": 0.18075200000000002,
+              "p95": 0.6264570499999995,
+              "p99": 0.8073178100000001,
+              "max": 0.852533,
+              "mean": 0.26528530000000006,
+              "iqr": 0.0689305
+            },
+            "event_count": 10000,
+            "fixture_bytes": 2372283,
+            "go_heap_alloc_kib": 12057,
+            "go_sys_kib": 24934,
+            "large_append_128k": {
+              "delta_log_bytes": 601,
+              "delta_total_bytes": 131673,
+              "elapsed_ms": 4.956406,
+              "payload_bytes": 131072,
+              "status": "ok"
+            },
+            "mode": "compacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.007367,
+              "p50": 0.01036,
+              "p95": 0.04328989999999996,
+              "p99": 0.06612277999999998,
+              "max": 0.071831,
+              "mean": 0.0168642,
+              "iqr": 0.0074765000000000005
+            },
+            "projected_messages": 49,
+            "status": "ok",
+            "torn_tail_recovery": {
+              "entries_after": 10001,
+              "expected_count": 10001,
+              "recovery_ms": 43.037173,
+              "status": "auto_repaired_and_appended"
+            }
+          },
+          "100000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.132495,
+              "p50": 2.402077,
+              "p95": 2.8452328,
+              "p99": 2.9524145600000002,
+              "max": 2.97921,
+              "mean": 2.4521601333333334,
+              "iqr": 0.14306399999999986
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 8.422633
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.252476,
+              "p50": 0.28936,
+              "p95": 0.6688961999999999,
+              "p99": 0.73870084,
+              "max": 0.756152,
+              "mean": 0.38121340000000004,
+              "iqr": 0.031667
+            },
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.173356,
+              "p50": 0.23009,
+              "p95": 0.4692855999999999,
+              "p99": 0.51693552,
+              "max": 0.528848,
+              "mean": 0.2687716,
+              "iqr": 0.050508
+            },
+            "event_count": 100000,
+            "fixture_bytes": 23747842,
+            "go_heap_alloc_kib": 1218,
+            "go_sys_kib": 12390,
+            "mode": "compacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.006037,
+              "p50": 0.008439,
+              "p95": 0.02755349999999999,
+              "p99": 0.03260749999999999,
+              "max": 0.033871,
+              "mean": 0.010973066666666668,
+              "iqr": 0.0020159999999999987
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          },
+          "1000000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.73187,
+              "p50": 1.994677,
+              "p95": 2.6060132999999994,
+              "p99": 2.9849602599999994,
+              "max": 3.079697,
+              "mean": 2.096849266666667,
+              "iqr": 0.28872699999999996
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 9.449273
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.238629,
+              "p50": 0.288822,
+              "p95": 0.6805433999999999,
+              "p99": 0.75888468,
+              "max": 0.77847,
+              "mean": 0.3748396,
+              "iqr": 0.009396999999999989
+            },
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 0.160559,
+              "p50": 0.176138,
+              "p95": 0.40457199999999993,
+              "p99": 0.4472143999999999,
+              "max": 0.457875,
+              "mean": 0.2311312,
+              "iqr": 0.02163599999999999
+            },
+            "event_count": 1000000,
+            "fixture_bytes": 237729689,
+            "go_heap_alloc_kib": 865,
+            "go_sys_kib": 12458,
+            "mode": "compacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.007984,
+              "p50": 0.009795,
+              "p95": 0.02442179999999999,
+              "p99": 0.030512359999999995,
+              "max": 0.032035,
+              "mean": 0.012292666666666669,
+              "iqr": 0.001761500000000001
+            },
+            "projected_messages": 49,
+            "status": "ok"
+          }
+        },
+        "uncompacted_scales": {
+          "100": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.311709,
+              "p50": 1.710039,
+              "p95": 2.7431625,
+              "p99": 2.7564821,
+              "max": 2.759812,
+              "mean": 1.7987928,
+              "iqr": 0.1963585000000001
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 6.544715
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.249405,
+              "p50": 0.2798505,
+              "p95": 0.48895179999999966,
+              "p99": 0.60106156,
+              "max": 0.629089,
+              "mean": 0.3137861,
+              "iqr": 0.02465099999999998
+            },
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.180567,
+              "p50": 0.20158399999999999,
+              "p95": 0.2292492,
+              "p99": 0.22932264,
+              "max": 0.229341,
+              "mean": 0.2038135,
+              "iqr": 0.01600749999999998
+            },
+            "event_count": 100,
+            "fixture_bytes": 23678,
+            "go_heap_alloc_kib": 711,
+            "go_sys_kib": 12062,
+            "mode": "uncompacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.025134,
+              "p50": 0.036503,
+              "p95": 0.3835778999999997,
+              "p99": 0.5386827799999998,
+              "max": 0.577459,
+              "mean": 0.09124586666666666,
+              "iqr": 0.0174
+            },
+            "projected_messages": 100,
+            "status": "ok"
+          },
+          "10000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.173204,
+              "p50": 2.459323,
+              "p95": 2.6757776,
+              "p99": 2.7425531199999997,
+              "max": 2.759247,
+              "mean": 2.4632441333333337,
+              "iqr": 0.18225800000000003
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 10.726575
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 34.979559,
+              "p50": 40.88519599999999,
+              "p95": 42.206553,
+              "p99": 42.480441,
+              "max": 42.548913,
+              "mean": 40.181075899999996,
+              "iqr": 1.7007047499999999
+            },
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 33.728593,
+              "p50": 34.5485915,
+              "p95": 35.5789822,
+              "p99": 35.59759564,
+              "max": 35.602249,
+              "mean": 34.6811815,
+              "iqr": 1.2759159999999952
+            },
+            "event_count": 10000,
+            "fixture_bytes": 2372347,
+            "go_heap_alloc_kib": 21430,
+            "go_sys_kib": 33194,
+            "mode": "uncompacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.288736,
+              "p50": 2.969219,
+              "p95": 5.449133099999999,
+              "p99": 5.91137222,
+              "max": 6.026932,
+              "mean": 3.2088904666666664,
+              "iqr": 1.6371504999999997
+            },
+            "projected_messages": 10000,
+            "status": "ok"
+          },
+          "100000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 1.650215,
+              "p50": 1.900917,
+              "p95": 2.2004343999999993,
+              "p99": 2.6232948799999996,
+              "max": 2.72901,
+              "mean": 1.9237812666666665,
+              "iqr": 0.1263860000000001
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 335,
+              "elapsed_ms": 10.679995
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 205.992462,
+              "p50": 206.938694,
+              "p95": 248.63959559999998,
+              "p99": 256.47733192,
+              "max": 258.436766,
+              "mean": 217.5127352,
+              "iqr": 2.706074000000001
+            },
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 200.779485,
+              "p50": 204.026878,
+              "p95": 207.7830506,
+              "p99": 208.27107252,
+              "max": 208.393078,
+              "mean": 204.0047058,
+              "iqr": 3.8617940000000033
+            },
+            "event_count": 100000,
+            "fixture_bytes": 23747905,
+            "go_heap_alloc_kib": 116075,
+            "go_sys_kib": 224886,
+            "mode": "uncompacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 33.792133,
+              "p50": 47.579453,
+              "p95": 70.23817139999998,
+              "p99": 78.84068868,
+              "max": 80.991318,
+              "mean": 47.823867666666665,
+              "iqr": 10.105362
+            },
+            "projected_messages": 100000,
+            "status": "ok"
+          },
+          "1000000": {
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.181821,
+              "p50": 2.497277,
+              "p95": 2.7199759,
+              "p99": 2.73109918,
+              "max": 2.73388,
+              "mean": 2.5094401333333334,
+              "iqr": 0.2755065000000001
+            },
+            "branch_zero_copy": {
+              "delta_bytes": 334,
+              "elapsed_ms": 10.589947
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 2220.79112,
+              "p50": 2551.932745,
+              "p95": 2806.0265146,
+              "p99": 2828.46881332,
+              "max": 2834.079388,
+              "mean": 2550.681474,
+              "iqr": 241.02592499999992
+            },
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 2208.714487,
+              "p50": 2307.139771,
+              "p95": 2367.3151948,
+              "p99": 2370.43096216,
+              "max": 2371.209904,
+              "mean": 2295.6463668,
+              "iqr": 112.30504400000018
+            },
+            "event_count": 1000000,
+            "fixture_bytes": 237729751,
+            "go_heap_alloc_kib": 1632125,
+            "go_sys_kib": 2461599,
+            "mode": "uncompacted",
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 357.312315,
+              "p50": 569.21011,
+              "p95": 1506.8752146,
+              "p99": 1582.4450317199999,
+              "max": 1601.337486,
+              "mean": 691.8999787333335,
+              "iqr": 285.39680899999996
+            },
+            "projected_messages": 1000000,
+            "status": "ok"
+          }
+        }
+      }
+    },
+    "fx": {
+      "version": {
+        "id": "fx",
+        "name": "Vercel fx",
+        "language": "Zig",
+        "pinned_version": "0.0.21",
+        "observed_version": "0.0.21",
+        "pinned_ref": "a34b7c700de90d2aa019d1377809cd10994cd26a",
+        "repo_url": "https://github.com/vercel-labs/fx",
+        "download_url": "https://github.com/vercel-labs/fx/releases/download/v0.0.21/fx-linux-x86_64.tar.gz",
+        "runtime": "none",
+        "session_engine": "native schema-v3 projected session.json + events.jsonl + commit watermark"
+      },
+      "footprint": {
+        "delivery_model": "single_static_binary",
+        "binary_bytes": 18405032,
+        "installed_closure_bytes": 18405032,
+        "installed_file_count": 1,
+        "runtime_binary_bytes": 0,
+        "total_with_runtime_bytes": 18405032,
+        "direct_dependencies": 0,
+        "transitive_packages": 0
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 0.2896,
+            "p50": 0.344,
+            "p95": 0.5645,
+            "p99": 0.6208,
+            "max": 0.6349,
+            "mean": 0.3774,
+            "iqr": 0.0358
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9856.0,
+            "p50": 9856.0,
+            "p95": 9856.0,
+            "p99": 9856.0,
+            "max": 9856.0,
+            "mean": 9856.0,
+            "iqr": 0.0
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 0.203,
+            "p50": 0.2204,
+            "p95": 0.2948,
+            "p99": 0.2974,
+            "max": 0.2981,
+            "mean": 0.2339,
+            "iqr": 0.0384
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 9856.0,
+            "p50": 9856.0,
+            "p95": 9856.0,
+            "p99": 9856.0,
+            "max": 9856.0,
+            "mean": 9856.0,
+            "iqr": 0.0
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "native schema-v3 projected session.json + events.jsonl + commit watermark",
+        "compaction_supported": true,
+        "scales": {
+          "100": {
+            "status": "ok",
+            "event_count": 100,
+            "sparse_log_bytes": 24000,
+            "cli_sessions_list": {
+              "status": "ok",
+              "command": [
+                "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+                "sessions"
+              ],
+              "warmup_runs": 2,
+              "latency": {
+                "n": 7,
+                "unit": "ms",
+                "min": 0.4986,
+                "p50": 0.5289,
+                "p95": 0.5672,
+                "p99": 0.5751,
+                "max": 0.5771,
+                "mean": 0.5295,
+                "iqr": 0.0269
+              },
+              "peak_rss_kib": {
+                "n": 7,
+                "unit": "KiB",
+                "min": 9856.0,
+                "p50": 9856.0,
+                "p95": 9856.0,
+                "p99": 9856.0,
+                "max": 9856.0,
+                "mean": 9856.0,
+                "iqr": 0.0
+              }
+            },
+            "in_process_open_project_append": {
+              "status": "unsupported",
+              "reason": "fx ships as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append/Fork microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead."
+            }
+          },
+          "10000": {
+            "status": "ok",
+            "event_count": 10000,
+            "sparse_log_bytes": 2400000,
+            "cli_sessions_list": {
+              "status": "ok",
+              "command": [
+                "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+                "sessions"
+              ],
+              "warmup_runs": 2,
+              "latency": {
+                "n": 7,
+                "unit": "ms",
+                "min": 0.4877,
+                "p50": 0.5183,
+                "p95": 0.6293,
+                "p99": 0.6553,
+                "max": 0.6618,
+                "mean": 0.5362,
+                "iqr": 0.0394
+              },
+              "peak_rss_kib": {
+                "n": 7,
+                "unit": "KiB",
+                "min": 9856.0,
+                "p50": 9856.0,
+                "p95": 9856.0,
+                "p99": 9856.0,
+                "max": 9856.0,
+                "mean": 9856.0,
+                "iqr": 0.0
+              }
+            },
+            "in_process_open_project_append": {
+              "status": "unsupported",
+              "reason": "fx ships as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append/Fork microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead."
+            }
+          },
+          "100000": {
+            "status": "ok",
+            "event_count": 100000,
+            "sparse_log_bytes": 24000000,
+            "cli_sessions_list": {
+              "status": "ok",
+              "command": [
+                "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+                "sessions"
+              ],
+              "warmup_runs": 2,
+              "latency": {
+                "n": 7,
+                "unit": "ms",
+                "min": 0.4763,
+                "p50": 0.5119,
+                "p95": 0.7325,
+                "p99": 0.8023,
+                "max": 0.8198,
+                "mean": 0.5487,
+                "iqr": 0.0291
+              },
+              "peak_rss_kib": {
+                "n": 7,
+                "unit": "KiB",
+                "min": 9856.0,
+                "p50": 9856.0,
+                "p95": 9856.0,
+                "p99": 9856.0,
+                "max": 9856.0,
+                "mean": 9856.0,
+                "iqr": 0.0
+              }
+            },
+            "in_process_open_project_append": {
+              "status": "unsupported",
+              "reason": "fx ships as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append/Fork microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead."
+            }
+          },
+          "1000000": {
+            "status": "ok",
+            "event_count": 1000000,
+            "sparse_log_bytes": 240000000,
+            "cli_sessions_list": {
+              "status": "ok",
+              "command": [
+                "/working_dir/c_eb614a5aa975078d/.bench-env/fx/fx",
+                "sessions"
+              ],
+              "warmup_runs": 2,
+              "latency": {
+                "n": 7,
+                "unit": "ms",
+                "min": 0.4707,
+                "p50": 0.5253,
+                "p95": 0.561,
+                "p99": 0.5617,
+                "max": 0.5618,
+                "mean": 0.5207,
+                "iqr": 0.0546
+              },
+              "peak_rss_kib": {
+                "n": 7,
+                "unit": "KiB",
+                "min": 9856.0,
+                "p50": 9856.0,
+                "p95": 9856.0,
+                "p99": 9856.0,
+                "max": 9856.0,
+                "mean": 9856.0,
+                "iqr": 0.0
+              }
+            },
+            "in_process_open_project_append": {
+              "status": "unsupported",
+              "reason": "fx ships as a standalone CLI binary without a public embeddable library API for raw Open/Project/Append/Fork microbenchmarks; CLI `fx sessions` over native schema-v3 projected sessions is measured instead."
+            }
+          }
+        }
+      }
+    },
+    "pi": {
+      "version": {
+        "id": "pi",
+        "name": "Pi Coding Agent",
+        "language": "TypeScript (Node.js)",
+        "npm_package": "@mariozechner/pi-coding-agent",
+        "pinned_version": "0.73.1",
+        "observed_version": "0.73.1",
+        "resolved_package_version": "0.73.1",
+        "repo_url": "https://github.com/pi0/pi-mono",
+        "runtime": "node v24.24.0",
+        "session_engine": "SessionManager (JSONL parentId tree + compaction entry)"
+      },
+      "footprint": {
+        "delivery_model": "npm_package_tree_plus_node_runtime",
+        "binary_bytes": null,
+        "installed_closure_bytes": 148893135,
+        "installed_file_count": 19659,
+        "runtime_binary_bytes": 126954960,
+        "total_with_runtime_bytes": 275848095,
+        "direct_dependencies": 21,
+        "transitive_packages": 196
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/pi/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 591.7347,
+            "p50": 612.779,
+            "p95": 687.554,
+            "p99": 736.8364,
+            "max": 749.157,
+            "mean": 627.4281,
+            "iqr": 31.2978
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 148720.0,
+            "p50": 152264.0,
+            "p95": 153106.4,
+            "p99": 153178.08,
+            "max": 153196.0,
+            "mean": 151964.8,
+            "iqr": 1046.0
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/pi/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 604.5094,
+            "p50": 627.7322,
+            "p95": 707.5171,
+            "p99": 727.6755,
+            "max": 732.7151,
+            "mean": 639.9651,
+            "iqr": 11.3753
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 148596.0,
+            "p50": 153928.0,
+            "p95": 154440.4,
+            "p99": 154523.28,
+            "max": 154544.0,
+            "mean": 152974.1333,
+            "iqr": 1538.0
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "SessionManager (JSONL parentId tree + compaction entry)",
+        "compaction_supported": true,
+        "durable_append_fsync": false,
+        "scales": {
+          "100": {
+            "status": "ok",
+            "mode": "compacted",
+            "event_count": 100,
+            "fixture_bytes": 43787,
+            "projected_messages": 50,
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.3031,
+              "p50": 0.3884,
+              "p95": 0.9271,
+              "p99": 1.1591,
+              "max": 1.2171,
+              "mean": 0.477,
+              "iqr": 0.1912
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.7493,
+              "p50": 1.1559,
+              "p95": 1.8729,
+              "p99": 2.0195,
+              "max": 2.0562,
+              "mean": 1.2246,
+              "iqr": 0.2538
+            },
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.0218,
+              "p50": 0.0296,
+              "p95": 0.1977,
+              "p99": 0.4662,
+              "max": 0.5334,
+              "mean": 0.0663,
+              "iqr": 0.0165
+            },
+            "append": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.0081,
+              "p50": 0.019,
+              "p95": 0.2039,
+              "p99": 0.5192,
+              "max": 0.598,
+              "mean": 0.056,
+              "iqr": 0.013
+            },
+            "branch_in_file": {
+              "elapsed_ms": 0.0385,
+              "delta_bytes": 174
+            },
+            "fork_standalone_file": {
+              "created": true,
+              "elapsed_ms": 2.125,
+              "delta_bytes": 43918
+            },
+            "node_rss_kib": 53936,
+            "node_heap_used_kib": 7240
+          },
+          "10000": {
+            "status": "ok",
+            "mode": "compacted",
+            "event_count": 10000,
+            "fixture_bytes": 4399687,
+            "projected_messages": 50,
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 35.1377,
+              "p50": 41.959,
+              "p95": 51.2149,
+              "p99": 53.5431,
+              "max": 54.1251,
+              "mean": 42.2923,
+              "iqr": 3.8545
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 38.014,
+              "p50": 46.3181,
+              "p95": 55.5972,
+              "p99": 57.2626,
+              "max": 57.6789,
+              "mean": 47.0844,
+              "iqr": 5.9542
+            },
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 5.6494,
+              "p50": 7.1607,
+              "p95": 11.9922,
+              "p99": 13.9035,
+              "max": 14.3813,
+              "mean": 7.7427,
+              "iqr": 1.7737
+            },
+            "append": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.0078,
+              "p50": 0.0124,
+              "p95": 0.2985,
+              "p99": 0.7921,
+              "max": 0.9155,
+              "mean": 0.0772,
+              "iqr": 0.0173
+            },
+            "branch_in_file": {
+              "elapsed_ms": 0.0879,
+              "delta_bytes": 174
+            },
+            "fork_standalone_file": {
+              "created": true,
+              "elapsed_ms": 32.2264,
+              "delta_bytes": 4399820
+            },
+            "node_rss_kib": 242288,
+            "node_heap_used_kib": 85021,
+            "large_append_128k": {
+              "status": "ok",
+              "payload_bytes": 131072,
+              "elapsed_ms": 0.5067,
+              "delta_log_bytes": 131332,
+              "delta_total_bytes": 131332
+            },
+            "torn_tail_recovery": {
+              "status": "torn_line_not_truncated_fused_append_lost",
+              "recovery_ms": 43.7986,
+              "entries_on_open": 10000,
+              "entries_after_reopen": 10000,
+              "expected_count": 10001,
+              "tail_contains_torn_prefix": true
+            }
+          },
+          "100000": {
+            "status": "ok",
+            "mode": "compacted",
+            "event_count": 100000,
+            "fixture_bytes": 44022748,
+            "projected_messages": 50,
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 542.4561,
+              "p50": 586.6102,
+              "p95": 677.4559,
+              "p99": 678.4646,
+              "max": 678.7168,
+              "mean": 612.0413,
+              "iqr": 92.4012
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 557.7708,
+              "p50": 626.3432,
+              "p95": 734.6851,
+              "p99": 736.7087,
+              "max": 737.2146,
+              "mean": 654.0555,
+              "iqr": 100.1855
+            },
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 663.8155,
+              "p50": 676.155,
+              "p95": 697.4855,
+              "p99": 705.3471,
+              "max": 707.3125,
+              "mean": 680.586,
+              "iqr": 8.8268
+            },
+            "append": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.0093,
+              "p50": 0.0163,
+              "p95": 0.4546,
+              "p99": 1.2315,
+              "max": 1.4257,
+              "mean": 0.1131,
+              "iqr": 0.02
+            },
+            "branch_in_file": {
+              "elapsed_ms": 0.0671,
+              "delta_bytes": 174
+            },
+            "fork_standalone_file": {
+              "created": true,
+              "elapsed_ms": 1007.8634,
+              "delta_bytes": 44022882
+            },
+            "node_rss_kib": 801988,
+            "node_heap_used_kib": 366632
+          },
+          "1000000": {
+            "status": "timeout",
+            "timeout_s": 60
+          }
+        },
+        "uncompacted_scales": {
+          "100": {
+            "status": "ok",
+            "mode": "uncompacted",
+            "event_count": 100,
+            "fixture_bytes": 44130,
+            "projected_messages": 100,
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.3146,
+              "p50": 0.3501,
+              "p95": 0.8468,
+              "p99": 1.012,
+              "max": 1.0533,
+              "mean": 0.4469,
+              "iqr": 0.1188
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 0.6313,
+              "p50": 0.773,
+              "p95": 1.6402,
+              "p99": 1.6873,
+              "max": 1.699,
+              "mean": 0.9205,
+              "iqr": 0.1979
+            },
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.0161,
+              "p50": 0.0251,
+              "p95": 0.2056,
+              "p99": 0.4186,
+              "max": 0.4718,
+              "mean": 0.0625,
+              "iqr": 0.0265
+            },
+            "append": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.0083,
+              "p50": 0.0177,
+              "p95": 0.2021,
+              "p99": 0.4665,
+              "max": 0.5326,
+              "mean": 0.0538,
+              "iqr": 0.0157
+            },
+            "branch_in_file": {
+              "elapsed_ms": 0.0396,
+              "delta_bytes": 174
+            },
+            "fork_standalone_file": {
+              "created": true,
+              "elapsed_ms": 1.9483,
+              "delta_bytes": 44263
+            },
+            "node_rss_kib": 54004,
+            "node_heap_used_kib": 7307
+          },
+          "10000": {
+            "status": "ok",
+            "mode": "uncompacted",
+            "event_count": 10000,
+            "fixture_bytes": 4400026,
+            "projected_messages": 10000,
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 37.205,
+              "p50": 46.7698,
+              "p95": 60.4127,
+              "p99": 62.0061,
+              "max": 62.4044,
+              "mean": 48.4737,
+              "iqr": 8.6204
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 43.7114,
+              "p50": 52.0467,
+              "p95": 60.1837,
+              "p99": 60.5061,
+              "max": 60.5867,
+              "mean": 52.3421,
+              "iqr": 9.1872
+            },
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 5.6306,
+              "p50": 6.1958,
+              "p95": 16.6317,
+              "p99": 19.5128,
+              "max": 20.233,
+              "mean": 8.5223,
+              "iqr": 3.7411
+            },
+            "append": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.0101,
+              "p50": 0.0144,
+              "p95": 0.5191,
+              "p99": 0.9773,
+              "max": 1.0919,
+              "mean": 0.1084,
+              "iqr": 0.0213
+            },
+            "branch_in_file": {
+              "elapsed_ms": 0.0794,
+              "delta_bytes": 174
+            },
+            "fork_standalone_file": {
+              "created": true,
+              "elapsed_ms": 41.1627,
+              "delta_bytes": 4400161
+            },
+            "node_rss_kib": 262972,
+            "node_heap_used_kib": 96419
+          },
+          "100000": {
+            "status": "ok",
+            "mode": "uncompacted",
+            "event_count": 100000,
+            "fixture_bytes": 44023085,
+            "projected_messages": 100000,
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 584.5293,
+              "p50": 600.803,
+              "p95": 753.3344,
+              "p99": 754.6682,
+              "max": 755.0017,
+              "mean": 657.3065,
+              "iqr": 147.1321
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 589.5021,
+              "p50": 623.4828,
+              "p95": 767.6586,
+              "p99": 794.638,
+              "max": 801.3829,
+              "mean": 649.6236,
+              "iqr": 31.7726
+            },
+            "project": {
+              "n": 15,
+              "unit": "ms",
+              "min": 652.4995,
+              "p50": 673.5404,
+              "p95": 683.7201,
+              "p99": 683.7672,
+              "max": 683.7789,
+              "mean": 670.7186,
+              "iqr": 9.3764
+            },
+            "append": {
+              "n": 15,
+              "unit": "ms",
+              "min": 0.0088,
+              "p50": 0.0206,
+              "p95": 0.4238,
+              "p99": 1.1201,
+              "max": 1.2942,
+              "mean": 0.1066,
+              "iqr": 0.0179
+            },
+            "branch_in_file": {
+              "elapsed_ms": 0.077,
+              "delta_bytes": 174
+            },
+            "fork_standalone_file": {
+              "created": true,
+              "elapsed_ms": 1023.2483,
+              "delta_bytes": 44023221
+            },
+            "node_rss_kib": 809392,
+            "node_heap_used_kib": 370165
+          }
+        }
+      }
+    },
+    "dsh": {
+      "version": {
+        "id": "dsh",
+        "name": "DeepSeek Harness (dsh)",
+        "language": "TypeScript (Node.js)",
+        "npm_package": "@deepseek-ai/dsh",
+        "pinned_version": "0.3.0-rc.4",
+        "observed_version": "0.3.0-rc.4",
+        "resolved_package_version": "0.3.0-rc.4",
+        "repo_url": "https://github.com/deepseek-ai/deepseek-harness",
+        "runtime": "node v24.24.0",
+        "session_engine": "@deepseek-ai/dsh-session-persistence-jsonl (checksummed zstd / plain JSONL generations)"
+      },
+      "footprint": {
+        "delivery_model": "npm_package_tree_plus_node_runtime",
+        "binary_bytes": null,
+        "installed_closure_bytes": 739751562,
+        "installed_file_count": 43437,
+        "runtime_binary_bytes": 126954960,
+        "total_with_runtime_bytes": 866706522,
+        "direct_dependencies": 98,
+        "transitive_packages": 737
+      },
+      "cli_startup": {
+        "version": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+            "--version"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 97.0515,
+            "p50": 104.5231,
+            "p95": 111.9262,
+            "p99": 112.1121,
+            "max": 112.1586,
+            "mean": 104.6498,
+            "iqr": 4.7218
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 63180.0,
+            "p50": 63556.0,
+            "p95": 63762.4,
+            "p99": 63766.88,
+            "max": 63768.0,
+            "mean": 63486.4,
+            "iqr": 324.0
+          }
+        },
+        "help": {
+          "status": "ok",
+          "command": [
+            "/working_dir/c_eb614a5aa975078d/.bench-env/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+            "--help"
+          ],
+          "warmup_runs": 2,
+          "latency": {
+            "n": 15,
+            "unit": "ms",
+            "min": 98.366,
+            "p50": 102.6351,
+            "p95": 110.935,
+            "p99": 113.2345,
+            "max": 113.8094,
+            "mean": 103.5376,
+            "iqr": 3.5198
+          },
+          "peak_rss_kib": {
+            "n": 15,
+            "unit": "KiB",
+            "min": 63156.0,
+            "p50": 63516.0,
+            "p95": 63826.0,
+            "p99": 63949.2,
+            "max": 63980.0,
+            "mean": 63538.4,
+            "iqr": 296.0
+          }
+        }
+      },
+      "session_scaling": {
+        "engine": "@deepseek-ai/dsh-session-persistence-jsonl (checksummed zstd / plain JSONL generations)",
+        "compression": "zstd (shipped default) + none (ablation)",
+        "durable_append_fsync": true,
+        "scales": {
+          "100": {
+            "status": "ok",
+            "compression": "zstd",
+            "event_count": 100,
+            "loaded_events": 100,
+            "fixture_bytes": 3338,
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 2.1736,
+              "p50": 3.6924,
+              "p95": 11.7584,
+              "p99": 15.8431,
+              "max": 16.8643,
+              "mean": 4.9858,
+              "iqr": 2.1427
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 4.3809,
+              "p50": 6.0099,
+              "p95": 17.6554,
+              "p99": 21.0997,
+              "max": 21.9607,
+              "mean": 8.3464,
+              "iqr": 3.4173
+            },
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.6065,
+              "p50": 3.2965,
+              "p95": 6.3813,
+              "p99": 7.6398,
+              "max": 7.9545,
+              "mean": 3.7519,
+              "iqr": 0.7694
+            },
+            "node_rss_kib": 87072,
+            "node_heap_used_kib": 15070
+          },
+          "10000": {
+            "status": "ok",
+            "compression": "zstd",
+            "event_count": 10000,
+            "loaded_events": 10000,
+            "fixture_bytes": 289184,
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 53.8556,
+              "p50": 64.5242,
+              "p95": 96.6091,
+              "p99": 108.1269,
+              "max": 111.0063,
+              "mean": 69.0773,
+              "iqr": 18.4196
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 60.7845,
+              "p50": 69.0303,
+              "p95": 95.3963,
+              "p99": 97.022,
+              "max": 97.4284,
+              "mean": 72.9393,
+              "iqr": 13.4546
+            },
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.6699,
+              "p50": 3.0446,
+              "p95": 8.5554,
+              "p99": 13.6647,
+              "max": 14.9421,
+              "mean": 4.1552,
+              "iqr": 1.0764
+            },
+            "node_rss_kib": 294280,
+            "node_heap_used_kib": 79616,
+            "large_append_128k": {
+              "status": "ok",
+              "payload_bytes": 131072,
+              "elapsed_ms": 3.3831,
+              "delta_total_bytes": 184
+            }
+          },
+          "100000": {
+            "status": "ok",
+            "compression": "zstd",
+            "event_count": 100000,
+            "loaded_events": 100000,
+            "fixture_bytes": 2865869,
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 444.7737,
+              "p50": 500.1489,
+              "p95": 608.4373,
+              "p99": 627.0052,
+              "max": 631.6472,
+              "mean": 517.4759,
+              "iqr": 20.3863
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 456.8862,
+              "p50": 515.3148,
+              "p95": 570.5784,
+              "p99": 571.5297,
+              "max": 571.7675,
+              "mean": 518.4256,
+              "iqr": 83.4849
+            },
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.4198,
+              "p50": 3.2275,
+              "p95": 8.804,
+              "p99": 13.0937,
+              "max": 14.1661,
+              "mean": 4.1686,
+              "iqr": 0.5912
+            },
+            "node_rss_kib": 717580,
+            "node_heap_used_kib": 494700
+          },
+          "1000000": {
+            "status": "ok",
+            "compression": "zstd",
+            "event_count": 1000000,
+            "loaded_events": 1000000,
+            "fixture_bytes": 28651112,
+            "cold_open_warm_cache": {
+              "n": 3,
+              "unit": "ms",
+              "min": 4511.2452,
+              "p50": 5101.0845,
+              "p95": 6001.1583,
+              "p99": 6081.1649,
+              "max": 6101.1666,
+              "mean": 5237.8321,
+              "iqr": 794.9607
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 3,
+              "unit": "ms",
+              "min": 4555.7697,
+              "p50": 4937.6893,
+              "p95": 4999.3743,
+              "p99": 5004.8575,
+              "max": 5006.2282,
+              "mean": 4833.2291,
+              "iqr": 225.2293
+            },
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.8093,
+              "p50": 3.3806,
+              "p95": 5.6188,
+              "p99": 6.3442,
+              "max": 6.5256,
+              "mean": 3.6827,
+              "iqr": 0.7892
+            },
+            "node_rss_kib": 1792832,
+            "node_heap_used_kib": 1382113
+          }
+        },
+        "uncompressed_ablation_scales": {
+          "100": {
+            "status": "ok",
+            "compression": "none",
+            "event_count": 100,
+            "loaded_events": 100,
+            "fixture_bytes": 27160,
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 2.1735,
+              "p50": 2.9458,
+              "p95": 15.1242,
+              "p99": 15.4621,
+              "max": 15.5466,
+              "mean": 5.4738,
+              "iqr": 1.9235
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 4.0219,
+              "p50": 5.5505,
+              "p95": 8.6473,
+              "p99": 8.9633,
+              "max": 9.0423,
+              "mean": 6.0597,
+              "iqr": 2.8465
+            },
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.5107,
+              "p50": 2.7861,
+              "p95": 5.1396,
+              "p99": 5.7134,
+              "max": 5.8569,
+              "mean": 3.1336,
+              "iqr": 0.1851
+            },
+            "node_rss_kib": 85996,
+            "node_heap_used_kib": 16762
+          },
+          "10000": {
+            "status": "ok",
+            "compression": "none",
+            "event_count": 10000,
+            "loaded_events": 10000,
+            "fixture_bytes": 2740331,
+            "cold_open_warm_cache": {
+              "n": 10,
+              "unit": "ms",
+              "min": 45.6754,
+              "p50": 55.1262,
+              "p95": 65.3035,
+              "p99": 66.1179,
+              "max": 66.3215,
+              "mean": 55.6805,
+              "iqr": 1.9305
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 10,
+              "unit": "ms",
+              "min": 54.4293,
+              "p50": 67.3063,
+              "p95": 93.0778,
+              "p99": 98.1386,
+              "max": 99.4038,
+              "mean": 70.1451,
+              "iqr": 24.8562
+            },
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.1636,
+              "p50": 2.5526,
+              "p95": 5.2577,
+              "p99": 8.4557,
+              "max": 9.2551,
+              "mean": 3.0396,
+              "iqr": 0.577
+            },
+            "node_rss_kib": 309932,
+            "node_heap_used_kib": 103599,
+            "large_append_128k": {
+              "status": "ok",
+              "payload_bytes": 131072,
+              "elapsed_ms": 3.7019,
+              "delta_total_bytes": 131253
+            },
+            "torn_tail_recovery": {
+              "status": "auto_repaired_and_appended",
+              "recovery_ms": 58.7382,
+              "entries_after": 10017,
+              "expected_count": 10017
+            }
+          },
+          "100000": {
+            "status": "ok",
+            "compression": "none",
+            "event_count": 100000,
+            "loaded_events": 100000,
+            "fixture_bytes": 27625890,
+            "cold_open_warm_cache": {
+              "n": 5,
+              "unit": "ms",
+              "min": 437.0826,
+              "p50": 528.9657,
+              "p95": 555.4081,
+              "p99": 555.6085,
+              "max": 555.6586,
+              "mean": 503.9488,
+              "iqr": 110.7749
+            },
+            "cold_open_fadvise_evicted": {
+              "n": 5,
+              "unit": "ms",
+              "min": 456.516,
+              "p50": 500.7739,
+              "p95": 533.2629,
+              "p99": 535.0135,
+              "max": 535.4511,
+              "mean": 501.7138,
+              "iqr": 33.1921
+            },
+            "append_durable": {
+              "n": 15,
+              "unit": "ms",
+              "min": 2.0793,
+              "p50": 2.4129,
+              "p95": 8.0272,
+              "p99": 13.3031,
+              "max": 14.622,
+              "mean": 3.4395,
+              "iqr": 0.4812
+            },
+            "node_rss_kib": 484512,
+            "node_heap_used_kib": 217670
+          }
+        }
+      }
+    }
+  }
+}

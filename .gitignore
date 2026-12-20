@@ -1,7 +1,11 @@
-/relay-kernel
 /relay
-/provider-gateway/relay-provider-gateway
+/bin/
+/dist/
+/docs/spec/states/
 *.test
 *.out
 coverage.out
 .claude/
+
+__pycache__/
+*.pyc

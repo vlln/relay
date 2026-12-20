@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+title: "Relay: A Zero-Copy Causal-DAG Kernel for Deterministic LLM Agent Sessions"
+message: "If you use Relay in your research or software, please cite it using the metadata below."
+type: software
+authors:
+  - family-names: Gao
+    given-names: Sheng
+    email: gaosheng24@mails.ucas.ac.cn
+    orcid: "https://orcid.org/0009-0006-2878-614X"
+    affiliation: "University of Chinese Academy of Sciences"
+repository-code: "https://github.com/Vlln/relay"
+url: "https://github.com/Vlln/relay"
+license: MIT
+version: "3.0.0"
+date-released: "2026-12-19"
+keywords:
+  - llm-agents
+  - microkernel
+  - formal-verification
+  - tla-plus
+  - causal-dag
+  - deterministic-replay
+  - go
+  - webassembly

@@ -1,0 +1,104 @@
+{
+  "timestamp": "2026-12-19T20:14:48Z",
+  "fx_version": "0.0.21",
+  "worker_density": [
+    {
+      "workers": 1,
+      "wall_ms": 3.511,
+      "ready_p50_ms": 1.783,
+      "ready_p99_ms": 1.783,
+      "total_rss_mib": 5.77,
+      "avg_rss_mib": 5.77
+    },
+    {
+      "workers": 10,
+      "wall_ms": 12.572,
+      "ready_p50_ms": 2.859,
+      "ready_p99_ms": 5.424,
+      "total_rss_mib": 58.21,
+      "avg_rss_mib": 5.82
+    },
+    {
+      "workers": 25,
+      "wall_ms": 34.02,
+      "ready_p50_ms": 6.82,
+      "ready_p99_ms": 12.448,
+      "total_rss_mib": 150.06,
+      "avg_rss_mib": 6.0
+    },
+    {
+      "workers": 50,
+      "wall_ms": 64.274,
+      "ready_p50_ms": 10.866,
+      "ready_p99_ms": 27.613,
+      "total_rss_mib": 299.59,
+      "avg_rss_mib": 5.99
+    }
+  ],
+  "append_latency_v2_crc32c_format_only": [
+    {
+      "base_entries": 100,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.013,
+        "p95_ms": 0.017,
+        "p99_ms": 0.023,
+        "max_ms": 0.202,
+        "avg_ms": 0.014
+      }
+    },
+    {
+      "base_entries": 1000,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.013,
+        "p95_ms": 0.019,
+        "p99_ms": 0.021,
+        "max_ms": 0.032,
+        "avg_ms": 0.013
+      }
+    },
+    {
+      "base_entries": 10000,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.013,
+        "p95_ms": 0.016,
+        "p99_ms": 0.022,
+        "max_ms": 0.181,
+        "avg_ms": 0.014
+      }
+    }
+  ],
+  "mcts_fork_throughput": [
+    {
+      "forks": 100,
+      "entries_per_fork": 10,
+      "total_ms": 252.08,
+      "per_fork_ms": 2.521,
+      "base_bytes": 16695,
+      "delta_bytes": 1917260,
+      "delta_bytes_per_fork": 19173
+    },
+    {
+      "forks": 1000,
+      "entries_per_fork": 10,
+      "total_ms": 2251.69,
+      "per_fork_ms": 2.252,
+      "base_bytes": 16698,
+      "delta_bytes": 18696325,
+      "delta_bytes_per_fork": 18696
+    }
+  ],
+  "deep_branch_tree": {
+    "depth": 20,
+    "events_per_level": 5,
+    "total_chain_bytes": 228605,
+    "root_log_bytes": 1562,
+    "tip_log_bytes": 19133,
+    "inspect_tip_ms": 1.08,
+    "fork_root_ms": 1.18,
+    "fork_tip_ms": 1.7,
+    "inspect_ok": true
+  }
+}

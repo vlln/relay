@@ -1,58 +1,92 @@
-## 一、项目简介
+# Relay v3 Engineering & Verification Contract
 
-relay 是一个单进程 agent runtime kernel（Go）：以 profile 驱动的会话沙箱执行 agent 循环，通过 ingress/egress 事件协议对外提供会话、rewind/fork、compaction、工具与 hook 编排能力。持久化采用 JSONL 文件，无外部服务依赖。详见 [docs/vision.md](docs/vision.md) 与 [docs/design/](docs/design/)。
+Relay v3 is a Kolmogorov-minimal, pure effect-yielding Agent microkernel (**Layer 0 Core**) paired with a composable user-space runtime (**Layer 1 Runtime**), reference CLI (`relay chat`), embeddable Go narrow waist (`pkg/relay`), and outer-kit bridges (`ext/`).
 
----
+## Hard Architectural Boundaries
 
-## 二、项目形态档案
+- **Zero external Go dependencies**: `go.mod` MUST contain zero `require` directives (Go standard library only). `tests/integration/external_pkg/go.mod` may only `require relay v0.0.0` via `replace relay => ../../..`.
+- **Zero internal mock unit tests**: Never add `*_test.go` under `cmd/`, `ext/`, `internal/`, or `pkg/`. All verification lives under `tests/{unit,integration,conformance,verification,bench}` run with `-race`.
+- **Zero backward-compatibility baggage**: Prefer one canonical design, schema, and wire field name over legacy aliases, dual fallbacks, or dead shims.
+- **Layer 0 Core (`internal/kernel`, `internal/trace`, `internal/profile`, `pkg/relay`)**:
+  - MUST NOT import `os`, `syscall`, `os/exec`, or `net/http` (zero filesystem, zero OS syscalls, zero subprocesses, zero network/TLS in L0 or `ext/driver` — natively compilable to `GOOS=js GOARCH=wasm`). Model transport enters only via `StreamProvider` + `ProviderError`, causal storage via `trace.Store` (`ext/store.*Log` or zero-disk `*trace.MemStore`), semantic profile identity excludes pure transport fields, and provider continuation metadata is stored in vendor-agnostic `Opaque` maps.
+  - MUST NOT hardcode model-specific tables, magic limits, or policy overrides in L0; declare capabilities and tuning parameters via `EffectiveProfile` (`manifest.json`) or CLI flags.
+  - Session storage MUST remain AHS v4-aligned (`manifest.json` + `records/<branch>.jsonl` + `blobs/sha256-<hex>`), with zero `manifest.json` rewrites on normal append hot paths and zero-disk-read Level-1 `first_kept_id` / unsupported-media degradation in `Project`.
+- **Layer 1 (`ext/provider`, `ext/store`, `ext/rpc`, `ext/driver`, `ext/runtime`, `ext/chat`, `ext/compiler`, `cmd/relay`) & Layer 2 (`ext/relay-*`)**:
+  - All HTTP/SSE vendor adapters, tool execution, approvals, heavy media/OCR/STT transforms, compaction summarization, spend ceilings, and channel integrations belong in Layer 1 / Layer 2—never inside L0.
 
-| 项 | 值 |
-|----|----|
-| 项目形态 | 发布型（CLI 工具，交付单二进制制品） |
-| 部署类门禁实例化 | staging = 构建制品 + dry-run 验证；production = 正式发布（打 tag + 分发制品）；冒烟 = 安装制品后运行核心命令（`relay` 启动并完成一个会话回合） |
-| 不可委托门禁豁免 | 无 |
+## Canonical Primitives (Single Source of Truth)
 
----
+Reuse these existing primitives instead of re-implementing local helpers (enforced by `make guard`):
 
-## 三、文档体系
+| Capability | Canonical Primitive |
+| --- | --- |
+| Resident-jsonl tool server loop (`--list-tools`, cancel, progress) | `ext/toolhost.Serve` / `toolhost.PrintTools` |
+| Runtime control-plane XML envelope (`<runtime event=...>`) | `ext/toolhost.FormatControlEventAttrs` (or `runtime.FormatControlEvent`) |
+| Tool JSON schemas & parameter names | `ext/toolschema` (`FS`, `Shell`, `PTY`, `Subagent`, `Web`) |
+| Compaction cut, ephemeral filtering, CAS blob hydration & replay | `trace.Log.Project` / `trace.ProjectWithBlobStrings` |
+| Atomic file write (`tmp -> Sync -> Close -> Rename`) in `trace` | `internal/trace.writeAtomicFile` |
+| Short random hex IDs | `trace.NewID()` |
+| Software version string (build-injected via `-ldflags`) | `ext/toolhost.Version` (`-X relay/ext/toolhost.Version=...`) |
+| Official HTTP/SSE model provider adapters (`anthropic`, `openai_chat`, `openai_responses`) | `ext/provider` (`NewClient`, `NewClientFromProfileDir`, `WithTransport`, `WithHTTPClient`) |
+| Embedded Go turn loop, `Retry-After` backoff, `compact_retry`, reset fence, crash abort | `ext/driver` (`Driver`, `AbortPendingTools`, `RetryDelay`, `SleepContext`, `IsContextOverflow`) |
+| Read-only session/blob inspection, profile-drift sentinel & cross-model fork | `pkg/relay` (`Header`, `ActivePath`, `ReadBlob`, `Fork`, `ErrProfileMismatch`, `StreamProvider`) |
 
-### 文档类型
+## Repro-First Bug Fixing
 
-| 文档 | 用途 |
-|------|------|
-| 本文档（AGENTS.md） | 项目入口地图 |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | 编码/Commit/文档/测试规范 |
-| [CHANGELOG.md](CHANGELOG.md) | 版本变更记录（Keep a Changelog） |
-| [docs/vision.md](docs/vision.md) | 全局顶层愿景：业务目标、用户范围、长期理想形态（有 frontmatter） |
-| [docs/spec/](docs/spec/) | Spec：需求规格。用户故事、模块划分、数据模型、术语表 |
-| [docs/interface/](docs/interface/) | 接口定义：入参/出参/错误码。适用有 API 时 |
-| [docs/ac/](docs/ac/) | 验收标准（AC）：正常/边界/异常/失败四场景。测试唯一权威依据 |
-| [docs/adr/](docs/adr/) | 架构决策记录：技术选型、方案对比、取舍 |
-| [docs/plans/](docs/plans/) | 执行容器：对应一个 Git 分支，内含多个最小执行单元（Plan + Report 成对） |
-| [docs/backlog.md](docs/backlog.md) | 工程需求池：DESIGN 迭代候选的唯一来源（无 frontmatter） |
-| [docs/design/](docs/design/) | 接入前的设计文档（保留）：详细机制设计的权威参考，被 Spec/ADR 引用 |
-| [docs/README.md](docs/README.md) | 子目录索引 + **当前系统状态** |
-| 各级 README.md | 该目录的索引和状态说明 |
+For any bug or edge case:
+1. Write a real counterexample test under `tests/` that **fails first** against the unpatched code (no tautological/always-green tests).
+2. Fix the root cause.
+3. Verify the test passes under `-race`.
 
-### 文档目录结构
+## Proportionally Fair Pareto Optimization Protocol (`P = (L, T, S)`)
 
+When optimizing kernel or runtime architecture, never rely on subjective scoring—close the loop against hard, automated measurements:
+
+- **Physical Coordinates `P = (L, T, S)`**:
+  - **Description Length `L`**: Non-blank, non-comment SLOC, `gzip -9` bytes, AST size (`tools/pareto-l`), and cross-package API count of `internal/{kernel,trace,profile}` + `pkg/relay` (Kolmogorov proxy).
+  - **Time `T`**: Latency (`ns/op`) across multi-scale benchmarks (`N = 10^2, 10^4, 10^6`).
+  - **Space `S`**: Heap allocations (`B/op`) and disk/IO bytes across `N = 10^2, 10^4, 10^6`.
+- **Prior-Free Proportionally Fair Utility**:
+  $$\Delta U = \ln\frac{L_0}{L} + \ln\frac{T_0}{T} + \ln\frac{S_0}{S}$$
+  Keep a change **only** when all tests pass, immutable test locks hold, and it either strictly advances the Pareto frontier or achieves $\Delta U > 0$; otherwise `git checkout -- .` and try another path.
+- **Three Automated Gates**:
+  1. **Complexity Ratchet (`make guard`)**: Enforces Layer 0 `L_sloc <= $(L0_MAX_SLOC)` and `L_api_cross <= $(L0_MAX_API_CROSS)` alongside single-source protocol invariants.
+  2. **Immutable Test Lock (`make test-lock`)**: During an optimization loop, `git diff --name-only -- tests/` MUST be empty (never weaken or delete tests to game `L`, `T`, or `S`).
+  3. **Multi-Scale Asymptotic Gate (`make pareto`)**: Benchmarks MUST cover `N = 10^2`, `10^4`, and `10^6` to expose true asymptotic $O(1)$ vs $O(N)$ behavior.
+
+## Layer-Gated Verification Matrix
+
+Before committing any change, run the gates for every layer touched (plus Global Guards):
+
+### Global Guards (Always Required)
+```bash
+make guard   # zero require, test layout, zero os/exec & net/http in L0, single-source invariants, L0 Pareto ratchet
+make vet     # go vet ./...
 ```
-项目根目录
-├── AGENTS.md
-├── CONTRIBUTING.md
-├── CHANGELOG.md
-├── docs/
-│   ├── README.md          # 索引 + 当前系统状态
-│   ├── vision.md
-│   ├── backlog.md
-│   ├── spec/              # Spec（含 README.md 索引）
-│   ├── interface/         # 接口定义（含 README.md 索引）
-│   ├── ac/                # 验收标准（含 README.md 索引）
-│   ├── adr/               # 架构决策记录（含 README.md 索引）
-│   ├── plans/             # 执行容器（含 README.md 索引）
-│   ├── design/            # 接入前设计文档（保留）
-│   └── plan/              # 接入前计划文档（保留）
-├── cmd/relay/             # CLI 入口
-├── internal/              # kernel 各包
-└── agents/                # agent profile 定义
-```
+
+### Layer 0 (`internal/kernel/`, `internal/trace/`, `internal/profile/`) & `pkg/relay/`
+1. `make guard vet`
+2. Full black-box race suite & fuzzers: `make test fuzz`
+3. Long-tail & multi-scale benchmarks: `make bench` and `make pareto`
+4. **TLA+ Formal Verification**: Whenever changing worker state transitions, mailbox draining, `HEAD`/branch minting, compaction cuts, or crash recovery, update `docs/spec/kernel.tla` / `kernel.cfg` and run `make tlc` (0 invariant violations required).
+
+### Layer 1 (`ext/provider/`, `ext/driver/`, `ext/runtime/`, `ext/chat/`, `ext/compiler/`, `cmd/relay/`)
+1. `make guard vet test`
+2. Add or verify end-to-end coverage under `tests/` for provider streaming, tool dispatch, cancellation, or session replay.
+
+### Layer 2 (`ext/relay-*`: `relay-tool-shell`, `relay-tool-fs`, `relay-tool-pty`, `relay-tool-subagent`, `relay-tool-web`, `relay-compact`, `relay-mcp`, `relay-acp`)
+1. `make guard vet test`
+2. Build all binaries (`make build build-ext`) and verify cross-compilation (`make cross-check` for `linux/amd64`, `darwin/arm64`, `windows/amd64`) so OS-specific files (`*_linux.go`, `*_darwin.go`, `*_other.go`) never drift.
+3. Run subprocess end-to-end tests covering the modified extension (e.g. `session/load` + large `BlobRef` hydration for `relay-acp`, 20 KB ANSI flood for `relay-tool-pty`).
+
+## Version Control & Release Contract
+
+- **Single-Source Software Version**: Never hardcode release versions in commands or extensions; read `ext/toolhost.Version` (defaults to `3.0.0-dev`, overridden at build time via `make build VERSION=v3.x.y` or `release.yml` `-ldflags "-X relay/ext/toolhost.Version=..."`).
+- **Decoupled Versioning (Software vs. Data Schemas)**:
+  - **Software releases** follow SemVer (`v3.MINOR.PATCH`); `pkg/relay` and `relay rpc` remain backward-compatible within `v3.x`.
+  - **On-disk schemas** (`EffectiveProfile` `manifest.json` `version: 3` and AHS v4 session `manifest.json` `version: 3`) are strictly decoupled from software releases — NEVER bump schema `version` for `v3.MINOR.PATCH` releases; increment only on breaking on-disk/fingerprint changes.
+- **Commits, Branches & Tags**:
+  - Use Conventional Commits: `feat|fix|refactor|test|docs|chore(scope): <summary>`.
+  - Keep one active trunk (`v3` until merged into `main`); treat historical branches (`v2`, `develop`, `align-design-docs`) as read-only archives.
+  - Before tagging `v3.x.y`, update `CHANGELOG.md` and pass `make guard vet test fuzz tlc cross-check`.
+- **Go Module Path**: `go.mod` currently uses `module relay` for local `replace` embedding (e.g. `tests/integration/external_pkg`, downstream hosts); if published for remote `go get`, the module path must adopt Go v2+ semantic import versioning (`.../relay/v3`).

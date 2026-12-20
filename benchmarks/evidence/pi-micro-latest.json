@@ -1,0 +1,123 @@
+{
+  "timestamp": "2026-12-19T20:21:55.836Z",
+  "pi_version": "0.73.1",
+  "worker_density": [
+    {
+      "workers": 1,
+      "wall_ms": 693.58,
+      "ready_p50_ms": 693.052,
+      "ready_p99_ms": 693.052,
+      "total_rss_mib": 145.74,
+      "avg_rss_mib": 145.74
+    },
+    {
+      "workers": 10,
+      "wall_ms": 4853.71,
+      "ready_p50_ms": 4639.595,
+      "ready_p99_ms": 4784.682,
+      "total_rss_mib": 1457.56,
+      "avg_rss_mib": 145.76
+    },
+    {
+      "workers": 25,
+      "wall_ms": 15457.82,
+      "ready_p50_ms": 15013.496,
+      "ready_p99_ms": 15298.978,
+      "total_rss_mib": 3555.77,
+      "avg_rss_mib": 142.23
+    },
+    {
+      "workers": 50,
+      "status": "timeout_gt_30s",
+      "wall_ms": null,
+      "ready_p50_ms": null,
+      "ready_p99_ms": null,
+      "total_rss_mib": null,
+      "avg_rss_mib": null
+    }
+  ],
+  "append_latency": [
+    {
+      "base_entries": 100,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.009,
+        "p95_ms": 0.015,
+        "p99_ms": 0.027,
+        "max_ms": 0.624,
+        "avg_ms": 0.01
+      }
+    },
+    {
+      "base_entries": 1000,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.007,
+        "p95_ms": 0.009,
+        "p99_ms": 0.016,
+        "max_ms": 0.585,
+        "avg_ms": 0.008
+      }
+    },
+    {
+      "base_entries": 10000,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.007,
+        "p95_ms": 0.01,
+        "p99_ms": 0.015,
+        "max_ms": 1.216,
+        "avg_ms": 0.008
+      }
+    }
+  ],
+  "mcts_fork_in_file": [
+    {
+      "forks": 100,
+      "entries_per_fork": 10,
+      "total_ms": 7.03,
+      "per_fork_ms": 0.07,
+      "base_bytes": 17355,
+      "delta_bytes": 166900,
+      "delta_bytes_per_fork": 1669
+    },
+    {
+      "forks": 1000,
+      "entries_per_fork": 10,
+      "total_ms": 77.31,
+      "per_fork_ms": 0.077,
+      "base_bytes": 17357,
+      "delta_bytes": 1678900,
+      "delta_bytes_per_fork": 1679
+    }
+  ],
+  "mcts_fork_standalone": [
+    {
+      "forks": 100,
+      "total_ms": 12.77,
+      "per_fork_ms": 0.128,
+      "base_bytes": 17354,
+      "delta_bytes": 927146,
+      "delta_bytes_per_fork": 9271
+    },
+    {
+      "forks": 1000,
+      "total_ms": 84.48,
+      "per_fork_ms": 0.084,
+      "base_bytes": 17356,
+      "delta_bytes": 9273946,
+      "delta_bytes_per_fork": 9274
+    }
+  ],
+  "deep_branch_tree": {
+    "depth": 20,
+    "entries_per_level": 5,
+    "total_entries": 100,
+    "disk_bytes": 17407,
+    "open_ms": 0.37,
+    "path_to_root_ms": 0.01,
+    "path_len": 101,
+    "checkout_root_ms": 0.001,
+    "checkout_tip_ms": 0
+  }
+}

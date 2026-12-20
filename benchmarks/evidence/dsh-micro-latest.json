@@ -1,0 +1,145 @@
+{
+  "timestamp": "2026-12-19T20:23:50.439Z",
+  "dsh_version": "0.3.0-rc.4",
+  "fork_scaling": [
+    {
+      "compression": "none",
+      "n": 100,
+      "fork_ms": 3.81,
+      "base_bytes": 19430,
+      "delta_bytes": 19461
+    },
+    {
+      "compression": "none",
+      "n": 10000,
+      "fork_ms": 81.2,
+      "base_bytes": 1986834,
+      "delta_bytes": 1986867
+    },
+    {
+      "compression": "none",
+      "n": 100000,
+      "fork_ms": 753.78,
+      "base_bytes": 20166836,
+      "delta_bytes": 20166870
+    },
+    {
+      "compression": "zstd",
+      "n": 100,
+      "fork_ms": 3.56,
+      "base_bytes": 815,
+      "delta_bytes": 832
+    },
+    {
+      "compression": "zstd",
+      "n": 10000,
+      "fork_ms": 98.9,
+      "base_bytes": 29702,
+      "delta_bytes": 28519
+    },
+    {
+      "compression": "zstd",
+      "n": 100000,
+      "fork_ms": 809.15,
+      "base_bytes": 310444,
+      "delta_bytes": 299106
+    }
+  ],
+  "append_latency": [
+    {
+      "base_entries": 100,
+      "compression": "none",
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.1,
+        "p95_ms": 0.187,
+        "p99_ms": 0.607,
+        "max_ms": 17.291,
+        "avg_ms": 0.136
+      }
+    },
+    {
+      "base_entries": 1000,
+      "compression": "none",
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.095,
+        "p95_ms": 0.109,
+        "p99_ms": 0.251,
+        "max_ms": 2.196,
+        "avg_ms": 0.101
+      }
+    },
+    {
+      "base_entries": 10000,
+      "compression": "none",
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.093,
+        "p95_ms": 0.103,
+        "p99_ms": 0.126,
+        "max_ms": 5.067,
+        "avg_ms": 0.101
+      }
+    }
+  ],
+  "mcts_fork_throughput": [
+    {
+      "forks": 100,
+      "entries_per_fork": 10,
+      "compression": "none",
+      "total_ms": 187.75,
+      "per_fork_ms": 1.878,
+      "base_bytes": 18324,
+      "delta_bytes": 2017490,
+      "delta_bytes_per_fork": 20175
+    },
+    {
+      "forks": 1000,
+      "entries_per_fork": 10,
+      "compression": "none",
+      "total_ms": 1827.38,
+      "per_fork_ms": 1.827,
+      "base_bytes": 18326,
+      "delta_bytes": 20187790,
+      "delta_bytes_per_fork": 20188
+    }
+  ],
+  "deep_branch_tree": {
+    "depth": 20,
+    "events_per_level": 5,
+    "compression": "none",
+    "total_chain_bytes": 210434,
+    "tip_event_count": 119,
+    "open_tip_ms": 2.428,
+    "fork_root_ms": 2.6,
+    "fork_tip_ms": 2.723
+  },
+  "worker_density": [
+    {
+      "workers": 1,
+      "wall_ms": 1183.92,
+      "ready_p50_ms": 1183.41,
+      "ready_p99_ms": 1183.41,
+      "total_rss_mib": 238.5,
+      "avg_rss_mib": 238.5
+    },
+    {
+      "workers": 10,
+      "wall_ms": 9877.11,
+      "ready_p50_ms": 9717.282,
+      "ready_p99_ms": 9803.526,
+      "total_rss_mib": 2339.1,
+      "avg_rss_mib": 233.91
+    },
+    {
+      "workers": 25,
+      "wall_ms": 28598.69,
+      "ready_p50_ms": 28061.924,
+      "ready_p99_ms": 28448.674,
+      "total_rss_mib": 5923.44,
+      "avg_rss_mib": 236.94
+    }
+  ],
+  "worker_density_mode": "dsh --profile acp (stdio JSON-RPC initialize)"
+}

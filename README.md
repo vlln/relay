@@ -1,177 +1,135 @@
-# relay
+<p align="center">
+  <img src="docs/assets/relay-logo.svg" alt="relay" width="520" />
+</p>
+<p align="center">
+  <img src="docs/assets/kpi-strip.svg" alt="0 deps, 7.7 MiB static, 1.2k-line core, TLA+ verified" width="560" />
+</p>
 
-relay is a minimal agent kernel for running agents defined by files.
+**relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Embed the **1.2k-line** WASM-ready Go core, or ship a single **~7.7 MiB** static binary (use `-tags no_ext` for a core-only build).
 
-An agent is a directory that declares its model, system prompt, tools, hooks, MCP
-servers, skills, and runtime components. relay materializes that directory
-into an effective profile, drives the model/tool loop, and records the
-session as an append-only trace.
+<p align="center">
+  <img src="docs/assets/bench-summary.svg" alt="relay vs fx, dsh, and pi: install size, 10^6 cold disk open, and branch fork bytes" width="100%" />
+</p>
 
-Relay is intentionally small. It does not load plugin code into the kernel and
-does not try to be a general agent framework. The kernel owns the stable loop,
-standard HTTP model protocols, and the process contracts for tools and hooks.
+## How it works
 
-## Status
+<p align="center">
+  <img src="docs/assets/primitives-dag.svg" alt="relay 4 core control verbs DAG" width="100%" />
+</p>
+<p align="center"><em>Every session change reduces to four verbs over a Git-style append-only branch DAG—<code>checkout</code> + <code>append</code> forks without copying history.</em></p>
 
-relay is experimental, but usable for local agent development and kernel
-experiments. The current implementation includes the single `relay` runtime,
-file-based agent profiles, standard HTTP model protocol adapters, external
-tool runtimes, hooks, skills, MCP wiring, session traces, branch/navigation
-events, a basic command-line surface, and container images.
+<details>
+<summary>Time-travel branching diagram</summary>
+<p align="center">
+  <img src="docs/assets/branching.svg" alt="Time-travel branching DAG with zero-copy fork" width="100%" />
+</p>
+</details>
 
-The project is still moving quickly. The design intent is more stable than the
-surface syntax, so agent profile details should be checked against
-[docs/design](docs/design/README.md) when building anything long-lived.
+## Quick start
 
-## Why Relay
-
-Most agent tools start from a different product shape. Claude Code is first a
-terminal product for humans. LangChain is a broad framework that tries to cover
-many agent application patterns. Relay focuses on one narrower thing: run a
-single file-defined agent loop well.
-
-That choice keeps the kernel closer to an operating-system kernel than an
-application framework. The kernel knows how to load a contract, call a model,
-run tools, apply hooks, compact context, and persist the trace. It does not need
-to know whether a tool is written in Go, Python, Bash, or Node, and it does not
-own provider routing, credentials, or broad provider-native API ecosystems.
-
-This makes Relay useful when you want a small, inspectable runtime where agent
-capabilities are data and process contracts, not embedded framework code.
-
-## Quick Start
-
-Build everything and run a local smoke test:
+**Prerequisites:** Go `1.26.1+` (matching `go.mod`; zero third-party module dependencies). Optional: Java and `tla2tools.jar` for `make tlc`.
 
 ```bash
-git clone https://github.com/<owner>/relay.git
-cd relay
-make quickstart
+make build build-ext
+./relay build --src examples/profiles/coding --out ./my-agent.profile --context ./AGENTS.md # or freehand, pty, readonly
+./relay chat --profile ./my-agent.profile --session ./sess -p "Summarize README.md"
 ```
 
-`make quickstart` uses a temporary `RELAY_HOME`, installs the profiles from
-`./agents`, and runs the `base` agent with a development model target. It does
-not require an API key. You should see `You said: hello relay`.
+<p align="center">
+  <img src="docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
+</p>
+<p align="center"><em>Tool call, <code>/checkout</code>, and fork in <code>relay chat</code> (local SSE mock).</em></p>
 
-For a real model, configure `$RELAY_HOME/models/registry.json` or point
-`RELAY_MODEL_REGISTRY` at a registry file, then run an agent from your
-`$RELAY_HOME/agents` directory. The model runtime contract is documented in
-[Model Runtime](docs/design/06-model-runtime.md).
-
-## Running Agents
-
-Relay looks for agents under `$RELAY_HOME/agents` and project-local
-`.relay/agents` directories. This repository ships built-in profiles in
-`./agents`; install them into your own Relay home before running them:
+<details>
+<summary>More modes (RPC, MCP, ACP, verify)</summary>
 
 ```bash
-mkdir -p "${RELAY_HOME:-$HOME/.relay}/agents"
-cp -R agents/* "${RELAY_HOME:-$HOME/.relay}/agents/"
+./relay rpc --profile ./my-agent.profile --session ./sess
+./bin/relay-mcp --list-tools -- npx -y @modelcontextprotocol/server-filesystem .
+./bin/relay-acp --relay ./relay --profile ./my-agent.profile
+./relay verify --session ./sess --profile ./my-agent.profile
+```
+</details>
+
+### Embed in Go
+
+```go
+drv, _, err := driver.Open(driver.OpenOptions{
+	Profile:  prof,
+	Provider: prov, // Anthropic, OpenAI, or custom StreamProvider
+	Tool:     executeTool,
+})
+res, err := drv.Prompt(ctx, "Summarize README.md")
+_, _, _ = drv.Checkout(earlierEntryID)
 ```
 
-A typical agent contains an `agent.json`, `model.json`, ordered
-`SYSTEM.d/*.md` prompt fragments, and optional components for tools, hooks, MCP
-servers, and skills.
+## Benchmarks
 
-Local development profiles commonly use these agents:
+<p align="center">
+  <img src="docs/assets/bench-startup-footprint.svg" alt="CLI startup and total installed footprint" width="100%" />
+</p>
+<p align="center"><em>CLI <code>--version</code> latency and total install size including runtime. Lower is better.</em></p>
 
-| Agent | Purpose |
-|---|---|
-| `base` | Coding agent with pi-aligned tools: `read`, `write`, `edit`, and `bash`. |
-| `pty` | PTY-oriented agent with `pty_exec`, `pty_wait`, `pty_fork`, and `pty_list`. |
+<p align="center">
+  <img src="docs/assets/bench-scaling.svg" alt="Session open scaling from 10^2 to 10^6 events" width="100%" />
+</p>
+<p align="center"><em>Cold disk open latency after page-cache eviction (log-log). <code>relay (tail=50)</code> stops at the latest summary snapshot; <code>relay (full)</code> reads all events.</em></p>
 
-The common CLI shapes are:
+| Metric | `relay` | [`fx`](https://github.com/vercel-labs/fx) | [`dsh`](https://github.com/deepseek-ai/deepseek-harness) | [`pi`](https://github.com/earendil-works/pi) |
+| --- | ---: | ---: | ---: | ---: |
+| Packaging | Static binary, `0` deps | Static binary, `0` deps | Node + `737` pkgs | Node + `196` pkgs |
+| Install size (w/ runtime) | **7.7 MiB** (`1` file) | 17.6 MiB (`1` file) | 827 MiB (`43k` files) | 263 MiB (`20k` files) |
+| CLI `--version` | 1.9 ms | **0.3 ms** | 105 ms | 613 ms |
+| `10⁶` cold disk open | **0.3 ms** (summary) | 0.5 ms (`fx sessions`) | 4.9 s (`zstd` full) | timeout (`> 60 s`) |
+| `10⁶` branch / fork | **9.4 ms** / `335 B` | `10⁵`: 592 ms / `18 MiB` | `10⁵`: 754 ms / `19 MiB` | `10⁵`: 1.0 s / `42 MiB` |
+| `10k` crash-cut repair | **auto-repaired** | auto-repaired (copy) | auto-repaired | lost append |
 
-| Command | Use |
-|---|---|
-| `./relay --agent base -p "..."` | Run one prompt and print the final answer. |
-| `./relay --agent base` | Start a basic interactive session. |
-| `./relay --continue -p "..."` | Continue the most recent session. |
-| `./relay --mode stream-json --agent base "..."` | Emit structured JSON events for another UI or process. |
+<details>
+<summary>Micro-benchmarks (concurrency, append, MCTS forks, deep tree)</summary>
 
-The full CLI contract is in [CLI](docs/design/14-cli.md).
+| Micro-benchmark | `relay` | `fx` | `dsh` | `pi` |
+| --- | ---: | ---: | ---: | ---: |
+| Concurrent workers (RSS/w) | 50: 62 ms · `6.9 MiB` | 50: 64 ms · **`6.0 MiB`** | 25: 28.6 s · `237 MiB` *(acp)* | 25: 15.5 s · `142 MiB` *(50: timeout)* |
+| Append `10k` base (p50 / p99) | **2 / 7 µs** | `13 / 22 µs` *(fmt)* | `93 / 126 µs` | `7 / 15 µs` |
+| `1,000` MCTS forks (×10 writes) | 126 ms / `1.7 KiB` | 2.3 s / `18.3 KiB` | 1.8 s / `19.7 KiB` | **77 ms** / `1.6 KiB` *(in-mem ptr)* |
+| Deep tree (`20` levels) | `0.4 ms` open · **10 µs** walk | `223 KiB` · `1.1 ms` | `206 KiB` · `2.4 ms` | `0.4 ms` open · `10 µs` walk |
+</details>
 
-## Creating An Agent
+*Full methodology, exact decimals, and raw JSON: [`REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json) · [`deep-tree-latest.json`](benchmarks/evidence/deep-tree-latest.json) · [`live-api-latest.json`](benchmarks/evidence/live-api-latest.json) · [`fx`](benchmarks/evidence/fx-micro-latest.json) · [`dsh`](benchmarks/evidence/dsh-micro-latest.json) · [`pi`](benchmarks/evidence/pi-micro-latest.json).*
 
-The easiest starting point is to copy one of the built-in profiles from
-`./agents` into your Relay home and edit it there. Use `base` for a simple
-coding agent with file and shell tools, or `pty` when you specifically want the
-PTY tool contract.
+## Why relay
 
-Tools, hooks, MCP servers, and skills are added by declaring components in the
-profile. Relay materializes those files into an effective profile before the
-session starts. The original profile remains the source contract; the effective
-profile is the runnable, fingerprinted result.
+| Property | How it works |
+| --- | --- |
+| **Branch DAG** | Zero-copy forks from any point (`append`, `run`, `abort`, `checkout`) for rewind, MCTS, and RL sampling. |
+| **Deterministic core** | No disk, net, clock, or RNG in L0; identical history produces identical requests. |
+| **Declarative profiles** | Plain files (`manifest.json`, `system.md`, `AGENTS.md`, `skills/`)—incl. byte-exact [`pi` parity](examples/profiles/pi/README.md) (`ext/relay-tool-pi`). |
+| **Fast long sessions** | Backward scan stops at the latest summary snapshot for sub-ms startup on million-event logs. |
+| **Crash-safe & parallel** | Auto-repairs half-written lines on open; batches read-only tools in parallel. |
+| **Formally verified** | TLA+ (`kernel.tla`, `driver_policy.tla`), differential tests, **11 native Go fuzzers**, and `-race`. |
 
-For the full contract, read [Agent Profile](docs/design/02-agent-profile.md).
-For the materialization rules, read
-[Loading and Materialization](docs/design/03-loading-and-materialization.md).
-This repository also contains a project skill,
-[`create-relay-agent`](skills/create-relay-agent/SKILL.md), that teaches an
-agent how to create or update Relay agent profiles.
+## Architecture
 
-## How It Works
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="relay L2 L1 L0 architecture" width="100%" />
+</p>
+<p align="center"><em>Inward dependency flow: L0 is zero-dep and WASM-pure; L1 owns disk, HTTP, and execution; L2 dispatches all commands from one binary.</em></p>
 
-The runtime has four main boundaries.
+## Non-goals
 
-`relay` is the runtime process. It runs one agent, loads the profile, owns the
-session trace, projects context, invokes the runtime model, executes tools, applies
-hooks, and decides when to continue or stop a turn.
+- No TUI framework (`relay chat` is a minimal reference host).
+- No built-in permission UI (L1 exposes `ApprovalFunc`; UX belongs in L2).
+- No orchestration in L0 (routing, key pools, memory, and budgets live in L1/L2).
 
-`relay` also exposes a basic command-line surface for local use and an `rpc` /
-`stream-json` surface for external frontends such as TUI clients, brokers, or
-other agents.
+## Specs & verification
 
-Model aliases resolve through the runtime model registry. Each alias maps to a
-single HTTP target using one supported protocol: OpenAI Chat Completions,
-OpenAI Responses, or Anthropic Messages. Complex provider routing, key pools,
-fallback, and quota policy belong in an external LLM gateway.
+- Specs: [Kernel Model](docs/spec/01-kernel-model.md) · [Wire & Trace](docs/spec/02-wire-and-trace.md) · [Binary Layout](docs/spec/03-binary-and-ecosystem.md) · [Acceptance](docs/spec/04-acceptance-criteria.md)
+- Formal: [`kernel.tla`](docs/spec/kernel.tla) · [`KernelMutants.tla`](docs/spec/KernelMutants.tla) · [`KernelTrace.tla`](docs/spec/KernelTrace.tla) · [`driver_policy.tla`](docs/spec/driver_policy.tla) · [`tlc-latest.log`](docs/spec/tlc-latest.log) · [`store_diff_test.go`](tests/verification/store_diff_test.go)
+- Gate: `make guard vet test fuzz tlc cross-check`
 
-Tool and hook runtimes are external processes. They communicate with the kernel
-through JSONL contracts and keep implementation details outside the kernel.
+## Contributing, citation & license
 
-## Documentation
-
-The design documents are the source of truth for behavior and contracts:
-
-| Topic | Document |
-|---|---|
-| Core model | [What is Relay](docs/design/01-what-is-relay.md) |
-| Agent profiles | [Agent Profile](docs/design/02-agent-profile.md) |
-| Profile loading | [Loading and Materialization](docs/design/03-loading-and-materialization.md) |
-| Sessions | [Session and Trace](docs/design/04-session-and-trace.md) |
-| Core loop | [Execution Loop](docs/design/05-execution-loop.md) |
-| Model runtime | [Model Runtime](docs/design/06-model-runtime.md) |
-| Tools | [Tool](docs/design/07-tool.md) |
-| Hooks | [Hook](docs/design/08-hook.md) |
-| Skills | [Skill](docs/design/09-skill.md) |
-| IPC | [IPC](docs/design/10-ipc.md) |
-| CLI | [CLI](docs/design/14-cli.md) |
-
-## Development
-
-Common checks are available through the Makefile:
-
-```bash
-make test
-make vet
-make build
-make verify-container-build
-```
-
-The root module contains the relay runtime and standard HTTP model protocol
-adapters.
-
-CI runs tests, vet, builds, and container smoke tests on pull requests and
-pushes to `main`. Tag pushes matching `v*` publish container images to GHCR and
-build release archives for Linux, macOS, and Windows.
-
-## Project Boundary
-
-Relay keeps orchestration outside the kernel. Multi-agent workflows, hosted
-services, TUIs, and product-specific policies should drive the kernel as
-callers, not become kernel responsibilities.
-
-The kernel boundary is deliberately narrow: file-defined agent in, session trace
-out, model/tool loop in the middle. That constraint is what keeps the project
-small enough to understand and strict enough to evolve.
+- Contributing & issue reporting: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [GitHub Issues](https://github.com/Vlln/relay/issues)
+- Security reporting: [`SECURITY.md`](SECURITY.md)
+- Citation metadata: [`CITATION.cff`](CITATION.cff)
+- License: [MIT License](LICENSE)

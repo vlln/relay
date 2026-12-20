@@ -1,389 +1,483 @@
-// Command relay is the single-agent runtime process.
 package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
+	"syscall"
+	"time"
 
-	"relay/internal/contracts"
-	"relay/internal/profile"
-	"relay/internal/runtime"
-	"relay/internal/session"
+	cli "relay/ext/chat"
+	"relay/ext/compiler"
+	"relay/ext/toolhost"
+	"relay/internal/kernel"
+	"relay/ext/provider"
+	"relay/ext/rpc"
+	"relay/ext/store"
+	"relay/internal/trace"
 )
 
+
+var errUsage = errors.New("usage error")
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	if strings.TrimSpace(v) != "" {
+		*s = append(*s, v)
+	}
+	return nil
+}
+
 func main() {
-	os.Exit(run())
-}
-
-func run() int {
-	flags := flag.NewFlagSet(os.Args[0], flag.ContinueOnError)
-	flags.SetOutput(os.Stderr)
-	agentName := flags.String("agent", "", "Agent profile name under ~/.relay/agents/")
-	sessionAlias := flags.String("session", "", "Session ID to resume or create")
-	mode := flags.String("mode", "interactive", "Mode (interactive, print, stream-json, rpc)")
-	resumeMode := flags.Bool("resume", false, "Resume the most recent session")
-	resumeShort := flags.Bool("r", false, "Resume the most recent session")
-	continueMode := flags.Bool("continue", false, "Continue the most recent session")
-	continueShort := flags.Bool("c", false, "Continue the most recent session")
-	forkSession := flags.String("fork", "", "Fork the specified session and continue the new session")
-	noSession := flags.Bool("no-session", false, "Use a temporary session directory and delete it on exit")
-	sessionName := flags.String("name", "", "Human-readable session name")
-	includePartial := flags.Bool("include-partial-messages", false, "Include partial model messages in stream-json output")
-	printMode := flags.Bool("p", false, "Single-turn print mode")
-
-	flags.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: relay [options] [prompt]\n\nrelay runs one file-defined agent and can expose its kernel ingress/egress protocol over stdio.\n\nOptions:\n")
-		flags.PrintDefaults()
+	if dispatchMulticall() {
+		return
 	}
-
-	if err := flags.Parse(os.Args[1:]); err != nil {
-		reportError(err)
-		return 1
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
 	}
-	if *printMode {
-		*mode = "print"
-	}
-	switch *mode {
-	case "interactive", "print", "stream-json", "rpc":
+	var err error
+	switch os.Args[1] {
+	case "rpc":
+		err = cmdRPC(os.Args[2:])
+	case "build":
+		err = cmdBuild(os.Args[2:])
+	case "fork":
+		err = cmdFork(os.Args[2:])
+	case "project":
+		err = cmdProject(os.Args[2:])
+	case "verify":
+		err = cmdVerify(os.Args[2:])
+	case "chat":
+		err = cmdChat(os.Args[2:])
+	case "version", "--version", "-v":
+		fmt.Printf("relay %s\n", toolhost.Version)
+		return
+	case "help", "--help", "-h":
+		usage()
+		return
 	default:
-		reportError(fmt.Errorf("unsupported mode %q", *mode))
-		return 1
+		usage()
+		os.Exit(2)
 	}
-	positionalPrompt := strings.TrimSpace(strings.Join(flags.Args(), " "))
-	if *mode == "rpc" && positionalPrompt != "" {
-		reportError(fmt.Errorf("rpc mode does not accept positional prompts"))
-		return 1
-	}
-	if *mode == "print" || *mode == "stream-json" {
-		var err error
-		positionalPrompt, err = singleTurnPrompt(*mode, positionalPrompt)
-		if err != nil {
-			reportError(err)
-			return 1
-		}
-	}
-	relayHome := os.Getenv("RELAY_HOME")
-	if relayHome == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			reportError(fmt.Errorf("cannot determine home directory: %w", err))
-			return 1
-		}
-		relayHome = home + "/.relay"
-	}
-
-	cwd, err := os.Getwd()
 	if err != nil {
-		reportError(fmt.Errorf("cannot determine working directory: %w", err))
-		return 1
-	}
-	scopeSearchPath := profile.DefaultScopeSearchPath(cwd, relayHome)
-	effectiveRoot := relayHome + "/.cache/effective-profiles"
-	_ = os.Setenv("RELAY_EFFECTIVE_PROFILE_ROOT", effectiveRoot)
-	sessionsRoot := relayHome + "/sessions"
-
-	var profilePath string
-	var sessionPath string
-
-	// Resolve session: RELAY_SESSION_ID env > --session flag > new UUID
-	resumeSessionID := os.Getenv("RELAY_SESSION_ID")
-	if resumeSessionID == "" {
-		resumeSessionID = *sessionAlias
-	}
-	if resumeSessionID == "" && (*continueMode || *continueShort || *resumeMode || *resumeShort) {
-		latest, err := latestSessionID(sessionsRoot)
-		if err != nil {
-			reportError(err)
-			return 1
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
 		}
-		resumeSessionID = latest
-	}
-	if strings.TrimSpace(*forkSession) != "" {
-		resumeSessionID = strings.TrimSpace(*forkSession)
-	}
-	if strings.TrimSpace(resumeSessionID) != "" {
-		resolved, err := resolveSessionID(sessionsRoot, resumeSessionID)
-		if err != nil {
-			reportError(err)
-			return 1
+		fmt.Fprintf(os.Stderr, "relay: %v\n", err)
+		if errors.Is(err, errUsage) {
+			os.Exit(2)
 		}
-		resumeSessionID = resolved
-	}
-	if *noSession && resumeSessionID != "" {
-		reportError(fmt.Errorf("--no-session cannot be combined with session resume, continue, or fork"))
-		return 1
-	}
-
-	if resumeSessionID != "" {
-		// Try to resume existing session
-		candidateSessionPath := sessionsRoot + "/" + resumeSessionID
-		if !sessionExists(candidateSessionPath) {
-			if *agentName == "" {
-				reportError(fmt.Errorf("session %s does not exist; use --agent to create", resumeSessionID))
-				return 1
-			}
-		} else {
-			sessionPath = candidateSessionPath
-		}
-	}
-
-	if sessionPath == "" {
-		if *agentName == "" {
-			reportError(fmt.Errorf("--agent is required to create a new session"))
-			return 1
-		}
-
-		var err error
-		profilePath, err = profile.MaterializeEffectiveProfileFromScope(*agentName, scopeSearchPath, effectiveRoot)
-		if err != nil {
-			reportError(fmt.Errorf("failed to load agent profile: %w", err))
-			return 1
-		}
-
-		if *noSession {
-			tmpSessionDir, err := os.MkdirTemp("", "relay-session-*")
-			if err != nil {
-				reportError(fmt.Errorf("failed to create temporary session: %w", err))
-				return 1
-			}
-			defer os.RemoveAll(tmpSessionDir)
-			sessionPath = tmpSessionDir
-		} else if resumeSessionID == "" {
-			resumeSessionID = runtime.NewUUID()
-			sessionPath = sessionsRoot + "/" + resumeSessionID
-		} else {
-			sessionPath = sessionsRoot + "/" + resumeSessionID
-		}
-	}
-
-	engine, err := session.NewKernelEngine(profilePath, sessionPath)
-	if err != nil {
-		reportError(fmt.Errorf("failed to create kernel engine: %w", err))
-		return 1
-	}
-	defer func() {
-		engine.Close()
-	}()
-
-	if strings.TrimSpace(*forkSession) != "" {
-		result, err := engine.ForkSession("")
-		if err != nil {
-			reportError(fmt.Errorf("failed to fork session: %w", err))
-			return 1
-		}
-		engine.Close()
-		engine, err = session.NewKernelEngine("", result.NewSessionDir)
-		if err != nil {
-			reportError(fmt.Errorf("failed to open forked session: %w", err))
-			return 1
-		}
-	}
-
-	if err := engine.Init(); err != nil {
-		reportError(fmt.Errorf("failed to initialize kernel engine: %w", err))
-		return 1
-	}
-	if strings.TrimSpace(*sessionName) != "" {
-		if _, err := engine.EventLog.SetName(*sessionName); err != nil {
-			reportError(fmt.Errorf("failed to set session name: %w", err))
-			return 1
-		}
-	}
-
-	egress := egressForMode(*mode, *includePartial)
-	input, err := ingressInputForMode(*mode, positionalPrompt)
-	if err != nil {
-		reportError(err)
-		return 1
-	}
-	if input == nil {
-		engine.RunStdinWorkerLoopJSON(egress)
-	} else {
-		engine.RunIngressEventLoop(egress, input)
-	}
-	return 0
-}
-
-func egressForMode(mode string, includePartial bool) interface {
-	OnEvent(map[string]any)
-	Flush()
-} {
-	switch mode {
-	case "interactive", "print":
-		return &runtime.TextEgressSink{}
-	default:
-		return runtime.NewStreamJsonEgressSink(includePartial)
+		os.Exit(1)
 	}
 }
 
-func ingressInputForMode(mode string, positionalPrompt string) (<-chan session.IngressResult, error) {
-	if mode == "rpc" {
-		return nil, nil
+func usage() {
+	fmt.Fprintln(os.Stderr, `usage: relay <command> [flags]
+
+Commands:
+  rpc      Run pure Layer 0 Core JSONL RPC microkernel (--profile, --session)
+  chat     Run coding agent CLI ([--profile], [--model], [--session|-c], [--cwd], [-p/--prompt])
+  build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills, --tool-sets)
+  fork     Fork a session trace to a new profile (--from, --to, --profile, --at)
+  project  Project a trace to ModelRequest or dataset JSONL (--profile, --session, --mode)
+  verify   Verify offline integrity of a session trace and CAS blobs (--session, [--profile])
+  version  Print relay version`)
+}
+
+func cmdRPC(args []string) error {
+	fs := flag.NewFlagSet("rpc", flag.ContinueOnError)
+	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
+	sessionDir := fs.String("session", "", "session directory")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
-	if mode == "print" || mode == "stream-json" {
-		input := make(chan session.IngressResult, 1)
-		input <- session.IngressResult{Event: &contracts.IngressEvent{
-			Type:    contracts.IngressTypePrompt,
-			Content: positionalPrompt,
-		}}
-		close(input)
-		return input, nil
+	if *profileDir == "" || *sessionDir == "" {
+		return fmt.Errorf("%w: rpc requires --profile and --session", errUsage)
 	}
 
-	originalStdin := os.Stdin
-	input := make(chan session.IngressResult, 16)
+	prof, err := store.LoadProfile(*profileDir)
+	if err != nil {
+		return err
+	}
+	sessionID := filepath.Base(*sessionDir)
+	log, err := store.OpenOrCreate(*sessionDir, sessionID, prof.Fingerprint)
+	if err != nil {
+		return err
+	}
+	prov := provider.NewClient(prof)
+	sink := rpc.NewJSONLSink(os.Stdout)
+	k := kernel.New(prof, log, prov, sink)
+	defer k.Close()
 
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		defer close(input)
-
-		switch mode {
-		case "interactive":
-			if strings.TrimSpace(positionalPrompt) != "" {
-				input <- session.IngressResult{Event: &contracts.IngressEvent{
-					Type:    contracts.IngressTypePrompt,
-					Content: positionalPrompt,
-				}}
+		if sig, ok := <-sigCh; ok {
+			k.Abort()
+			k.WaitIdle()
+			k.Close()
+			code := 130
+			if sig == syscall.SIGTERM {
+				code = 143
 			}
-			scanner := bufio.NewScanner(originalStdin)
-			for scanner.Scan() {
-				line := strings.TrimSpace(scanner.Text())
-				if line == "" || line == "/steer" {
-					continue
-				}
-				frameType := "prompt"
-				if strings.HasPrefix(line, "/steer ") {
-					line = strings.TrimSpace(strings.TrimPrefix(line, "/steer "))
-					if line == "" {
-						continue
-					}
-					frameType = "steer"
-				}
-				input <- session.IngressResult{Event: &contracts.IngressEvent{
-					Type:    frameType,
-					Content: line,
-				}}
-			}
-			if err := scanner.Err(); err != nil {
-				input <- session.IngressResult{Err: err}
-			}
+			os.Exit(code)
 		}
 	}()
+	defer signal.Stop(sigCh)
 
-	return input, nil
+	rpc.Serve(k, os.Stdin)
+	return nil
 }
 
-func singleTurnPrompt(mode string, positionalPrompt string) (string, error) {
-	prompt := positionalPrompt
-	if strings.TrimSpace(prompt) == "" {
-		data, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return "", err
-		}
-		prompt = strings.TrimSpace(string(data))
+func cmdBuild(args []string) error {
+	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	src := fs.String("src", "", "source profile directory")
+	out := fs.String("out", "", "output frozen EffectiveProfile directory")
+	var contextFiles stringSliceFlag
+	var skillsDirs stringSliceFlag
+	var toolSets stringSliceFlag
+	fs.Var(&contextFiles, "context", "repeatable project context file (e.g. --context AGENTS.md)")
+	fs.Var(&skillsDirs, "skills", "repeatable skills directory containing <name>/SKILL.md")
+	fs.Var(&toolSets, "tool-sets", "repeatable or comma-separated built-in tool sets (fs,shell,pty)")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
-	if strings.TrimSpace(prompt) == "" {
-		return "", fmt.Errorf("%s mode requires a non-empty prompt", mode)
+	if *src == "" || *out == "" {
+		return fmt.Errorf("%w: build requires --src and --out", errUsage)
 	}
-	return prompt, nil
-}
-
-func sessionExists(sessionPath string) bool {
-	if _, err := os.Stat(sessionPath + "/session.json"); err == nil {
-		return true
-	}
-	return false
-}
-
-func latestSessionID(sessionsRoot string) (string, error) {
-	entries, err := os.ReadDir(sessionsRoot)
-	if err != nil {
-		return "", fmt.Errorf("cannot list sessions: %w", err)
-	}
-	type candidate struct {
-		id      string
-		modTime int64
-	}
-	var candidates []candidate
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		id := entry.Name()
-		sessionDir := filepath.Join(sessionsRoot, id)
-		if !sessionExists(sessionDir) {
-			continue
-		}
-		modTime := sessionModTime(sessionDir)
-		candidates = append(candidates, candidate{id: id, modTime: modTime})
-	}
-	if len(candidates) == 0 {
-		return "", fmt.Errorf("no sessions found")
-	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].modTime == candidates[j].modTime {
-			return candidates[i].id > candidates[j].id
-		}
-		return candidates[i].modTime > candidates[j].modTime
+	res, err := compiler.BuildWithOptions(*src, *out, compiler.BuildOptions{
+		ContextFiles: contextFiles,
+		SkillsDirs:   skillsDirs,
+		ToolSets:     toolSets,
 	})
-	return candidates[0].id, nil
-}
-
-func resolveSessionID(sessionsRoot string, selector string) (string, error) {
-	selector = strings.TrimSpace(selector)
-	if selector == "" {
-		return "", nil
-	}
-	if sessionExists(filepath.Join(sessionsRoot, selector)) {
-		return selector, nil
-	}
-	entries, err := os.ReadDir(sessionsRoot)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return selector, nil
-		}
-		return "", fmt.Errorf("cannot list sessions: %w", err)
+		return err
 	}
-	var matches []string
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		id := entry.Name()
-		if !strings.HasPrefix(id, selector) {
-			continue
-		}
-		if !sessionExists(filepath.Join(sessionsRoot, id)) {
-			continue
-		}
-		matches = append(matches, id)
+	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+func cmdFork(args []string) error {
+	fs := flag.NewFlagSet("fork", flag.ContinueOnError)
+	src := fs.String("from", "", "source session directory")
+	dst := fs.String("to", "", "destination session directory")
+	entryID := fs.String("at", "", "optional source entry id (defaults to active leaf)")
+	newProfile := fs.String("profile", "", "target frozen EffectiveProfile directory")
+	stripThinking := fs.Bool("strip-thinking-signatures", true, "strip encrypted thinking signatures at fork boundary")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
-	switch len(matches) {
-	case 0:
-		return selector, nil
-	case 1:
-		return matches[0], nil
+	if *src == "" || *dst == "" || *newProfile == "" {
+		return fmt.Errorf("%w: fork requires --from, --to, and --profile", errUsage)
+	}
+	res, err := store.Fork(*src, *dst, *entryID, *newProfile, *stripThinking)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(res)
+}
+
+func cmdChat(args []string) error {
+	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
+	profileDir := fs.String("profile", "", "optional frozen EffectiveProfile directory (auto-compiled if omitted)")
+	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
+	sessionDir := fs.String("session", "", "session directory")
+	var cont bool
+	fs.BoolVar(&cont, "c", false, "continue most recent session in .relay/sessions")
+	fs.BoolVar(&cont, "continue", false, "continue most recent session in .relay/sessions")
+	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
+	workDir := fs.String("cwd", "", "optional working directory for built-in local tools")
+	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for local tools")
+	maxRetries := fs.Int("max-retries", 3, "max retries for retryable provider errors (<0 disables)")
+	compactAt := fs.Int("compact-at", 0, "input token threshold for relay-compact (0 disables)")
+	keepSteps := fs.Int("keep-steps", 4, "recent assistant steps kept after compaction")
+	approveMode := fs.String("approve", "auto", "tool approval policy: auto | ask")
+	var prompt string
+	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit")
+	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	baseDir := *workDir
+	if baseDir == "" {
+		baseDir = "."
+	}
+	if *sessionDir == "" {
+		sessionsRoot := filepath.Join(baseDir, ".relay", "sessions")
+		if cont {
+			latest, err := compiler.LatestSession(sessionsRoot)
+			if err != nil {
+				return err
+			}
+			*sessionDir = latest
+		} else {
+			*sessionDir = filepath.Join(sessionsRoot, time.Now().Format("20060102-150405"))
+		}
+	}
+	var sessFP string
+	if cont {
+		if log, err := store.Open(*sessionDir); err == nil {
+			sessFP = log.Header().ProfileFingerprint
+			_ = log.Close()
+		}
+	}
+	if *profileDir == "" && sessFP != "" && *modelSpec == "" {
+		cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(sessFP))
+		if p, err := store.LoadProfile(cand); err == nil && p.Fingerprint == sessFP {
+			absCand, _ := filepath.Abs(cand)
+			*profileDir = absCand
+		}
+	}
+	if *profileDir == "" {
+		res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: baseDir, ModelSpec: *modelSpec})
+		if err != nil {
+			return err
+		}
+		*profileDir = res.OutDir
+	}
+	if sessFP != "" {
+		if targetProf, err := store.LoadProfile(*profileDir); err == nil && targetProf.Fingerprint != sessFP {
+			forkedSess := filepath.Join(filepath.Dir(*sessionDir), time.Now().Format("20060102-150405.000")+"-model")
+			if _, ferr := store.Fork(*sessionDir, forkedSess, "", *profileDir, true); ferr != nil {
+				return fmt.Errorf("fork continued session for new profile: %w", ferr)
+			}
+			fmt.Fprintf(os.Stderr, "[chat] forked session=%s for updated profile\n", forkedSess)
+			*sessionDir = forkedSess
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return cli.RunChat(cli.ChatConfig{
+		BinaryPath:           exe,
+		ProfileDir:           *profileDir,
+		SessionDir:           *sessionDir,
+		ToolsConfigPath:      *toolsCfg,
+		WorkDir:              *workDir,
+		ToolTimeout:          *toolTimeout,
+		MaxRetries:           *maxRetries,
+		CompactAtInputTokens: *compactAt,
+		KeepLastSteps:        *keepSteps,
+		ApproveMode:          *approveMode,
+		Prompt:               prompt,
+		In:                   os.Stdin,
+		Out:                  os.Stdout,
+		ErrOut:               os.Stderr,
+	})
+}
+
+func cmdProject(args []string) error {
+	fs := flag.NewFlagSet("project", flag.ContinueOnError)
+	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
+	sessionDir := fs.String("session", "", "session directory")
+	entryID := fs.String("at", "", "optional entry id (defaults to active leaf)")
+	mode := fs.String("mode", "request", "output mode: request | dataset")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if *profileDir == "" || *sessionDir == "" {
+		return fmt.Errorf("%w: project requires --profile and --session", errUsage)
+	}
+	prof, err := store.LoadProfile(*profileDir)
+	if err != nil {
+		return err
+	}
+	log, err := store.Open(*sessionDir)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	if hdr := log.Header(); hdr.ProfileFingerprint != "" && prof.Fingerprint != hdr.ProfileFingerprint {
+		return fmt.Errorf("profile fingerprint mismatch: profile=%s session=%s", prof.Fingerprint, hdr.ProfileFingerprint)
+	}
+	target := *entryID
+	if target == "" {
+		target = log.ActiveLeafID()
+	}
+	path := log.PathToRoot(target)
+	if target != "" && len(path) == 0 {
+		return fmt.Errorf("entry %q not found in session", target)
+	}
+	enc := json.NewEncoder(os.Stdout)
+	switch *mode {
+	case "request":
+		return enc.Encode(trace.Project(prof, path, log.ReadBlobStringCached))
+	case "dataset":
+		hdr := log.Header()
+		inherited := make(map[string]bool)
+		if hdr.ForkBoundary != nil && *hdr.ForkBoundary != "" {
+			for _, ent := range path {
+				inherited[ent.ID] = true
+				if ent.ID == *hdr.ForkBoundary {
+					break
+				}
+			}
+		}
+		for i, e := range path {
+			if e.Type == trace.TypeAction {
+				mask := 1
+				if inherited[e.ID] {
+					mask = 0
+				}
+				row := map[string]any{
+					"session_id":                 hdr.ID,
+					"entry_id":                   e.ID,
+					"profile_fingerprint":        hdr.ProfileFingerprint,
+					"parent_profile_fingerprint": hdr.ParentProfileFingerprint,
+					"loss_mask":                  mask,
+					"request":                    trace.Project(prof, path[:i], log.ReadBlobStringCached),
+					"action":                     e,
+				}
+				if err := enc.Encode(row); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	default:
-		sort.Strings(matches)
-		return "", fmt.Errorf("session prefix %q is ambiguous: %s", selector, strings.Join(matches, ", "))
+		return fmt.Errorf("%w: unsupported mode %q (want request or dataset)", errUsage, *mode)
 	}
 }
 
-func sessionModTime(sessionDir string) int64 {
-	for _, name := range []string{"session.json", "manifest.json"} {
-		info, err := os.Stat(filepath.Join(sessionDir, name))
-		if err == nil {
-			return info.ModTime().UnixNano()
+func cmdVerify(args []string) error {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	sessionDir := fs.String("session", "", "session directory")
+	profileDir := fs.String("profile", "", "optional EffectiveProfile directory to verify fingerprint")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if *sessionDir == "" {
+		return fmt.Errorf("%w: verify requires --session", errUsage)
+	}
+
+	l, err := store.Open(*sessionDir)
+	if err != nil {
+		return fmt.Errorf("open session: %w", err)
+	}
+	hdr := l.Header()
+	_ = l.Close()
+	if hdr.Type != trace.TypeSession || hdr.Version != 3 {
+		return fmt.Errorf("invalid session header: type=%q version=%d", hdr.Type, hdr.Version)
+	}
+	if _, ok := hdr.Branches[hdr.HEAD.Branch]; !ok {
+		return fmt.Errorf("HEAD branch %q missing from branches", hdr.HEAD.Branch)
+	}
+
+	profileVerified := false
+	if *profileDir != "" {
+		prof, err := store.LoadProfile(*profileDir)
+		if err != nil {
+			return fmt.Errorf("load profile: %w", err)
+		}
+		if prof.Fingerprint != hdr.ProfileFingerprint {
+			return fmt.Errorf("%w: session=%s profile=%s", trace.ErrProfileMismatch, hdr.ProfileFingerprint, prof.Fingerprint)
+		}
+		profileVerified = true
+	}
+
+	seenIDs := make(map[string]string)
+	referencedBlobs := make(map[string]int)
+	totalEntries := 0
+	for branch := range hdr.Branches {
+		recPath := filepath.Join(*sessionDir, "records", branch+".jsonl")
+		f, err := os.Open(recPath)
+		if err != nil {
+			return fmt.Errorf("open branch %q: %w", branch, err)
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+		lineNo := 0
+		for sc.Scan() {
+			lineNo++
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var ent trace.Entry
+			if err := json.Unmarshal(line, &ent); err != nil {
+				f.Close()
+				return fmt.Errorf("branch %s line %d: corrupt JSON: %w", branch, lineNo, err)
+			}
+			if ent.ID == "" || ent.Type == "" {
+				f.Close()
+				return fmt.Errorf("branch %s line %d: missing id or type", branch, lineNo)
+			}
+			if prev, dup := seenIDs[ent.ID]; dup {
+				f.Close()
+				return fmt.Errorf("duplicate entry id %q in branches %q and %q", ent.ID, prev, branch)
+			}
+			seenIDs[ent.ID] = branch
+			totalEntries++
+			for _, blk := range ent.Content {
+				if blk.BlobRef != nil {
+					referencedBlobs[blk.BlobRef.SHA256] = blk.BlobRef.ByteLength
+				}
+			}
+		}
+		if err := sc.Err(); err != nil {
+			f.Close()
+			return fmt.Errorf("scan branch %q: %w", branch, err)
+		}
+		f.Close()
+	}
+
+	// Verify all referenced blobs exist with matching size and SHA-256.
+	blobsDir := filepath.Join(*sessionDir, "blobs")
+	verifiedBlobs := make(map[string]bool)
+	verifyBlob := func(expectedHex string, expectedLen int) error {
+		if verifiedBlobs[expectedHex] {
+			return nil
+		}
+		raw, err := os.ReadFile(filepath.Join(blobsDir, "sha256-"+expectedHex))
+		if err != nil {
+			return fmt.Errorf("missing blob sha256-%s: %w", expectedHex, err)
+		}
+		if expectedLen >= 0 && len(raw) != expectedLen {
+			return fmt.Errorf("blob sha256-%s length mismatch: got %d want %d", expectedHex, len(raw), expectedLen)
+		}
+		sum := sha256.Sum256(raw)
+		if got := hex.EncodeToString(sum[:]); got != expectedHex {
+			return fmt.Errorf("blob sha256-%s corrupted: actual sha256=%s", expectedHex, got)
+		}
+		verifiedBlobs[expectedHex] = true
+		return nil
+	}
+	for hexDigest, wantLen := range referencedBlobs {
+		if err := verifyBlob(hexDigest, wantLen); err != nil {
+			return err
 		}
 	}
-	return 0
-}
+	// Also verify any on-disk sha256-* blobs against their filenames to catch silent bit-rot.
+	if entries, err := os.ReadDir(blobsDir); err == nil {
+		for _, de := range entries {
+			if de.IsDir() || !strings.HasPrefix(de.Name(), "sha256-") {
+				continue
+			}
+			hexDigest := strings.TrimPrefix(de.Name(), "sha256-")
+			if err := verifyBlob(hexDigest, -1); err != nil {
+				return err
+			}
+		}
+	}
 
-func reportError(err error) {
-	fmt.Fprintf(os.Stderr, `{"type":"error","message":%q}`+"\n", err.Error())
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"ok":               true,
+		"session_id":       hdr.ID,
+		"branches":         len(hdr.Branches),
+		"entries":          totalEntries,
+		"blobs":            len(verifiedBlobs),
+		"profile_verified": profileVerified,
+	})
 }

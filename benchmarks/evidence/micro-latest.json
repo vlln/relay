@@ -1,0 +1,102 @@
+{
+  "timestamp": "2026-12-19T19:45:11Z",
+  "worker_density": [
+    {
+      "workers": 1,
+      "wall_ms": 2.471,
+      "ready_p50_ms": 2.34,
+      "ready_p99_ms": 2.34,
+      "total_rss_mib": 6.9296875,
+      "avg_rss_mib": 6.9296875
+    },
+    {
+      "workers": 10,
+      "wall_ms": 12.719,
+      "ready_p50_ms": 8.492,
+      "ready_p99_ms": 10.309,
+      "total_rss_mib": 68.765625,
+      "avg_rss_mib": 6.8765625
+    },
+    {
+      "workers": 25,
+      "wall_ms": 30.635,
+      "ready_p50_ms": 14.281,
+      "ready_p99_ms": 23.75,
+      "total_rss_mib": 172.375,
+      "avg_rss_mib": 6.895
+    },
+    {
+      "workers": 50,
+      "wall_ms": 62.382,
+      "ready_p50_ms": 35.993,
+      "ready_p99_ms": 51.484,
+      "total_rss_mib": 343.8125,
+      "avg_rss_mib": 6.87625
+    }
+  ],
+  "append_latency": [
+    {
+      "base_entries": 100,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.002,
+        "p95_ms": 0.005,
+        "p99_ms": 0.016,
+        "max_ms": 0.087,
+        "avg_ms": 0.003248
+      }
+    },
+    {
+      "base_entries": 1000,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.002,
+        "p95_ms": 0.003,
+        "p99_ms": 0.01,
+        "max_ms": 0.076,
+        "avg_ms": 0.002815
+      }
+    },
+    {
+      "base_entries": 10000,
+      "measured": {
+        "count": 1000,
+        "p50_ms": 0.002,
+        "p95_ms": 0.005,
+        "p99_ms": 0.007,
+        "max_ms": 0.016,
+        "avg_ms": 0.003078
+      }
+    }
+  ],
+  "mcts_fork_throughput": [
+    {
+      "forks": 100,
+      "entries_per_fork": 10,
+      "total_ms": 11.645,
+      "per_fork_ms": 0.11645,
+      "base_bytes": 16238,
+      "delta_bytes": 170712,
+      "delta_bytes_per_fork": 1707
+    },
+    {
+      "forks": 1000,
+      "entries_per_fork": 10,
+      "total_ms": 125.713,
+      "per_fork_ms": 0.125713,
+      "base_bytes": 16241,
+      "delta_bytes": 1716732,
+      "delta_bytes_per_fork": 1716
+    }
+  ],
+  "deep_branch_tree": {
+    "depth": 20,
+    "entries_per_level": 5,
+    "total_entries": 100,
+    "open_ms": 0.415,
+    "path_to_root_ms": 0.01,
+    "path_len": 100,
+    "checkout_root_ms": 0.038,
+    "checkout_tip_ms": 0.026
+  }
+}

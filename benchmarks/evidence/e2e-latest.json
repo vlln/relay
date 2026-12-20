@@ -1,0 +1,45 @@
+{
+  "captured_utc": "2026-12-20T03:05:08Z",
+  "go_version": "go1.27.5",
+  "os_arch": "linux/amd64",
+  "rollouts": [
+    {
+      "branches": 100,
+      "base_entries": 100,
+      "zero_copy_wall_ms": 22.497,
+      "zero_copy_per_branch_ms": 0.22497,
+      "zero_copy_disk_bytes": 99470,
+      "zero_copy_disk_delta_bytes": 80999,
+      "zero_copy_heap_mib": 2.4398193359375,
+      "copy_baseline_wall_ms": 71.971,
+      "copy_baseline_per_branch_ms": 0.7197100000000001,
+      "copy_baseline_disk_bytes": 1916053,
+      "copy_baseline_disk_delta_bytes": 1897582,
+      "disk_savings_ratio": 19.26262189604906,
+      "wall_speedup": 3.1991376627994845
+    },
+    {
+      "branches": 1000,
+      "base_entries": 100,
+      "zero_copy_wall_ms": 262.292,
+      "zero_copy_per_branch_ms": 0.26229199999999997,
+      "zero_copy_disk_bytes": 832714,
+      "zero_copy_disk_delta_bytes": 814238,
+      "zero_copy_heap_mib": 3.5718841552734375,
+      "copy_baseline_wall_ms": 556.738,
+      "copy_baseline_per_branch_ms": 0.5567380000000001,
+      "copy_baseline_disk_bytes": 19166378,
+      "copy_baseline_disk_delta_bytes": 19147902,
+      "disk_savings_ratio": 23.016759655776173,
+      "wall_speedup": 2.122588565415644
+    }
+  ],
+  "crash_sweep": {
+    "trials": 100,
+    "detected_pending": 100,
+    "recovered_cleanly": 100,
+    "continued_ok": 100,
+    "adjacency_violated": 0,
+    "reopen_recover_avg_ms": 0.05067
+  }
+}

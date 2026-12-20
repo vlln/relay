@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "corpus": {
+    "seed": 20261219,
+    "base_timestamp_utc": "2026-12-19T00:00:00Z",
+    "default_scales": [100, 10000, 100000, 1000000],
+    "compaction_tail_events": 50
+  },
+  "targets": {
+    "relay": {
+      "name": "Relay",
+      "language": "Go",
+      "repo_url": "https://github.com/local/relay",
+      "pinned_version": "3.0.0-dev",
+      "pinned_ref": "HEAD",
+      "runtime": "none",
+      "binary_relpath": "../relay",
+      "cli_version_args": ["--version"],
+      "cli_help_args": ["--help"],
+      "session_engine": "ext/store (append-only JSONL branch log + O(tail) compaction tail reader)"
+    },
+    "fx": {
+      "name": "Vercel fx",
+      "language": "Zig",
+      "repo_url": "https://github.com/vercel-labs/fx",
+      "pinned_version": "0.0.21",
+      "pinned_ref": "a34b7c700de90d2aa019d1377809cd10994cd26a",
+      "download_url": "https://github.com/vercel-labs/fx/releases/download/v0.0.21/fx-linux-x86_64.tar.gz",
+      "runtime": "none",
+      "env_subdir": "fx",
+      "binary_relpath": "fx/fx",
+      "cli_version_args": ["--version"],
+      "cli_help_args": ["--help"],
+      "session_engine": "native schema-v3 projected session.json + events.jsonl + commit watermark"
+    },
+    "pi": {
+      "name": "Pi Coding Agent",
+      "language": "TypeScript (Node.js)",
+      "repo_url": "https://github.com/pi0/pi-mono",
+      "npm_package": "@mariozechner/pi-coding-agent",
+      "pinned_version": "0.73.1",
+      "pinned_ref": "npm:@mariozechner/pi-coding-agent@0.73.1",
+      "runtime": "node",
+      "env_subdir": "pi",
+      "binary_relpath": "pi/node_modules/.bin/pi",
+      "cli_version_args": ["--version"],
+      "cli_help_args": ["--help"],
+      "session_engine": "SessionManager (JSONL parentId tree + compaction entry)"
+    },
+    "dsh": {
+      "name": "DeepSeek Harness (dsh)",
+      "language": "TypeScript (Node.js)",
+      "repo_url": "https://github.com/deepseek-ai/deepseek-harness",
+      "npm_package": "@deepseek-ai/dsh",
+      "pinned_version": "0.3.0-rc.4",
+      "pinned_ref": "npm:@deepseek-ai/dsh@0.3.0-rc.4",
+      "runtime": "node",
+      "env_subdir": "dsh",
+      "binary_relpath": "dsh/node_modules/.bin/dsh",
+      "cli_version_args": ["--version"],
+      "cli_help_args": ["--help"],
+      "session_engine": "@deepseek-ai/dsh-session-persistence-jsonl (checksummed zstd / plain JSONL generations)"
+    }
+  }
+}

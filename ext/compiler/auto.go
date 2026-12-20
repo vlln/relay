@@ -1,0 +1,372 @@
+package compiler
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"relay/ext/store"
+)
+
+type AutoConfig struct {
+	WorkDir   string
+	HomeDir   string
+	ModelSpec string
+	CacheRoot string
+}
+
+type SessionInfo struct {
+	Name    string
+	Path    string
+	ModTime time.Time
+}
+
+type providerPreset struct {
+	protocol   string
+	aliases    []string
+	prefixes   []string
+	apiKeyEnv  string
+	baseURLEnv string
+	baseURL    string
+	model      string
+	modalities []string
+}
+
+var providerPresets = []providerPreset{
+	{
+		protocol:   "anthropic",
+		aliases:    []string{"anthropic"},
+		prefixes:   []string{"claude"},
+		apiKeyEnv:  "ANTHROPIC_API_KEY",
+		baseURLEnv: "ANTHROPIC_BASE_URL",
+		baseURL:    "https://api.anthropic.com",
+		model:      "claude-sonnet-4-5",
+		modalities: []string{"text/*", "image/*"},
+	},
+	{
+		protocol:   "openai_chat",
+		aliases:    []string{"deepseek"},
+		prefixes:   []string{"deepseek"},
+		apiKeyEnv:  "DEEPSEEK_API_KEY",
+		baseURL:    "https://api.deepseek.com",
+		model:      "deepseek-chat",
+		modalities: []string{"text/*"},
+	},
+	{
+		protocol:   "openai_chat",
+		aliases:    []string{"openai", "openai_chat"},
+		prefixes:   []string{"gpt-", "o1", "o3", "o4"},
+		apiKeyEnv:  "OPENAI_API_KEY",
+		baseURLEnv: "OPENAI_BASE_URL",
+		baseURL:    "https://api.openai.com/v1",
+		model:      "gpt-4o",
+		modalities: []string{"text/*", "image/*"},
+	},
+	{
+		protocol:   "openai_responses",
+		aliases:    []string{"openai_responses", "responses"},
+		apiKeyEnv:  "OPENAI_API_KEY",
+		baseURLEnv: "OPENAI_BASE_URL",
+		baseURL:    "https://api.openai.com/v1",
+		model:      "gpt-4o",
+		modalities: []string{"text/*", "image/*"},
+	},
+}
+
+func matchPreset(alias, model, protocol string) *providerPreset {
+	al, ml := strings.ToLower(strings.TrimSpace(alias)), strings.ToLower(strings.TrimSpace(model))
+	for i := range providerPresets {
+		p := &providerPresets[i]
+		if (al != "" && slices.Contains(p.aliases, al)) || slices.ContainsFunc(p.prefixes, func(pre string) bool { return ml != "" && strings.HasPrefix(ml, pre) }) {
+			return p
+		}
+	}
+	for i := range providerPresets {
+		if protocol != "" && providerPresets[i].protocol == protocol {
+			return &providerPresets[i]
+		}
+	}
+	return nil
+}
+
+func splitModelSpec(spec string) (preset *providerPreset, hasAlias bool, model string) {
+	model = strings.TrimSpace(spec)
+	if a, m, ok := strings.Cut(model, "/"); ok {
+		if p := matchPreset(a, "", ""); p != nil {
+			return p, true, strings.TrimSpace(m)
+		}
+	}
+	return matchPreset("", model, ""), false, model
+}
+
+// RelayHome returns the user-level relay directory.
+// If homeDir is explicit, it returns filepath.Join(homeDir, ".relay").
+// Otherwise it honors $RELAY_HOME if set, falling back to ~/.relay.
+func RelayHome(homeDir string) string {
+	if homeDir != "" {
+		return filepath.Join(homeDir, ".relay")
+	}
+	if v := strings.TrimSpace(os.Getenv("RELAY_HOME")); v != "" {
+		return filepath.Clean(v)
+	}
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		return filepath.Join(h, ".relay")
+	}
+	return ""
+}
+
+func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
+	var cfg ProviderConfig
+	if rh := RelayHome(homeDir); rh != "" {
+		if raw, err := os.ReadFile(filepath.Join(rh, "config.json")); err == nil {
+			var uc struct {
+				Provider *ProviderConfig `json:"provider"`
+			}
+			if json.Unmarshal(raw, &uc) == nil && uc.Provider != nil {
+				cfg = *uc.Provider
+			}
+		}
+	}
+
+	preset, hasAlias, model := splitModelSpec(modelSpec)
+	if preset != nil && (hasAlias || preset.protocol != cfg.Protocol) {
+		cfg = ProviderConfig{Protocol: preset.protocol}
+	}
+	if model != "" {
+		cfg.Model = model
+	}
+	if cfg.Protocol == "" {
+		for i := range providerPresets {
+			if os.Getenv(providerPresets[i].apiKeyEnv) != "" {
+				preset = &providerPresets[i]
+				cfg.Protocol = preset.protocol
+				break
+			}
+		}
+	}
+	if cfg.Protocol == "" {
+		return ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY/DEEPSEEK_API_KEY, or create config.json in RELAY_HOME (~/.relay/config.json)")
+	}
+	if preset == nil {
+		preset = matchPreset("", cfg.Model, cfg.Protocol)
+	}
+	if preset == nil {
+		return ProviderConfig{}, fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)
+	}
+	if cfg.BaseURL == "" {
+		if preset.baseURLEnv != "" {
+			cfg.BaseURL = strings.TrimSpace(os.Getenv(preset.baseURLEnv))
+		}
+		if cfg.BaseURL == "" {
+			cfg.BaseURL = preset.baseURL
+		}
+	}
+	if cfg.APIKeyEnv == "" {
+		cfg.APIKeyEnv = preset.apiKeyEnv
+	}
+	if cfg.Model == "" {
+		cfg.Model = preset.model
+	}
+	if len(cfg.Modalities) == 0 {
+		cfg.Modalities = append([]string(nil), preset.modalities...)
+	}
+	return cfg, nil
+}
+
+// DiscoverContextAndSkills walks upward from workDir to .git root and checks RelayHome (RELAY_HOME or ~/.relay).
+func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, skillsDirs []string) {
+	if workDir == "" {
+		workDir = "."
+	}
+	absWork, err := filepath.Abs(workDir)
+	if err != nil {
+		absWork = workDir
+	}
+	var dirs []string
+	for cur := absWork; ; {
+		dirs = append(dirs, cur)
+		parent := filepath.Dir(cur)
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil || parent == cur {
+			break
+		}
+		cur = parent
+	}
+	slices.Reverse(dirs)
+
+	seen := make(map[string]bool)
+	addIf := func(dst *[]string, wantDir bool, p string) {
+		if info, err := os.Stat(p); err == nil && info.IsDir() == wantDir && !seen[p] {
+			seen[p] = true
+			*dst = append(*dst, p)
+		}
+	}
+	if rh := RelayHome(homeDir); rh != "" {
+		addIf(&contextFiles, false, filepath.Join(rh, "AGENTS.md"))
+		addIf(&skillsDirs, true, filepath.Join(rh, "skills"))
+	}
+	for _, d := range dirs {
+		addIf(&contextFiles, false, filepath.Join(d, "AGENTS.md"))
+		addIf(&contextFiles, false, filepath.Join(d, "CLAUDE.md"))
+		addIf(&skillsDirs, true, filepath.Join(d, ".relay", "skills"))
+	}
+	return contextFiles, skillsDirs
+}
+
+// BuildAuto compiles a zero-config frozen EffectiveProfile and caches it under CacheRoot.
+func BuildAuto(cfg AutoConfig) (BuildResult, error) {
+	workDir := cfg.WorkDir
+	if workDir == "" {
+		workDir = "."
+	}
+	prov, err := DetectProvider(cfg.ModelSpec, cfg.HomeDir)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	ctxFiles, skillDirs := DiscoverContextAndSkills(workDir, cfg.HomeDir)
+	m := CompiledManifest{
+		Version:  3,
+		Name:     "relay-auto",
+		Provider: prov,
+		Options:  Options{MaxTokens: 8192},
+	}
+	sys := map[string]string{
+		"00-system.md": "You are Relay, a concise, accurate coding agent. Inspect files before editing, verify changes with tests, and keep responses direct.",
+	}
+	cacheRoot := cfg.CacheRoot
+	if cacheRoot == "" {
+		cacheRoot = filepath.Join(workDir, ".relay", "profiles")
+	}
+	return buildAndCacheProfile(m, sys, []string{"fs", "shell", "pty", "subagent", "web"}, BuildOptions{
+		ContextFiles: ctxFiles,
+		SkillsDirs:   skillDirs,
+	}, "", cacheRoot)
+}
+
+// DeriveModelProfile creates a frozen EffectiveProfile derived from baseProfileDir
+// with an updated model/provider configuration, preserving system.md, tools, and skills.
+func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (BuildResult, error) {
+	base, err := store.LoadProfile(baseProfileDir)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	preset, hasAlias, model := splitModelSpec(modelSpec)
+	if model == "" {
+		return BuildResult{}, fmt.Errorf("model name is required")
+	}
+	var m CompiledManifest
+	_ = json.Unmarshal(base.RawManifest, &m)
+	m.Version = base.Manifest.Version
+	m.Name = base.Manifest.Name
+	m.Tools = base.Manifest.Tools
+	prov := m.Provider
+	isKnownPresetURL := false
+	for i := range providerPresets {
+		if prov.BaseURL == providerPresets[i].baseURL {
+			isKnownPresetURL = true
+			break
+		}
+	}
+	if preset != nil && (preset.protocol != prov.Protocol || hasAlias || (isKnownPresetURL && preset.baseURL != prov.BaseURL)) {
+		if prov, err = DetectProvider(modelSpec, homeDir); err != nil {
+			return BuildResult{}, err
+		}
+	} else {
+		prov.Model = model
+	}
+	m.Provider = prov
+	sys := map[string]string{}
+	if base.System != "" {
+		sys["00-system.md"] = base.System
+	}
+	absBase, _ := filepath.Abs(baseProfileDir)
+	if cacheRoot == "" {
+		cacheRoot = filepath.Dir(absBase)
+	}
+	return buildAndCacheProfile(m, sys, nil, BuildOptions{}, filepath.Join(absBase, "skills"), cacheRoot)
+}
+
+func ShortFingerprint(fp string) string {
+	s := strings.TrimPrefix(fp, "sha256:")
+	if len(s) > 16 {
+		s = s[:16]
+	}
+	return s
+}
+
+func buildAndCacheProfile(m CompiledManifest, sys map[string]string, toolSets []string, opts BuildOptions, extraSkillsDir, cacheRoot string) (BuildResult, error) {
+	if err := os.MkdirAll(cacheRoot, 0755); err != nil {
+		return BuildResult{}, err
+	}
+	tmpOut, err := os.MkdirTemp(cacheRoot, ".tmp-*")
+	if err != nil {
+		return BuildResult{}, err
+	}
+	defer os.RemoveAll(tmpOut)
+
+	res, err := finalizeProfile(m, sys, make(map[string]skillMeta), toolSets, opts, tmpOut)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	if info, err := os.Stat(extraSkillsDir); extraSkillsDir != "" && err == nil && info.IsDir() {
+		if err := os.CopyFS(filepath.Join(tmpOut, "skills"), os.DirFS(extraSkillsDir)); err != nil {
+			return BuildResult{}, err
+		}
+	}
+	target := filepath.Join(cacheRoot, ShortFingerprint(res.Fingerprint))
+	if existing, err := store.LoadProfile(target); err == nil && existing.Fingerprint == res.Fingerprint {
+		absTarget, _ := filepath.Abs(target)
+		return BuildResult{OutDir: absTarget, Fingerprint: existing.Fingerprint}, nil
+	}
+	if err := os.Rename(tmpOut, target); err != nil {
+		if existing, lerr := store.LoadProfile(target); lerr == nil && existing.Fingerprint == res.Fingerprint {
+			absTarget, _ := filepath.Abs(target)
+		return BuildResult{OutDir: absTarget, Fingerprint: existing.Fingerprint}, nil
+		}
+		return BuildResult{}, err
+	}
+	loaded, err := store.LoadProfile(target)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	absTarget, _ := filepath.Abs(target)
+	return BuildResult{OutDir: absTarget, Fingerprint: loaded.Fingerprint}, nil
+}
+
+// ListSessions returns valid session directories under sessionsRoot sorted newest-first.
+func ListSessions(sessionsRoot string) ([]SessionInfo, error) {
+	entries, err := os.ReadDir(sessionsRoot)
+	if err != nil {
+		return nil, err
+	}
+	var out []SessionInfo
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		dir := filepath.Join(sessionsRoot, ent.Name())
+		st, err := os.Stat(filepath.Join(dir, "manifest.json"))
+		if err != nil {
+			st, err = os.Stat(filepath.Join(dir, "records"))
+		}
+		if err != nil {
+			continue
+		}
+		out = append(out, SessionInfo{Name: ent.Name(), Path: dir, ModTime: st.ModTime()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ModTime.After(out[j].ModTime) })
+	return out, nil
+}
+
+// LatestSession returns the most recently modified valid session directory under sessionsRoot.
+func LatestSession(sessionsRoot string) (string, error) {
+	items, err := ListSessions(sessionsRoot)
+	if err != nil || len(items) == 0 {
+		return "", fmt.Errorf("no previous session found in %s", sessionsRoot)
+	}
+	return items[0].Path, nil
+}
