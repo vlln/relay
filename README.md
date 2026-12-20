@@ -5,7 +5,7 @@
   <img src="docs/assets/kpi-strip.svg" alt="0 deps, 7.7 MiB static, 1.2k-line core, TLA+ verified" width="560" />
 </p>
 
-**relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Embed the **1.2k-line** Go/WASM core (`< 200 KB`), or ship a single **~7.7 MiB** static binary (use `-tags no_ext` for a core-only build).
+**relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Embed the **1.2k-line** WASM-ready Go core, or ship a single **~7.7 MiB** static binary (use `-tags no_ext` for a core-only build).
 
 <p align="center">
   <img src="docs/assets/bench-summary.svg" alt="relay vs fx, dsh, and pi: install size, 10^6 cold disk open, and branch fork bytes" width="100%" />
