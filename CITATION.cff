@@ -10,6 +10,11 @@ authors:
     affiliation: "University of Chinese Academy of Sciences"
 repository-code: "https://github.com/vlln/relay"
 url: "https://github.com/vlln/relay"
+doi: "10.5281/zenodo.25458303"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25458302"
+    description: "Concept DOI (all versions)"
 license: MIT
 version: "3.0.1"
 date-released: "2026-12-20"
