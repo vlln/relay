@@ -380,7 +380,7 @@ func TestPropertyCLIContinueProfileContinuity(t *testing.T) {
 
 	runCLI := func(args ...string) (string, error) {
 		cmd := exec.Command(bin, args...)
-		cmd.Env = append(os.Environ(), "HOME="+home, "OPENAI_API_KEY=k")
+		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "RELAY_HOME="+filepath.Join(home, ".relay"), "OPENAI_API_KEY=k")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}

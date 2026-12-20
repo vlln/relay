@@ -889,6 +889,7 @@ func TestTraceCompactedColdOpenAndPrefixLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer log.Close()
 	log.SetBlobThreshold(32)
 	e1, err := log.Append(trace.Entry{Type: trace.TypeObservation, Source: trace.SourceUser, Content: []trace.Block{{Type: trace.BlockText, Text: strings.Repeat("x", 64)}}})
 	if err != nil {
