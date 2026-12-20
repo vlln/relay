@@ -47,7 +47,7 @@ Source: `AMAP-ML/Tree-GRPO` `search_r1/llm_agent/tree_node.py`,
 |---|---|---|
 | `tree_uid` | session `Header.ID` (one Relay session per tree) | or a `tree_uid` tag in Entry.Opaque |
 | `node_uid` | `Entry.ID` | Relay's short hex ID |
-| `parent_node` / `_child_node` | DAG parent/child via `Entry.parent` | `parent_id` on each entry |
+| `parent_node` / `_child_node` | **NOT an Entry.parent field** — topology is branch-based: a child is created by `Checkout(parentID)` then `AppendObservation`; the parent is implicit in the checkout-then-append sequence. `SessionHeader.Head.Branch`, `ForkedFrom`, `ForkBoundary` carry branch lineage. | see §C `get_subtree_nodes` |
 | `depth` | derived from path length | no need to store |
 | `is_root` | first entry in branch | implicit |
 | `is_leaf` / `is_active` | `Entry.Opaque["is_leaf"]`, `["is_active"]` | control-plane flags |
@@ -67,7 +67,11 @@ Source: `AMAP-ML/Tree-GRPO` `search_r1/llm_agent/tree_node.py`,
 
 ### C. Algorithm logic NOT replaced (stays in Python, operates on Relay queries)
 
-- `get_subtree_nodes()` -> implement via Relay `ActivePath()` + branch enumeration.
+- `get_subtree_nodes()` -> Relay has no parent-pointer index. Maintain an
+  adapter-side `node_uid -> branch` map; enumerate branches via the store's
+  branch listing, and walk each branch's `ActivePath()`. Tree topology is
+  reconstructed from checkout lineage (`ForkedFrom`/`ForkBoundary`) + the
+  node_uid carried in each entry's Opaque, not from an `Entry.parent` field.
 - `get_expand_node(n, mode)` -> sampling over Relay DAG nodes (keep Tree-GRPO heuristic).
 - `sample_leaf(k)` + `_prune_subtree()` -> prune = checkout to selected leaves; Relay
   `Checkout(targetID)` gives O(1) branch switch with zero disk rewrite.
