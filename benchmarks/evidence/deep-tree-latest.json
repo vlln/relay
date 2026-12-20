@@ -1,0 +1,12 @@
+{
+  "benchmark": "deep-tree-disk-bytes",
+  "workload": "20 nested branch levels x 5 entries per level (100 records total)",
+  "store": "ext/store.OpenOrCreate",
+  "relay_total_bytes": 16290,
+  "baselines_bytes": {
+    "pi_0.73.1": 17407,
+    "dsh_0.3.0-rc.4": 210434,
+    "fx_0.0.21": 228605
+  },
+  "notes": "Measured on the same VM environment as benchmarks/evidence/micro-latest.json. Baseline byte figures correspond to the recorded micro-benchmark runs."
+}

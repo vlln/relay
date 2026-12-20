@@ -27,6 +27,8 @@
 
 ## Quick start
 
+**Prerequisites:** Go `1.26.1+` (matching `go.mod`; zero third-party module dependencies). Optional: Java and `tla2tools.jar` for `make tlc`.
+
 ```bash
 make build build-ext
 ./relay build --src examples/profiles/coding --out ./my-agent.profile --context ./AGENTS.md # or freehand, pty, readonly
@@ -93,7 +95,7 @@ _, _, _ = drv.Checkout(earlierEntryID)
 | Deep tree (`20` levels) | `0.4 ms` open · **10 µs** walk | `223 KiB` · `1.1 ms` | `206 KiB` · `2.4 ms` | `0.4 ms` open · `10 µs` walk |
 </details>
 
-*Full methodology, exact decimals, and raw JSON: [`REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json) · [`fx`](benchmarks/evidence/fx-micro-latest.json) · [`dsh`](benchmarks/evidence/dsh-micro-latest.json) · [`pi`](benchmarks/evidence/pi-micro-latest.json).*
+*Full methodology, exact decimals, and raw JSON: [`REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json) · [`deep-tree-latest.json`](benchmarks/evidence/deep-tree-latest.json) · [`live-api-latest.json`](benchmarks/evidence/live-api-latest.json) · [`fx`](benchmarks/evidence/fx-micro-latest.json) · [`dsh`](benchmarks/evidence/dsh-micro-latest.json) · [`pi`](benchmarks/evidence/pi-micro-latest.json).*
 
 ## Why relay
 
@@ -122,5 +124,12 @@ _, _, _ = drv.Checkout(earlierEntryID)
 ## Specs & verification
 
 - Specs: [Kernel Model](docs/spec/01-kernel-model.md) · [Wire & Trace](docs/spec/02-wire-and-trace.md) · [Binary Layout](docs/spec/03-binary-and-ecosystem.md) · [Acceptance](docs/spec/04-acceptance-criteria.md)
-- Formal: [`kernel.tla`](docs/spec/kernel.tla) · [`KernelMutants.tla`](docs/spec/KernelMutants.tla) · [`KernelTrace.tla`](docs/spec/KernelTrace.tla) · [`driver_policy.tla`](docs/spec/driver_policy.tla) · [`store_diff_test.go`](tests/verification/store_diff_test.go)
+- Formal: [`kernel.tla`](docs/spec/kernel.tla) · [`KernelMutants.tla`](docs/spec/KernelMutants.tla) · [`KernelTrace.tla`](docs/spec/KernelTrace.tla) · [`driver_policy.tla`](docs/spec/driver_policy.tla) · [`tlc-latest.log`](docs/spec/tlc-latest.log) · [`store_diff_test.go`](tests/verification/store_diff_test.go)
 - Gate: `make guard vet test fuzz tlc cross-check`
+
+## Contributing, citation & license
+
+- Contributing & issue reporting: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [GitHub Issues](https://github.com/Vlln/relay/issues)
+- Security reporting: [`SECURITY.md`](SECURITY.md)
+- Citation metadata: [`CITATION.cff`](CITATION.cff)
+- License: [MIT License](LICENSE)

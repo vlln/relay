@@ -13,7 +13,7 @@ Relay follows strict layered isolation:
 
 ## Reporting a Vulnerability
 
-Please do not open public issues for undisclosed security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories (or contact the repository maintainers directly) with:
+Please do not open public issues for undisclosed security vulnerabilities. Report vulnerabilities privately via GitHub Security Advisories or by emailing the maintainer at `gaosheng24@mails.ucas.ac.cn` with:
 
 - Affected component (`relay`, `pkg/relay`, or specific `ext/relay-*` binary) and version (`relay version`).
 - Minimal reproduction steps or proof-of-concept.

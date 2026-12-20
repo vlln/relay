@@ -1,0 +1,45 @@
+{
+  "benchmark": "live-api-validation",
+  "model": "deepseek-v4.1-flash",
+  "endpoint_protocol": "OpenAI-compatible /v1/chat/completions (streaming SSE)",
+  "relay_components": ["ext/provider", "ext/driver", "ext/store"],
+  "secrets_stored": false,
+  "experiments": {
+    "exp1_multi_turn_tool_call": {
+      "status": "completed",
+      "entries": 4,
+      "calls": 2,
+      "wall_ms": 2911.57,
+      "llm_ms": 2910.93,
+      "relay_overhead_ms": 0.64,
+      "relay_overhead_pct": 0.022,
+      "base_bytes": 1360,
+      "input_tokens": 643,
+      "output_tokens": 49,
+      "ttft_ms": [1368.805, 1163.69]
+    },
+    "exp2_eight_branch_interior_checkout_rollout": {
+      "branches": 8,
+      "ok": 8,
+      "calls": 16,
+      "wall_ms": 47749.52,
+      "llm_ms": 47743.48,
+      "relay_overhead_ms": 6.04,
+      "relay_overhead_pct": 0.013,
+      "relay_overhead_ms_per_branch": 0.755,
+      "total_bytes": 15279,
+      "delta_bytes": 13919,
+      "delta_bytes_per_branch": 1740,
+      "input_tokens": 5256,
+      "output_tokens": 1496
+    },
+    "exp3_crash_reopen_fail_closed_followup": {
+      "reopen_recover_ms": 0.106,
+      "detected_pending_tool_call_id": "call_crash_1",
+      "followup_status": "completed",
+      "followup_error": null,
+      "input_tokens": 348,
+      "output_tokens": 29
+    }
+  }
+}

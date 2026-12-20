@@ -2,7 +2,7 @@
 
 All notable changes to **relay** are documented here.
 
-## v3 (Active — `v3` branch)
+## v3.0.0 — 2026-12-19
 
 ### Architecture & Layer 0 Microkernel
 - **Pure Effect-Yielding Microkernel (`internal/{kernel,trace,profile}`)**: Zero third-party dependencies (`go.mod` stdlib-only), zero `os`/`syscall`/`net/http`/`os/exec`/`time`/`crypto/rand` in Layer 0 (WASM-pure), 4 orthogonal control verbs (`append`, `run`, `abort`, `checkout`), ordered Mailbox with zero-drop fixed-point barrier, and formal TLA+ specification (`docs/spec/kernel.tla`).
