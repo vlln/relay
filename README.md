@@ -129,7 +129,7 @@ _, _, _ = drv.Checkout(earlierEntryID)
 
 ## Contributing, citation & license
 
-- Contributing & issue reporting: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [GitHub Issues](https://github.com/Vlln/relay/issues)
+- Contributing & issue reporting: [`CONTRIBUTING.md`](CONTRIBUTING.md) · [GitHub Issues](https://github.com/vlln/relay/issues)
 - Security reporting: [`SECURITY.md`](SECURITY.md)
 - Citation metadata: [`CITATION.cff`](CITATION.cff)
 - License: [MIT License](LICENSE)

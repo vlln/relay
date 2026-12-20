@@ -4,7 +4,7 @@ Thank you for your interest in Relay. Relay is currently maintained as a small, 
 
 ## Reporting Issues and Asking Questions
 
-- Open a GitHub issue at <https://github.com/Vlln/relay/issues> for bug reports, specification questions, or benchmark discrepancies.
+- Open a GitHub issue at <https://github.com/vlln/relay/issues> for bug reports, specification questions, or benchmark discrepancies.
 - For bugs, please include your Go version (`go version`), OS/architecture, exact command or API call, and minimal reproduction steps.
 - For security issues, please contact the maintainer directly at `gaosheng24@mails.ucas.ac.cn` before opening a public issue.
 

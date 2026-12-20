@@ -8,8 +8,8 @@ authors:
     email: gaosheng24@mails.ucas.ac.cn
     orcid: "https://orcid.org/0009-0006-2878-614X"
     affiliation: "University of Chinese Academy of Sciences"
-repository-code: "https://github.com/Vlln/relay"
-url: "https://github.com/Vlln/relay"
+repository-code: "https://github.com/vlln/relay"
+url: "https://github.com/vlln/relay"
 license: MIT
 version: "3.0.0"
 date-released: "2026-12-19"
