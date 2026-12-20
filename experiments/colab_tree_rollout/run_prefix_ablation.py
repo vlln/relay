@@ -149,6 +149,10 @@ class Collator:
 
 
 class WeightedTrainer(Trainer):
+    def __init__(self, *args, mean_weight: float = 1.0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.mean_weight = max(float(mean_weight), 1e-6)
+
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         weights = inputs.pop("weight")
         labels = inputs["labels"]
@@ -163,7 +167,9 @@ class WeightedTrainer(Trainer):
         ).view(shift_labels.shape)
         mask = (shift_labels != -100).float()
         per_seq = (loss * mask).sum(-1) / mask.sum(-1).clamp(min=1)
-        total = (per_seq * weights.to(per_seq.device)).sum() / weights.sum().clamp(min=1e-6)
+        # Normalize by dataset-global mean_weight (NOT micro-batch weights.sum()),
+        # otherwise per_device_train_batch_size=1 cancels every weight to 1.0.
+        total = (per_seq * (weights.to(per_seq.device) / self.mean_weight)).mean()
         return (total, outputs) if return_outputs else total
 
 
@@ -276,6 +282,8 @@ def main() -> None:
             target_modules=["q_proj", "v_proj"],
         ),
     )
+    if hasattr(model, "enable_input_require_grads"):
+        model.enable_input_require_grads()
     model.print_trainable_parameters()
 
     targs = TrainingArguments(
@@ -291,13 +299,17 @@ def main() -> None:
         seed=args.seed,
         bf16=True,
         gradient_checkpointing=True,
+        gradient_checkpointing_kwargs={"use_reentrant": False},
         remove_unused_columns=False,
     )
+    mean_weight = (sum(r["weight"] for r in rows) / max(1, len(rows))) if rows else 1.0
+    print(f"[{args.variant}] global mean_weight={mean_weight:.4f}", flush=True)
     trainer = WeightedTrainer(
         model=model,
         args=targs,
         train_dataset=WeightedSFTDataset(rows),
         data_collator=Collator(tokenizer, args.max_length),
+        mean_weight=mean_weight,
     )
     t0 = time.perf_counter()
     trainer.train()

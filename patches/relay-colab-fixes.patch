@@ -1,0 +1,104 @@
+diff --git a/experiments/colab_tree_rollout/run_prefix_ablation.py b/experiments/colab_tree_rollout/run_prefix_ablation.py
+index 4fb02ba..431b896 100644
+--- a/experiments/colab_tree_rollout/run_prefix_ablation.py
++++ b/experiments/colab_tree_rollout/run_prefix_ablation.py
+@@ -149,6 +149,10 @@ class Collator:
+ 
+ 
+ class WeightedTrainer(Trainer):
++    def __init__(self, *args, mean_weight: float = 1.0, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.mean_weight = max(float(mean_weight), 1e-6)
++
+     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+         weights = inputs.pop("weight")
+         labels = inputs["labels"]
+@@ -163,7 +167,9 @@ class WeightedTrainer(Trainer):
+         ).view(shift_labels.shape)
+         mask = (shift_labels != -100).float()
+         per_seq = (loss * mask).sum(-1) / mask.sum(-1).clamp(min=1)
+-        total = (per_seq * weights.to(per_seq.device)).sum() / weights.sum().clamp(min=1e-6)
++        # Normalize by dataset-global mean_weight (NOT micro-batch weights.sum()),
++        # otherwise per_device_train_batch_size=1 cancels every weight to 1.0.
++        total = (per_seq * (weights.to(per_seq.device) / self.mean_weight)).mean()
+         return (total, outputs) if return_outputs else total
+ 
+ 
+@@ -276,6 +282,8 @@ def main() -> None:
+             target_modules=["q_proj", "v_proj"],
+         ),
+     )
++    if hasattr(model, "enable_input_require_grads"):
++        model.enable_input_require_grads()
+     model.print_trainable_parameters()
+ 
+     targs = TrainingArguments(
+@@ -291,13 +299,17 @@ def main() -> None:
+         seed=args.seed,
+         bf16=True,
+         gradient_checkpointing=True,
++        gradient_checkpointing_kwargs={"use_reentrant": False},
+         remove_unused_columns=False,
+     )
++    mean_weight = (sum(r["weight"] for r in rows) / max(1, len(rows))) if rows else 1.0
++    print(f"[{args.variant}] global mean_weight={mean_weight:.4f}", flush=True)
+     trainer = WeightedTrainer(
+         model=model,
+         args=targs,
+         train_dataset=WeightedSFTDataset(rows),
+         data_collator=Collator(tokenizer, args.max_length),
++        mean_weight=mean_weight,
+     )
+     t0 = time.perf_counter()
+     trainer.train()
+diff --git a/experiments/colab_tree_rollout/run_tree_rollout.py b/experiments/colab_tree_rollout/run_tree_rollout.py
+index 600354c..9e884e9 100644
+--- a/experiments/colab_tree_rollout/run_tree_rollout.py
++++ b/experiments/colab_tree_rollout/run_tree_rollout.py
+@@ -19,6 +19,7 @@ import hashlib
+ import json
+ import math
+ import os
++import re
+ import subprocess
+ import sys
+ import tempfile
+@@ -42,6 +43,12 @@ FALLBACK_TASKS = [
+ ]
+ 
+ 
++def _expected_fn(tests: str) -> str:
++    """mbpp test_list uses the reference function name; inject it into the prompt."""
++    m = re.search(r"assert\s+(\w+)\s*\(", tests)
++    return m.group(1) if m else ""
++
++
+ def extract_python_code(text: str) -> str:
+     if "```python" in text:
+         return text.split("```python", 1)[1].split("```", 1)[0].strip()
+@@ -214,10 +221,12 @@ def load_tasks(dataset: str, limit: int) -> List[Dict[str, str]]:
+         for i, row in enumerate(ds):
+             if i >= limit:
+                 break
++            tests_str = "\n".join(row["test_list"])
+             tasks.append({
+                 "task_id": f"mbpp_{row['task_id']}",
+                 "prompt": row["prompt"],
+-                "tests": "\n".join(row["test_list"]),
++                "tests": tests_str,
++                "expected_fn": _expected_fn(tests_str),
+             })
+         return tasks
+     raise ValueError(f"Unsupported dataset: {dataset}")
+@@ -379,8 +388,9 @@ def main() -> None:
+                 "role": "user",
+                 "turn": 0,
+                 "content": (
+-                    f"{t['prompt']}\nRespond with a single ```python``` "
+-                    "code block implementing the function."
++                    f"{t['prompt']}\n"
++                    + (f"Implement a Python function named `{t.get('expected_fn') or _expected_fn(t.get('tests', ''))}`. " if (t.get('expected_fn') or _expected_fn(t.get('tests', ''))) else "")
++                    + "Respond with a single ```python``` code block implementing the function."
+                 ),
+                 "passed": False,
+                 "prompt_tokens": 0,

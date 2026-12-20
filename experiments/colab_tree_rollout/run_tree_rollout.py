@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,12 @@ FALLBACK_TASKS = [
         "tests": "assert compress_runs('aaabbc') == 'a3b2c1'\nassert compress_runs('') == ''\nassert compress_runs('a') == 'a1'",
     },
 ]
+
+
+def _expected_fn(tests: str) -> str:
+    """mbpp test_list uses the reference function name; inject it into the prompt."""
+    m = re.search(r"assert\s+(\w+)\s*\(", tests)
+    return m.group(1) if m else ""
 
 
 def extract_python_code(text: str) -> str:
@@ -214,10 +221,12 @@ def load_tasks(dataset: str, limit: int) -> List[Dict[str, str]]:
         for i, row in enumerate(ds):
             if i >= limit:
                 break
+            tests_str = "\n".join(row["test_list"])
             tasks.append({
                 "task_id": f"mbpp_{row['task_id']}",
                 "prompt": row["prompt"],
-                "tests": "\n".join(row["test_list"]),
+                "tests": tests_str,
+                "expected_fn": _expected_fn(tests_str),
             })
         return tasks
     raise ValueError(f"Unsupported dataset: {dataset}")
@@ -379,8 +388,9 @@ def main() -> None:
                 "role": "user",
                 "turn": 0,
                 "content": (
-                    f"{t['prompt']}\nRespond with a single ```python``` "
-                    "code block implementing the function."
+                    f"{t['prompt']}\n"
+                    + (f"Implement a Python function named `{t.get('expected_fn') or _expected_fn(t.get('tests', ''))}`. " if (t.get('expected_fn') or _expected_fn(t.get('tests', ''))) else "")
+                    + "Respond with a single ```python``` code block implementing the function."
                 ),
                 "passed": False,
                 "prompt_tokens": 0,
