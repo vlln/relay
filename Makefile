@@ -81,7 +81,8 @@ cross-check:
 		done; \
 	done; \
 	GOOS=js GOARCH=wasm go build ./internal/kernel ./internal/trace ./internal/profile ./pkg/relay ./ext/driver; \
-	echo "Cross-check passed (27 binaries across linux/darwin/windows + Layer 0 & driver WASM build)."
+	GOOS=wasip1 GOARCH=wasm go build ./internal/kernel ./internal/trace ./internal/profile ./pkg/relay ./ext/driver; \
+	echo "Cross-check passed (27 binaries across linux/darwin/windows + js/wasm & wasip1/wasm L0/driver build)."
 
 test-lock:
 	@test -z "$$(git diff --name-only -- tests/)" || (echo "ERROR: tests/ modified during optimization loop (reward-hacking gate)" && git diff --name-only -- tests/ && exit 1)
