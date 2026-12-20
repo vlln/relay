@@ -87,6 +87,6 @@ make vet     # go vet ./...
   - **On-disk schemas** (`EffectiveProfile` `manifest.json` `version: 3` and AHS v4 session `manifest.json` `version: 3`) are strictly decoupled from software releases — NEVER bump schema `version` for `v3.MINOR.PATCH` releases; increment only on breaking on-disk/fingerprint changes.
 - **Commits, Branches & Tags**:
   - Use Conventional Commits: `feat|fix|refactor|test|docs|chore(scope): <summary>`.
-  - Keep one active trunk (`v3` until merged into `main`); treat historical branches (`v2`, `develop`, `align-design-docs`) as read-only archives.
+  - `main` is the single active trunk (v3 lineage); all pre-v3 branches are archived under `archive/` and are read-only history.
   - Before tagging `v3.x.y`, update `CHANGELOG.md` and pass `make guard vet test fuzz tlc cross-check`.
 - **Go Module Path**: `go.mod` currently uses `module relay` for local `replace` embedding (e.g. `tests/integration/external_pkg`, downstream hosts); if published for remote `go get`, the module path must adopt Go v2+ semantic import versioning (`.../relay/v3`).
