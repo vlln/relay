@@ -15,12 +15,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
-	"relay/internal/kernel"
 	"relay/ext/provider"
+	"relay/internal/kernel"
 	"relay/internal/trace"
 )
 
@@ -174,6 +173,7 @@ func TestSIGKILLOrphanToolUseRecovery(t *testing.T) {
 // killed with SIGKILL mid-tool, ext/relay-tool-shell observes stdin EOF, kills its
 // active bash child process group (including background grandchild), and exits cleanly.
 func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
+	testutil.SkipOnWindows(t, "POSIX grandchild reaping and /proc state are Windows-incompatible")
 	tmp := t.TempDir()
 	relayBin := testutil.BuildRelay(t)
 	toolBin := testutil.BuildShell(t)
@@ -240,7 +240,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	}
 
 	// Hard SIGKILL relay itself!
-	if err := syscall.Kill(cmd.Process.Pid, syscall.SIGKILL); err != nil {
+	if err := testutil.KillPID(cmd.Process.Pid); err != nil {
 		t.Fatalf("SIGKILL relay: %v", err)
 	}
 	_ = cmd.Wait()
@@ -248,7 +248,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 	// Grandchild must die automatically via ext/relay-tool-shell's stdin EOF watchdog (zero manual kill).
 	deadDeadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadDeadline) {
-		if err := syscall.Kill(gcPID, 0); err != nil {
+		if !testutil.ProcessAlive(gcPID) {
 			return
 		}
 		if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", gcPID)); err == nil && strings.Contains(string(stat), ") Z ") {
@@ -256,7 +256,7 @@ func TestSIGKILLParentCleansUpToolViaStdinEOF(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	_ = syscall.Kill(gcPID, syscall.SIGKILL)
+	_ = testutil.KillPID(gcPID)
 	t.Fatalf("grandchild PID %d survived parent SIGKILL (stdin EOF watchdog failed)", gcPID)
 }
 
@@ -318,7 +318,7 @@ func TestMultiProcessSessionLockAndSIGKILLRelease(t *testing.T) {
 	}
 
 	// Hard SIGKILL process 1 -> OS kernel releases flock immediately (zero stale lock).
-	if err := syscall.Kill(cmd1.Process.Pid, syscall.SIGKILL); err != nil {
+	if err := testutil.KillPID(cmd1.Process.Pid); err != nil {
 		t.Fatalf("SIGKILL proc1: %v", err)
 	}
 	_ = cmd1.Wait()
@@ -391,7 +391,7 @@ func TestMultiRoundSIGKILLWithBlobsAndCompactionRecovery(t *testing.T) {
 		}
 		_, _ = fmt.Fprintf(stdin, "round %d\n", round)
 		time.Sleep(d)
-		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGKILL)
+		_ = testutil.KillPID(cmd.Process.Pid)
 		_ = cmd.Wait()
 		_ = stdin.Close()
 	}
@@ -421,6 +421,7 @@ func TestMultiRoundSIGKILLWithBlobsAndCompactionRecovery(t *testing.T) {
 // parent relay -> relay-tool-subagent -> child relay -> relay-tool-shell -> grandchild sleep.
 // Killing parent relay with SIGKILL must tear down the grandchild inside the subagent.
 func TestSubagentSIGKILLCleansUpGrandchildProcess(t *testing.T) {
+	testutil.SkipOnWindows(t, "POSIX grandchild reaping and /proc state are Windows-incompatible")
 	tmp := t.TempDir()
 	relayBin := testutil.BuildRelay(t)
 	shellBin := testutil.BuildShell(t)
@@ -469,11 +470,11 @@ func TestSubagentSIGKILLCleansUpGrandchildProcess(t *testing.T) {
 
 	parentToolsPath := filepath.Join(tmp, "parent-tools.json")
 	ptb, _ := json.Marshal([]map[string]any{{
-		"name":      "subagent",
-		"command":   subagentBin,
-		"args":      []string{"-relay", relayBin, "-profile", childProfDir, "-timeout-ms", "20000"},
+		"name":       "subagent",
+		"command":    subagentBin,
+		"args":       []string{"-relay", relayBin, "-profile", childProfDir, "-timeout-ms", "20000"},
 		"timeout_ms": 20000,
-		"tools":     []string{"subagent"},
+		"tools":      []string{"subagent"},
 	}})
 	_ = os.WriteFile(parentToolsPath, ptb, 0o644)
 
@@ -515,14 +516,14 @@ func TestSubagentSIGKILLCleansUpGrandchildProcess(t *testing.T) {
 		t.Fatalf("subagent grandchild pid never appeared")
 	}
 
-	if err := syscall.Kill(cmd.Process.Pid, syscall.SIGKILL); err != nil {
+	if err := testutil.KillPID(cmd.Process.Pid); err != nil {
 		t.Fatalf("SIGKILL parent relay: %v", err)
 	}
 	_ = cmd.Wait()
 
 	deadDeadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadDeadline) {
-		if err := syscall.Kill(gcPID, 0); err != nil {
+		if !testutil.ProcessAlive(gcPID) {
 			return
 		}
 		if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", gcPID)); err == nil && strings.Contains(string(stat), ") Z ") {
@@ -530,6 +531,6 @@ func TestSubagentSIGKILLCleansUpGrandchildProcess(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	_ = syscall.Kill(gcPID, syscall.SIGKILL)
+	_ = testutil.KillPID(gcPID)
 	t.Fatalf("subagent grandchild PID %d survived parent SIGKILL", gcPID)
 }

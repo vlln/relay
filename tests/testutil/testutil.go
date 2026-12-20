@@ -13,11 +13,20 @@ import (
 	"testing"
 	"time"
 
+	"relay/ext/provider"
 	"relay/ext/store"
 	"relay/internal/kernel"
-	"relay/ext/provider"
 	"relay/internal/profile"
 )
+
+// SkipOnWindows skips tests whose semantics depend on POSIX signals, process
+// groups, or /proc, which have no Windows equivalent.
+func SkipOnWindows(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip(reason)
+	}
+}
 
 var (
 	binMu  sync.Mutex

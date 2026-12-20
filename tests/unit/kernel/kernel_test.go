@@ -11,16 +11,15 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"context"
-	"relay/ext/store"
+	"relay/ext/provider"
 	"relay/ext/runtime"
+	"relay/ext/store"
 	"relay/internal/kernel"
 	"relay/internal/profile"
-	"relay/ext/provider"
 	"relay/internal/trace"
 	"relay/tests/testutil"
 )
@@ -169,6 +168,7 @@ done
 
 // Probe 3: abort kills tool process group (including grandchild) and commits synthetic aborted tool_result.
 func TestAbortKillsProcessGroupAndBalancesTrace(t *testing.T) {
+	testutil.SkipOnWindows(t, "process-group SIGKILL semantics are POSIX-only")
 	tmp := t.TempDir()
 	pidFile := filepath.Join(tmp, "grandchild.pid")
 	toolScript := filepath.Join(tmp, "hang-tool.sh")
@@ -256,11 +256,11 @@ done
 
 	// Verify grandchild process was killed via process-group SIGKILL (either gone or Zombie awaiting PID 1 reap).
 	time.Sleep(50 * time.Millisecond)
-	if err := syscall.Kill(grandchildPID, 0); err == nil {
+	if testutil.ProcessAlive(grandchildPID) {
 		statBytes, statErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", grandchildPID))
 		isZombie := statErr == nil && strings.Contains(string(statBytes), ") Z ")
 		if !isZombie {
-			_ = syscall.Kill(grandchildPID, syscall.SIGKILL)
+			_ = testutil.KillPID(grandchildPID)
 			t.Fatalf("grandchild PID %d survived abort (state=%q)", grandchildPID, strings.TrimSpace(string(statBytes)))
 		}
 	}
