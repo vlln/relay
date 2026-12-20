@@ -424,6 +424,7 @@ Second, we run 100 sanitized MBPP tasks (\texttt{branches}=4, \texttt{max\_turns
 \caption{Tree-rollout storage, recovery, and 3-seed LoRA non-inferiority on 157 held-out MBPP tasks (\texttt{Qwen3-4B} evaluated with native \texttt{enable\_thinking=False}).}
 \label{tab:tree-rollout}
 \small
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{@{}lcc@{}}
 \toprule
 Metric / Variant & Qwen2.5-3B-Inst & Qwen3-4B \\
@@ -437,7 +438,7 @@ Faults recovered / saved tok. & 42 / 18{,}014 & 39 / 8{,}439 \\
 \texttt{treerl} \texttt{pass@1} (train s) & $0.5647{\pm}0.0073$ (6.4) & $0.5223{\pm}0.0064$ (12.7) \\
 \texttt{relay\_pos} \texttt{pass@1} (train s) & $0.5669{\pm}0.0064$ (6.4) & $0.5159{\pm}0.0110$ (12.5) \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{table}
 
 \subsection{Ablation Summary}
