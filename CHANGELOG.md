@@ -2,6 +2,11 @@
 
 All notable changes to **relay** are documented here.
 
+## v3.0.1 — 2026-12-20
+
+### Packaging & Archival
+- **Zenodo archive metadata (`.zenodo.json`)**: Software deposit title, author (ORCID), MIT license, keywords, and repository relation used by Zenodo when it archives a GitHub release.
+
 ## v3.0.0 — 2026-12-20
 
 ### Architecture & Layer 0 Microkernel
