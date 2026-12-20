@@ -14,6 +14,7 @@ Features:
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -47,6 +48,31 @@ def extract_python_code(text: str) -> str:
     if "```" in text:
         return text.split("```", 1)[1].split("```", 1)[0].strip()
     return text.strip()
+
+
+def _messages_for_path(nodes: Dict[str, Dict[str, Any]], parent_id: str) -> List[Dict[str, str]]:
+    """Build a root-to-parent message list from a node-id -> record mapping."""
+    path: List[Dict[str, Any]] = []
+    cur = parent_id
+    seen = set()
+    while cur and cur in nodes and cur not in seen:
+        seen.add(cur)
+        n = nodes[cur]
+        path.append(n)
+        cur = n.get("parent_id", "")
+    path.reverse()
+    msgs: List[Dict[str, str]] = []
+    for n in path:
+        msgs.append({"role": n["role"], "content": n["content"]})
+        if n.get("role") == "assistant" and n.get("feedback"):
+            msgs.append({
+                "role": "user",
+                "content": (
+                    f"Tests failed with:\n{n['feedback']}\n"
+                    "Fix the code and return a single ```python``` block."
+                ),
+            })
+    return msgs
 
 
 def run_python_tests(code: str, tests: str, timeout_s: float = 5.0) -> Tuple[bool, str]:
@@ -277,6 +303,7 @@ def main() -> None:
     ap.add_argument("--session-dir", default="./relay_tree_session")
     ap.add_argument("--out-dir", default="./tree_rollout_out")
     ap.add_argument("--inject-fault-every", type=int, default=0, help="Simulate torn write + resume check every N nodes")
+    ap.add_argument("--workers", type=int, default=8, help="Parallel LLM workers (default: 8)")
     args = ap.parse_args()
 
     fp_raw = f"model={args.model}|dataset={args.dataset}|branches={args.branches}|max_turns={args.max_turns}"
@@ -284,6 +311,7 @@ def main() -> None:
 
     store = DurableDAGStore(Path(args.session_dir), profile_fp)
     tasks = load_tasks(args.dataset, args.num_tasks)
+    nodes_view: Dict[str, Dict[str, Any]] = dict(store.nodes)
 
     total_prompt_tok = 0
     total_comp_tok = 0
@@ -292,32 +320,72 @@ def main() -> None:
     faults_recovered = 0
     step_counter = 0
 
+    workers = max(1, args.workers)
+
+    def append(rec: Dict[str, Any]) -> None:
+        # All DAG writes happen on the main thread; workers only do LLM + verifier calls.
+        nonlocal store, saved_tokens_if_flat_restart, faults_recovered
+        if args.inject_fault_every > 0 and step_counter > 0 and step_counter % args.inject_fault_every == 0:
+            with store.nodes_path.open("ab") as f:
+                f.write(b'{"node_id":"torn_line"')
+            reopened = DurableDAGStore(Path(args.session_dir), profile_fp)
+            prefix_tok = sum(
+                n.get("prompt_tokens", 0) + n.get("completion_tokens", 0)
+                for n in reopened.path_to_root(rec["parent_id"])
+            )
+            saved_tokens_if_flat_restart += prefix_tok
+            faults_recovered += 1
+            store = reopened
+            nodes_view.clear()
+            nodes_view.update(store.nodes)
+        store.append_node(rec)
+        nodes_view[rec["node_id"]] = rec
+
+    def record_stats(rec: Dict[str, Any]) -> None:
+        nonlocal total_prompt_tok, total_comp_tok, total_llm_ms, step_counter
+        total_prompt_tok += rec["prompt_tokens"]
+        total_comp_tok += rec["completion_tokens"]
+        total_llm_ms += rec["llm_ms"]
+        step_counter += 1
+
+    # --- Phase A: root + turn-1 for every task (parallel across tasks) ---
     for t in tasks:
         root_id = f"{t['task_id']}:root"
-        if root_id not in store.nodes:
-            store.append_node({
+        if root_id not in nodes_view:
+            append({
                 "node_id": root_id,
                 "parent_id": "",
                 "task_id": t["task_id"],
                 "role": "user",
                 "turn": 0,
-                "content": f"{t['prompt']}\nRespond with a single ```python``` code block implementing the function.",
+                "content": (
+                    f"{t['prompt']}\nRespond with a single ```python``` "
+                    "code block implementing the function."
+                ),
                 "passed": False,
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
                 "llm_ms": 0.0,
             })
 
-        # Turn 1 (shared prefix)
-        t1_id = f"{t['task_id']}:t1"
-        if t1_id not in store.nodes:
-            msgs = [{"role": "user", "content": store.nodes[root_id]["content"]}]
-            content, tok, ms = chat_completion(args.base_url, args.model, msgs, temperature=0.2, api_key=args.api_key)
+    def turn1_call(t: Dict[str, str]) -> Tuple[str, Dict[str, int], float]:
+        root_id = f"{t['task_id']}:root"
+        msgs = [{"role": "user", "content": nodes_view[root_id]["content"]}]
+        return chat_completion(
+            args.base_url, args.model, msgs, temperature=0.2, api_key=args.api_key
+        )
+
+    pending_t1 = [t for t in tasks if f"{t['task_id']}:t1" not in nodes_view]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        future_map = {ex.submit(turn1_call, t): t for t in pending_t1}
+        for fut in concurrent.futures.as_completed(future_map):
+            t = future_map[fut]
+            content, tok, ms = fut.result()
             code = extract_python_code(content)
             passed, feedback = run_python_tests(code, t["tests"])
-            store.append_node({
-                "node_id": t1_id,
-                "parent_id": root_id,
+            rec = {
+                "node_id": f"{t['task_id']}:t1",
+                "parent_id": f"{t['task_id']}:root",
                 "task_id": t["task_id"],
                 "role": "assistant",
                 "turn": 1,
@@ -326,68 +394,64 @@ def main() -> None:
                 "passed": passed,
                 **tok,
                 "llm_ms": ms,
-            })
-            total_prompt_tok += tok["prompt_tokens"]
-            total_comp_tok += tok["completion_tokens"]
-            total_llm_ms += ms
-            step_counter += 1
+            }
+            append(rec)
+            record_stats(rec)
 
-        # If Turn 1 fails, fork K parallel recovery branches from the same parent t1_id
-        if not store.nodes[t1_id]["passed"]:
-            for b in range(args.branches):
-                parent_id = t1_id
-                for turn in range(2, args.max_turns + 1):
-                    nid = f"{t['task_id']}:b{b}:t{turn}"
-                    if nid in store.nodes:
-                        parent_id = nid
-                        if store.nodes[nid]["passed"]:
-                            break
-                        continue
+    # --- Phase B: recovery branches (parallel across task x branch) ---
+    def branch_call(
+        t: Dict[str, str], b: int, snapshot: Dict[str, Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        local = dict(snapshot)
+        parent_id = f"{t['task_id']}:t1"
+        produced: List[Dict[str, Any]] = []
+        for turn in range(2, args.max_turns + 1):
+            nid = f"{t['task_id']}:b{b}:t{turn}"
+            if nid in local:
+                parent_id = nid
+                if local[nid]["passed"]:
+                    break
+                continue
+            msgs = _messages_for_path(local, parent_id)
+            content, tok, ms = chat_completion(
+                args.base_url, args.model, msgs, temperature=0.8, api_key=args.api_key
+            )
+            code = extract_python_code(content)
+            passed, feedback = run_python_tests(code, t["tests"])
+            rec = {
+                "node_id": nid,
+                "parent_id": parent_id,
+                "task_id": t["task_id"],
+                "role": "assistant",
+                "turn": turn,
+                "content": content,
+                "feedback": feedback,
+                "passed": passed,
+                **tok,
+                "llm_ms": ms,
+            }
+            produced.append(rec)
+            local[nid] = rec
+            parent_id = nid
+            if passed:
+                break
+        return produced
 
-                    # Optional simulated torn-tail fault to quantify saved tokens vs flat restart
-                    if args.inject_fault_every > 0 and step_counter > 0 and step_counter % args.inject_fault_every == 0:
-                        with store.nodes_path.open("ab") as f:
-                            f.write(b'{"node_id":"torn_line"')
-                        reopened = DurableDAGStore(Path(args.session_dir), profile_fp)
-                        prefix_tok = sum(
-                            n.get("prompt_tokens", 0) + n.get("completion_tokens", 0)
-                            for n in reopened.path_to_root(parent_id)
-                        )
-                        saved_tokens_if_flat_restart += prefix_tok
-                        faults_recovered += 1
-                        store = reopened
-
-                    path = store.path_to_root(parent_id)
-                    msgs = []
-                    for n in path:
-                        msgs.append({"role": n["role"], "content": n["content"]})
-                        if n.get("role") == "assistant" and n.get("feedback"):
-                            msgs.append({
-                                "role": "user",
-                                "content": f"Tests failed with:\n{n['feedback']}\nFix the code and return a single ```python``` block.",
-                            })
-                    content, tok, ms = chat_completion(args.base_url, args.model, msgs, temperature=0.8, api_key=args.api_key)
-                    code = extract_python_code(content)
-                    passed, feedback = run_python_tests(code, t["tests"])
-                    store.append_node({
-                        "node_id": nid,
-                        "parent_id": parent_id,
-                        "task_id": t["task_id"],
-                        "role": "assistant",
-                        "turn": turn,
-                        "content": content,
-                        "feedback": feedback,
-                        "passed": passed,
-                        **tok,
-                        "llm_ms": ms,
-                    })
-                    total_prompt_tok += tok["prompt_tokens"]
-                    total_comp_tok += tok["completion_tokens"]
-                    total_llm_ms += ms
-                    step_counter += 1
-                    parent_id = nid
-                    if passed:
-                        break
+    branch_jobs = [
+        (t, b)
+        for t in tasks
+        if nodes_view.get(f"{t['task_id']}:t1", {}).get("passed") is False
+        for b in range(args.branches)
+    ]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        future_map = {
+            ex.submit(branch_call, t, b, dict(nodes_view)): (t, b)
+            for t, b in branch_jobs
+        }
+        for fut in concurrent.futures.as_completed(future_map):
+            for rec in fut.result():
+                append(rec)
+                record_stats(rec)
 
     export_stats = export_datasets(store, Path(args.out_dir))
     summary = {
