@@ -28,6 +28,32 @@ func SkipOnWindows(t *testing.T, reason string) {
 	}
 }
 
+// SkipIfWindowsNoShell skips tests that drive /bin/sh scripts or POSIX
+// process/signal APIs, which Windows does not provide.
+func SkipIfWindowsNoShell(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip(reason)
+	}
+}
+
+// SkipOnChmodUnsupported skips tests that rely on chmod-style read-only
+// directories to provoke write failures; Windows does not enforce them.
+func SkipOnChmodUnsupported(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip(reason)
+	}
+}
+
+// ExeName returns name with the platform executable suffix appended on Windows.
+func ExeName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
 var (
 	binMu  sync.Mutex
 	binDir string
@@ -49,7 +75,7 @@ func BuildBinary(t *testing.T, relPkg string) string {
 		}
 		binDir = dir
 	}
-	outPath := filepath.Join(binDir, filepath.Base(relPkg))
+	outPath := filepath.Join(binDir, ExeName(filepath.Base(relPkg)))
 	cmd := exec.Command("go", "build", "-o", outPath, "./"+relPkg)
 	cmd.Dir = RepoRoot()
 	if out, err := cmd.CombinedOutput(); err != nil {

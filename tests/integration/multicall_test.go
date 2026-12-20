@@ -26,8 +26,10 @@ func TestBusyBoxMulticallDispatch(t *testing.T) {
 	}
 
 	// 2. BusyBox argv[0] symlink dispatch (`relay-tool-fs -> relay`).
+	// Windows needs the .exe suffix on the link too, otherwise CreateProcess
+	// cannot launch it; the applet name check still compares argv[0] above it.
 	symDir := t.TempDir()
-	fsLink := filepath.Join(symDir, "relay-tool-fs")
+	fsLink := filepath.Join(symDir, testutil.ExeName("relay-tool-fs"))
 	if err := os.Symlink(relayBin, fsLink); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}

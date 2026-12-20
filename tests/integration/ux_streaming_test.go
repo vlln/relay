@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"relay/ext/provider"
 	"relay/ext/runtime"
 	"relay/internal/kernel"
 	"relay/internal/profile"
-	"relay/ext/provider"
 	"relay/internal/trace"
 )
 
@@ -25,6 +25,7 @@ import (
 // (a) Layer 0 streams tool_use argument deltas (all 3 protocols) and yields turn_end(status="awaiting_tool");
 // (b) Layer 1 runtime streams ephemeral progress chunks (zero trace pollution in events.jsonl).
 func TestUXStreamingToolArgsAndToolDelta(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "uses a /bin/sh external tool script")
 	protocols := []struct {
 		name      string
 		protocol  string
@@ -235,6 +236,7 @@ done
 // Probe 13: Layer 1 LSP-style soft cancel — cancelling a slow call sends {"type":"cancel","call_id":...}
 // and preserves the resident tool's exact PID and in-memory state for subsequent calls.
 func TestLayer1SoftCancelPreservesResidentState(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "uses a python3 resident tool process")
 	toolScript := filepath.Join(t.TempDir(), "stateful_tool.py")
 	scriptBody := `#!/usr/bin/env python3
 import json, os, sys, threading
@@ -370,6 +372,7 @@ func TestLayer1ApprovalDenialBlocksExecution(t *testing.T) {
 // Probe 15: Layer 1 control-plane envelope covers permission_denied (with tag escaping),
 // unknown_tool, timeout, and aborted while keeping data-plane command errors unwrapped.
 func TestLayer1ControlEnvelopeAndInjectionEscaping(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "uses POSIX /bin/sh semantics (sleep, echo; exit)")
 	reg := runtime.NewRegistry()
 	defer reg.Close()
 	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))

@@ -341,6 +341,7 @@ func TestMultiProcessSessionLockAndSIGKILLRelease(t *testing.T) {
 // Probe 11: Multi-round real SIGKILL loop on `relay chat` while writing >64KiB CAS blobs,
 // running tools, and compacting. Verifies zero trace/manifest/blob corruption across crashes.
 func TestMultiRoundSIGKILLWithBlobsAndCompactionRecovery(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "uses POSIX SIGKILL and python3 in bash commands")
 	tmp := t.TempDir()
 	relayBin := testutil.BuildRelay(t)
 	shellBin := testutil.BuildShell(t)

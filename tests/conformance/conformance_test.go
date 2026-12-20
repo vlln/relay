@@ -20,6 +20,7 @@ import (
 
 	"relay/ext/runtime"
 	"relay/internal/trace"
+	"relay/tests/testutil"
 	"time"
 )
 
@@ -40,9 +41,9 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	relayBin = filepath.Join(tmp, "relay")
-	shellBin = filepath.Join(tmp, "relay-tool-shell")
-	compactBin = filepath.Join(tmp, "relay-compact")
+	relayBin = filepath.Join(tmp, testutil.ExeName("relay"))
+	shellBin = filepath.Join(tmp, testutil.ExeName("relay-tool-shell"))
+	compactBin = filepath.Join(tmp, testutil.ExeName("relay-compact"))
 
 	buildBin := func(pkg, out string) {
 		cmd := exec.Command("go", "build", "-o", out, pkg)

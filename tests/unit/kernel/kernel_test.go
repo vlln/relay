@@ -94,6 +94,7 @@ func TestTurnEndMailboxRace(t *testing.T) {
 
 // Probe 2: Async append during slow tool execution must NEVER split tool_use -> tool_result.
 func TestMidToolAsyncInjectionOrdering(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "uses a /bin/sh script as an external tool")
 	toolScript := filepath.Join(t.TempDir(), "slow-tool.sh")
 	script := `#!/bin/sh
 while IFS= read -r line; do
@@ -565,6 +566,7 @@ func TestSystematicFaultInjectionMatrix(t *testing.T) {
 	})
 
 	t.Run("ResidentToolChaosStorm", func(t *testing.T) {
+		testutil.SkipIfWindowsNoShell(t, "uses a python3 resident tool process")
 		toolScript := filepath.Join(t.TempDir(), "chaos_tool.py")
 		script := `#!/usr/bin/env python3
 import json, os, signal, sys, time
@@ -630,6 +632,7 @@ for line in sys.stdin:
 	})
 
 	t.Run("StorageReadOnlyFailure", func(t *testing.T) {
+		testutil.SkipOnChmodUnsupported(t, "chmod 0555 does not block writes on Windows")
 		dir := t.TempDir()
 		eventsPath := filepath.Join(dir, "events.jsonl")
 		prof := testutil.MakeProfile(t, "http://127.0.0.1:1", nil)
@@ -768,6 +771,7 @@ func TestAudit_PartialToolResultPreservesAnswered(t *testing.T) {
 // Regression 3 (P0/P1 from T-shaped audit): Resident tool call_id mismatch, malformed JSON resync,
 // and detached setsid grandchild stderr must not desync or hang Layer 1 runtime.
 func TestAudit_ResidentProcessCallIDAndMalformedJSONAndSetsid(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "uses a python3 resident tool process with setsid")
 	toolScript := filepath.Join(t.TempDir(), "tricky.py")
 	body := `#!/usr/bin/env python3
 import json, os, subprocess, sys

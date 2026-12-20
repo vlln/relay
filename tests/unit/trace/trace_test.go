@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -632,6 +633,9 @@ func TestSessionV3AppendBranchRollbackOnWriteFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("skipping chmod 0555 write-failure test as root")
 	}
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 0555 does not block writes on Windows")
+	}
 	tmp := t.TempDir()
 	prof := mustLoadTestProfile(t, filepath.Join(tmp, "prof"), "m")
 	sessDir := filepath.Join(tmp, "sess")
@@ -911,7 +915,7 @@ func TestTraceCompactedColdOpenAndPrefixLoad(t *testing.T) {
 	if len(fullPath) != 4 || fullPath[0].ID != e1[0].ID {
 		t.Fatalf("expected 4 entries from root via prefix load, got %d", len(fullPath))
 	}
-
+	_ = reopened.Close()
 }
 
 func TestCompactedTailCheckoutLeafDoesNotMintSpuriousBranch(t *testing.T) {

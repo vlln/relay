@@ -13,6 +13,7 @@ import (
 )
 
 func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "relay-tool-shell executes commands through POSIX sh -c")
 	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
 	reg := runtime.NewRegistry()
 	reg.RegisterDefaultShell(5*time.Second, "")
@@ -65,6 +66,7 @@ func TestBash_SoftTimeoutAutoBackgroundAndPollAndKill(t *testing.T) {
 }
 
 func TestBash_HeadTailTruncationAndLogFile(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "relay-tool-shell executes commands through POSIX sh -c")
 	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
 	reg := runtime.NewRegistry()
 	reg.RegisterDefaultShell(5*time.Second, "")
@@ -108,6 +110,7 @@ func extractAttr(s, key string) string {
 }
 
 func TestBash_BinaryAndMultibyteUTF8Truncation(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "relay-tool-shell executes commands through POSIX sh -c")
 	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
 	reg := runtime.NewRegistry()
 	reg.RegisterDefaultShell(5*time.Second, "")
@@ -131,6 +134,7 @@ func TestBash_BinaryAndMultibyteUTF8Truncation(t *testing.T) {
 }
 
 func TestBash_ToolSchemaContractParams(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "relay-tool-shell executes commands through POSIX sh -c")
 	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
 	reg := runtime.NewRegistry()
 	reg.RegisterDefaultShell(5*time.Second, "")

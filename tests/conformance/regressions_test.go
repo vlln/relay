@@ -14,9 +14,10 @@ import (
 	"sync"
 	"testing"
 
-	"relay/ext/store"
 	"relay/ext/runtime"
+	"relay/ext/store"
 	"relay/internal/trace"
+	"relay/tests/testutil"
 )
 
 // TestRealWorldQuirks verifies resilience against real vendor/gateway SSE quirks:
@@ -87,6 +88,7 @@ func TestRealWorldQuirks(t *testing.T) {
 	})
 
 	t.Run("Large1MBToolOutputAndCrashRecovery", func(t *testing.T) {
+		testutil.SkipIfWindowsNoShell(t, "uses a /bin/sh + python3 external tool script")
 		tmp := t.TempDir()
 		// A tool that crashes on call 1 (exit 1), then returns >1MB payload on call 2.
 		marker := filepath.Join(tmp, "crashed_once")
