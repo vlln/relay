@@ -67,11 +67,19 @@ Source: `AMAP-ML/Tree-GRPO` `search_r1/llm_agent/tree_node.py`,
 
 ### C. Algorithm logic NOT replaced (stays in Python, operates on Relay queries)
 
-- `get_subtree_nodes()` -> Relay has no parent-pointer index. Maintain an
-  adapter-side `node_uid -> branch` map; enumerate branches via the store's
-  branch listing, and walk each branch's `ActivePath()`. Tree topology is
-  reconstructed from checkout lineage (`ForkedFrom`/`ForkBoundary`) + the
-  node_uid carried in each entry's Opaque, not from an `Entry.parent` field.
+- `get_subtree_nodes()` -> reconstruct the ENTIRE tree purely from Relay
+  storage, no adapter-side topology bookkeeping required:
+  `Engine.Header().Branches` is `map[string]BranchMeta` with each branch's
+  `ParentBranch` + `ParentRecordID` (loaded from append-only `branches.jsonl` on
+  open). `ext/store.Log.Entries()` returns all records across all branches;
+  `PathToRoot(nodeID)` returns any node's ancestor chain. The adapter walks
+  `Branches` lineage + `Entries()` to build the tree. Checkout works by record
+  ID (`Checkout(targetID *string)`), not branch name — appending at an interior
+  node auto-mints `records/b00N.jsonl` and updates topology, so the caller
+  never needs to know the branch name. `pkg/relay.Engine.Header()` passes the
+  full `SessionHeader` through verbatim. No new core API is needed; at most
+  1-2 read-only passthroughs if accessing only `pkg/relay` (or read
+  `Header().Branches` + `records/<branch>.jsonl` directly).
 - `get_expand_node(n, mode)` -> sampling over Relay DAG nodes (keep Tree-GRPO heuristic).
 - `sample_leaf(k)` + `_prune_subtree()` -> prune = checkout to selected leaves; Relay
   `Checkout(targetID)` gives O(1) branch switch with zero disk rewrite.
