@@ -146,3 +146,22 @@ _, _, _ = drv.Checkout(earlierEntryID)
 - Citation metadata: [`CITATION.cff`](CITATION.cff)
 - Archived releases: [Zenodo DOI 10.5281/zenodo.25458303](https://doi.org/10.5281/zenodo.25458303) (concept DOI: [10.5281/zenodo.25458302](https://doi.org/10.5281/zenodo.25458302))
 - License: [MIT License](LICENSE)
+
+### Cite Relay
+
+If you use Relay in your research, please cite the archived release:
+
+```bibtex
+@software{gao_2026_25458303,
+  author       = {Gao, Sheng},
+  title        = {Relay: A Zero-Copy Causal-DAG Kernel for Deterministic LLM Agent Sessions},
+  month        = dec,
+  year         = 2026,
+  publisher    = {Zenodo},
+  version      = {v3.0.1},
+  doi          = {10.5281/zenodo.25458303},
+  url          = {https://doi.org/10.5281/zenodo.25458303},
+}
+```
+
+For work that should track all versions, cite the concept DOI [`10.5281/zenodo.25458302`](https://doi.org/10.5281/zenodo.25458302).
