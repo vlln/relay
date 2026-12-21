@@ -56,4 +56,8 @@ Relay is currently evaluated and used by the author as a reproducible experiment
 
 Generative AI coding and writing assistants were used during software refactoring, test scaffolding, documentation editing, and drafting of this paper. All architectural decisions, formal specifications, benchmark designs, experimental measurements, and final text were reviewed, executed, and verified by the author against live tool outputs in the repository.
 
+# Code Availability
+
+Relay is developed at <https://github.com/vlln/relay> under the MIT License. The v3.0.1 archive associated with this manuscript is permanently available from Zenodo at <https://doi.org/10.5281/zenodo.25458303> (concept DOI: <https://doi.org/10.5281/zenodo.25458302>).
+
 # References

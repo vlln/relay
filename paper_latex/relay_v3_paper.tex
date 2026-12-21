@@ -67,7 +67,7 @@
 \title{\textbf{Relay: A Zero-Copy Causal-DAG Kernel for\\Deterministic LLM Agent Sessions}}
 \author{\textbf{Sheng Gao}\\
 \small University of Chinese Academy of Sciences $\cdot$ ORCID: \href{https://orcid.org/0009-0006-2878-614X}{\code{0009-0006-2878-614X}}\\
-\small \href{mailto:gaosheng24@mails.ucas.ac.cn}{\code{gaosheng24@mails.ucas.ac.cn}} $\cdot$ \code{github.com/Vlln/relay} $\cdot$ branch \code{v3} $\cdot$ commit \code{58f5af8}}
+\small \href{mailto:gaosheng24@mails.ucas.ac.cn}{\code{gaosheng24@mails.ucas.ac.cn}} $\cdot$ \code{github.com/vlln/relay} $\cdot$ \code{v3.0.1}}
 \date{December 2026}
 
 \begin{document}
@@ -513,7 +513,7 @@ Although our micro-benchmarks focus on core runtime overhead, the same four-oper
 Relay shows that isolating LLM agent state semantics behind four control operations, pure request projection, and an append-only causal DAG---continuously verified by TLA+ (6.01M states generated, 1.63M distinct), mutant rejection, differential checks, and fuzzing---simultaneously improves runtime efficiency, crash safety, and portability across CLI, browser, RL, and multi-agent deployments. In 1,209 lines of zero-dependency Go, it sustains sub-millisecond compacted cold opens, $O(1)$ fork deltas, 100/100 fail-closed recovery, and byte-exact request equivalence with \code{pi~0.73.1}.
 
 \section*{Artifact Availability}
-{\raggedright All source code, TLA+ specifications (\code{kernel.tla}, \code{KernelMutants.tla}, \code{KernelTrace.tla}), benchmarks, and raw JSON evidence are available at \url{https://github.com/Vlln/relay} (branch \code{v3}, commit \code{58f5af8}). Every claim in this report reproduces via \code{make guard vet test tlc cross-check} and the deterministic workload seed \code{20261219} (\code{SplitMix64}).\par}
+{\raggedright All source code, TLA+ specifications (\code{kernel.tla}, \code{KernelMutants.tla}, \code{KernelTrace.tla}), benchmarks, and raw JSON evidence are available at \url{https://github.com/vlln/relay} under the MIT License. The v3.0.1 release archive is permanently available from Zenodo at \url{https://doi.org/10.5281/zenodo.25458303} (concept DOI: \url{https://doi.org/10.5281/zenodo.25458302}). Every claim in this report reproduces via \code{make guard vet test tlc cross-check} and the deterministic workload seed \code{20261219} (\code{SplitMix64}).\par}
 
 \begin{thebibliography}{99}
 \raggedright
@@ -563,7 +563,7 @@ DeepSeek AI, ``DeepSeek Harness (dsh),'' v0.3.0-rc.4, \url{https://github.com/de
 Earendil Works, ``pi,'' v0.73.1, \url{https://github.com/earendil-works/pi}.
 
 \bibitem{relay}
-Relay Project, ``Relay v3,'' commit \code{58f5af8}, \url{https://github.com/Vlln/relay}.
+Relay Project, ``Relay v3.0.1,'' \url{https://doi.org/10.5281/zenodo.25458303}, \url{https://github.com/vlln/relay}.
 \end{thebibliography}
 
 \end{document}
