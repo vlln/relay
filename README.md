@@ -7,18 +7,6 @@
 
 **relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Embed the **1.2k-line** WASM-ready Go core, or ship a single **~7.7 MiB** static binary (use `-tags no_ext` for a core-only build).
 
-### Development Timeline Note
-
-Relay's core design (the causal-DAG kernel, the four control operations, and the
-TLA+ formal specification) and its early experiments were developed iteratively
-over a longer period. The commits dated December 19-20, 2026 reflect a
-consolidation pass: prior work (experiment logs, benchmark scripts, and research
-notes kept outside this repository) was reorganized into the current structure,
-and the v3.0.0 release metadata, JOSS paper draft, and verification evidence
-archive were finalized during this window. As a result, the visible commit
-history mainly reflects this consolidation, not the project's full development
-timeline from inception.
-
 <p align="center">
   <img src="docs/assets/bench-summary.svg" alt="relay vs fx, dsh, and pi: install size, 10^6 cold disk open, and branch fork bytes" width="100%" />
 </p>
@@ -165,3 +153,15 @@ If you use Relay in your research, please cite the archived release:
 ```
 
 For work that should track all versions, cite the concept DOI [`10.5281/zenodo.25458302`](https://doi.org/10.5281/zenodo.25458302).
+
+## Development Timeline Note
+
+Relay's core design (the causal-DAG kernel, the four control operations, and the
+TLA+ formal specification) and its early experiments were developed iteratively
+over a longer period. The commits dated December 19-20, 2026 reflect a
+consolidation pass: prior work (experiment logs, benchmark scripts, and research
+notes kept outside this repository) was reorganized into the current structure,
+and the v3.0.0/v3.0.1 release metadata, JOSS paper draft, and verification evidence
+archive were finalized during this window. As a result, the visible commit
+history mainly reflects this consolidation, not the project's full development
+timeline from inception.
