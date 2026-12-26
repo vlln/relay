@@ -99,14 +99,29 @@ func TestCLIBareRelayAndPositionalPrompt(t *testing.T) {
 		t.Fatalf("--cwd after positional prompt was not honored: %v", err)
 	}
 
-	// 4. Combining -p and positional prompt must fail cleanly with usage error (exit 2).
-	cmd := exec.Command(bin, "chat", "pos", "-p", "explicit")
+	// 4. Like pi/Claude, -p is a boolean non-interactive switch: positional words around it form the prompt.
+	mu.Lock()
+	bodies = nil
+	mu.Unlock()
+	out, err = run("", "chat", "pos", "-p", "explicit")
+	if err != nil || !strings.Contains(out, "cli-positional-ok") {
+		t.Fatalf("relay chat pos -p explicit should run one-shot, err=%v\nout=%s", err, out)
+	}
+	mu.Lock()
+	gotBodies = append([]string(nil), bodies...)
+	mu.Unlock()
+	if len(gotBodies) != 1 || !strings.Contains(gotBodies[0], "pos explicit") {
+		t.Fatalf("-p must combine positional words into one non-interactive prompt, got %d bodies: %v", len(gotBodies), gotBodies)
+	}
+
+	// 5. Explicit --prompt text combined with positional prompt is ambiguous and must fail (exit 2).
+	cmd := exec.Command(bin, "chat", "pos", "--prompt", "explicit")
 	cmd.Dir = tmp
 	cmd.Env = baseEnv
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err = cmd.Run()
-	if err == nil || stderr.String() == "" || !strings.Contains(stderr.String(), "cannot combine -p/--prompt with positional prompt") {
-		t.Fatalf("expected usage error for -p + positional prompt, err=%v stderr=%s", err, stderr.String())
+	if err == nil || stderr.String() == "" || !strings.Contains(stderr.String(), "cannot combine --prompt with positional prompt") {
+		t.Fatalf("expected usage error for --prompt + positional prompt, err=%v stderr=%s", err, stderr.String())
 	}
 }

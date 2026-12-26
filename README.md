@@ -36,7 +36,9 @@ make build                                  # single static binary (all built-in
 export ANTHROPIC_API_KEY="sk-ant-..."       # or OPENAI_API_KEY / DEEPSEEK_API_KEY
 ./relay                                     # interactive session (bare relay defaults to chat)
 ./relay chat                                # interactive session (auto-loads AGENTS.md & skills)
-./relay "Fix the failing tests"             # one-shot positional prompt (same as chat -p)
+./relay "Fix the failing tests"             # one-shot positional prompt (same as chat -p "...")
+./relay -p "Fix the failing tests"          # -p/--print boolean one-shot mode (never swallows trailing flags)
+git diff | ./relay -p                       # bare -p (or `relay -p -`) reads the prompt from piped stdin
 ./relay exec "Fix the failing tests"        # explicit non-interactive one-shot (reads piped stdin with `-` or no prompt)
 ./relay chat "Fix the failing tests" -m openai_chat/gpt-4o   # -m/--model and flags may follow positional prompt
 ./relay chat -c                             # continue most recent session in .relay/sessions

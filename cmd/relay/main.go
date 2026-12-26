@@ -99,8 +99,9 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage: relay [flags] [prompt...]
        relay <command> [flags]
 
-Running 'relay' with no command starts interactive chat ('relay "prompt"' or 'relay chat "prompt"'
-runs one prompt and exits, like -p). Non-subcommand flags/words are forwarded to 'relay chat'.
+Running 'relay' with no command starts interactive chat ('relay "prompt"' or 'relay -p "prompt"'
+runs one prompt and exits; 'echo "prompt" | relay -p' reads piped stdin). Non-subcommand flags
+and words are forwarded to 'relay chat'.
 Run 'relay help <command>' for detailed command options.
 
 Interactive & one-shot:
@@ -272,9 +273,11 @@ func cmdChat(args []string) error {
 	keepSteps := fs.Int("keep-steps", 4, "recent assistant steps kept after compaction")
 	approveMode := fs.String("approve", "auto", "tool approval policy: auto | ask")
 	daemonSock := fs.String("daemon", os.Getenv("RELAY_DAEMON"), "optional relay serve Unix socket path (defaults to $RELAY_DAEMON)")
-	var prompt string
-	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit (positional prompt also works)")
-	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
+	var printMode bool
+	fs.BoolVar(&printMode, "p", false, "run a single prompt non-interactively and exit (prompt from positional args or piped stdin)")
+	fs.BoolVar(&printMode, "print", false, "alias for -p (non-interactive one-shot mode)")
+	var promptFlag string
+	fs.StringVar(&promptFlag, "prompt", "", "explicit prompt text to run once and exit (alternative to -p with positional prompt)")
 	fs.Usage = func() { printChatUsage(fs.Output(), fs) }
 	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -282,12 +285,13 @@ func cmdChat(args []string) error {
 		}
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
-	posPrompt := strings.TrimSpace(strings.Join(posArgs, " "))
-	if posPrompt != "" {
-		if strings.TrimSpace(prompt) != "" {
-			return fmt.Errorf("%w: cannot combine -p/--prompt with positional prompt", errUsage)
-		}
-		prompt = posPrompt
+	stdinIsCharDevice := true
+	if fi, statErr := os.Stdin.Stat(); statErr == nil {
+		stdinIsCharDevice = fi.Mode()&os.ModeCharDevice != 0
+	}
+	prompt, err := resolveChatPrompt(os.Stdin, stdinIsCharDevice, printMode, promptFlag, posArgs)
+	if err != nil {
+		return err
 	}
 	appMode := strings.ToLower(strings.TrimSpace(*approveMode))
 	if appMode != "auto" && appMode != "ask" {

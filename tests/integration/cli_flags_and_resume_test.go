@@ -53,7 +53,7 @@ func TestCLIHelpGroupingAndHelpTopics(t *testing.T) {
 		if exitCode(err) != 0 {
 			t.Fatalf("%v expected exit 0, got %d:\n%s", args, exitCode(err), out)
 		}
-		for _, want := range []string{"Common options:", "Profile & tools:", "Runtime & compaction:", "-m, --model", "-C, --cd, --cwd", "--resume", "--session", "-c, --continue"} {
+		for _, want := range []string{"Common options:", "Profile & tools:", "Runtime & compaction:", "-m, --model", "-C, --cd, --cwd", "--resume", "--session", "-c, --continue", "-p, --print", "--prompt <text>"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("%v help missing %q:\n%s", args, want, out)
 			}
@@ -284,7 +284,7 @@ func TestCLISessionResumeAndExec(t *testing.T) {
 			}
 		}
 		_, errOut, err := run("", "exec")
-		if exitCode(err) != 2 || !strings.Contains(errOut, "exec requires a prompt") {
+		if exitCode(err) != 2 || !strings.Contains(errOut, "-p/--print requires a prompt") {
 			t.Errorf("bare relay exec with empty stdin expected exit 2, got code=%d stderr=%s", exitCode(err), errOut)
 		}
 	})
