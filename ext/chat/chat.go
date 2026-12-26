@@ -85,6 +85,17 @@ type chatSession struct {
 	herdrQueue   []herdrEvent
 	herdrRelease bool
 	herdrClosed  bool
+
+	restoreTTYOnce sync.Once
+	restoreTTYFn   func()
+}
+
+func (s *chatSession) restoreTerminal() {
+	s.restoreTTYOnce.Do(func() {
+		if s.restoreTTYFn != nil {
+			s.restoreTTYFn()
+		}
+	})
 }
 
 type approvalSlot struct {
@@ -174,6 +185,7 @@ func RunChat(cfg ChatConfig) error {
 		hookRunner: hookRunner, nestedAgents: nestedAgents,
 		runCtx: runCtx, cancelRun: cancelRun,
 	}
+	defer s.restoreTerminal()
 	s.startHerdrWorker()
 	proc, err := s.startSessionRPC()
 	if err != nil {
@@ -206,6 +218,9 @@ func RunChat(cfg ChatConfig) error {
 	}
 
 	isTTY := isStdin && isTTYWriter(os.Stdin)
+	if isTTY {
+		s.restoreTTYFn = enableUTF8InputTermios(os.Stdin)
+	}
 	return s.runREPL(isTTY)
 }
 
@@ -244,6 +259,7 @@ func (s *chatSession) watchSignals() func() {
 				p.Stop()
 			}
 			s.releaseHerdr()
+			s.restoreTerminal()
 			os.Exit(0)
 		}
 	}()

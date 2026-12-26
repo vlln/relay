@@ -236,10 +236,13 @@ func TestZeroConfigAutoProfileAndContinue(t *testing.T) {
 	for _, td := range prof.Manifest.Tools {
 		toolNames[td.Name] = true
 	}
-	for _, want := range []string{"read_file", "bash", "pty_open", "subagent", "web_fetch"} {
+	for _, want := range []string{"read", "bash", "edit", "write"} {
 		if !toolNames[want] {
-			t.Fatalf("missing auto tool %q in %v", want, toolNames)
+			t.Fatalf("missing default pi auto tool %q in %v", want, toolNames)
 		}
+	}
+	if len(toolNames) != 4 {
+		t.Fatalf("expected default pi auto toolset of 4 tools, got %v", toolNames)
 	}
 
 	// Verify LatestSession picks newest valid session directory.

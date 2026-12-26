@@ -430,7 +430,7 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 		Options:  Options{MaxTokens: maxTokens, Reasoning: reasoning},
 	}
 	sys := map[string]string{
-		"00-system.md": "You are Relay, a concise, accurate coding agent. Inspect files before editing, verify changes with tests, and keep responses direct.",
+		"00-system.md": autoSystemPrompt(workDir),
 	}
 	cacheRoot := cfg.CacheRoot
 	if cacheRoot == "" {
@@ -438,7 +438,7 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 	}
 	toolSets := cfg.ToolSets
 	if len(toolSets) == 0 {
-		toolSets = []string{"fs", "shell", "pty", "subagent", "web"}
+		toolSets = []string{"pi"}
 	}
 	return buildAndCacheProfile(m, sys, toolSets, BuildOptions{
 		ContextFiles: ctxFiles,

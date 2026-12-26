@@ -37,10 +37,10 @@ export ANTHROPIC_API_KEY="sk-ant-..."       # or OPENAI_API_KEY / DEEPSEEK_API_K
 ./relay chat                                # interactive session (auto-loads AGENTS.md & skills)
 ./relay chat -p "Fix the failing tests"     # one-shot prompt
 ./relay chat -c                             # continue most recent session in .relay/sessions
-./relay chat --tool-sets pi --thinking medium       # 4-tool pi preset + reasoning level (off|low|medium|high)
+./relay chat --thinking medium                     # default pi prompt + 4-tool pi preset + reasoning level (off|low|medium|high)
 ```
 
-Auto-discovers `AGENTS.md` (including nested subdirectory `AGENTS.md` on first file access) and zero-copy skills from `~/.agents/skills/`, `.agents/skills/`, or `.relay/skills/` (project overrides global; symlinks supported; indexed by path + SHA-256 without copying into cached profiles; invoke explicitly with `/skill:<name>`). Composable `--tool-sets`: `fs,shell,pty,subagent,web,pi` (default mounts 13 tools; `--tool-sets pi` mounts the 4-tool preset).
+Zero-config startup defaults to the `pi` preset: pi 0.73.1's system prompt plus its 4 tools (`read`, `bash`, `edit`, `write`). Auto-discovers `AGENTS.md` (including nested subdirectory `AGENTS.md` on first file access) and zero-copy skills from `~/.agents/skills/`, `.agents/skills/`, or `.relay/skills/` (project overrides global; symlinks supported; indexed by path + SHA-256 without copying into cached profiles; invoke explicitly with `/skill:<name>`). Composable `--tool-sets`: `fs,shell,pty,subagent,web,pi` (pass `--tool-sets` explicitly to override the default `pi` tool set).
 
 Supported environment variables: `ANTHROPIC_API_KEY` (`ANTHROPIC_BASE_URL`), `OPENAI_API_KEY` (`OPENAI_BASE_URL`), `DEEPSEEK_API_KEY` (`DEEPSEEK_BASE_URL`), `RELAY_HOME` (default `~/.relay`, optional `~/.relay/config.json`), and `RELAY_DAEMON` (default Unix socket for `--daemon`).
 

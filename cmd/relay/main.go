@@ -230,7 +230,7 @@ func cmdChat(args []string) error {
 	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
 	thinking := fs.String("thinking", "", "optional reasoning/thinking level for zero-config mode (off, low, medium, high)")
 	var toolSets stringSliceFlag
-	fs.Var(&toolSets, "tool-sets", "optional built-in tool sets for zero-config mode (fs,shell,pty,subagent,web,pi)")
+	fs.Var(&toolSets, "tool-sets", "optional built-in tool sets for zero-config mode (default: pi; options: fs,shell,pty,subagent,web,pi)")
 	sessionDir := fs.String("session", "", "session directory")
 	var cont bool
 	fs.BoolVar(&cont, "c", false, "continue most recent session in .relay/sessions")
