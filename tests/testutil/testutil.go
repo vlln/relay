@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,44 @@ var (
 	bins   = make(map[string]string)
 )
 
+const testBinsPrefix = "relay-test-bins-"
+
+// pruneStaleTestBinDirs removes relay-test-bins-* temp directories left behind by exited
+// test processes so repeated `go test` runs do not accumulate gigabytes in os.TempDir().
+func pruneStaleTestBinDirs() {
+	tmp := os.TempDir()
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		return
+	}
+	selfPID := os.Getpid()
+	for _, ent := range entries {
+		if !ent.IsDir() || !strings.HasPrefix(ent.Name(), testBinsPrefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(ent.Name(), testBinsPrefix)
+		full := filepath.Join(tmp, ent.Name())
+		// New format: relay-test-bins-<pid>-<rand>
+		if dash := strings.IndexByte(rest, '-'); dash > 0 {
+			if pid, err := strconv.Atoi(rest[:dash]); err == nil && pid > 0 {
+				if pid == selfPID {
+					continue
+				}
+				if runtime.GOOS != "windows" {
+					if !isPIDAlive(pid) {
+						_ = os.RemoveAll(full)
+					}
+					continue
+				}
+			}
+		}
+		// Legacy format (or Windows): prune directories older than 10 minutes.
+		if info, err := ent.Info(); err == nil && time.Since(info.ModTime()) > 10*time.Minute {
+			_ = os.RemoveAll(full)
+		}
+	}
+}
+
 // BuildBinary compiles relPkg (e.g. "cmd/relay", "ext/relay-tool-fs") once per test process.
 func BuildBinary(t *testing.T, relPkg string) string {
 	t.Helper()
@@ -69,7 +108,8 @@ func BuildBinary(t *testing.T, relPkg string) string {
 		return p
 	}
 	if binDir == "" {
-		dir, err := os.MkdirTemp("", "relay-test-bins-*")
+		pruneStaleTestBinDirs()
+		dir, err := os.MkdirTemp("", fmt.Sprintf("%s%d-*", testBinsPrefix, os.Getpid()))
 		if err != nil {
 			t.Fatalf("mkdtemp test bins: %v", err)
 		}
@@ -153,7 +193,7 @@ func MakeProfileForProtocol(t testing.TB, proto, baseURL string, tools []profile
 		"tools":   tools,
 	}
 	b, _ := json.Marshal(m)
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	prof, err := store.LoadProfile(dir)
@@ -227,7 +267,7 @@ func WriteAnthropicToolUseSSE(w http.ResponseWriter, msgID string, inTok, outTok
 		fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":%d}\n\n", i)
 	}
 	fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":%d}}\n\n", outTok)
-	fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	fmt.Fprint(w, "event: message_stop\ndata: {}\n\n")
 }
 
 func WriteAnthropicTextSSE(w http.ResponseWriter, msgID string, inTok, outTok int, text string) {
@@ -238,5 +278,5 @@ func WriteAnthropicTextSSE(w http.ResponseWriter, msgID string, inTok, outTok in
 	fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\n", tj)
 	fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
 	fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":%d}}\n\n", outTok)
-	fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	fmt.Fprint(w, "event: message_stop\ndata: {}\n\n")
 }
