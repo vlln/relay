@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,9 @@ import (
 // tool call whose command spawns a background grandchild holding stdout open returns
 // promptly (within 2s) rather than blocking until the grandchild exits.
 func TestPiBashProcessGroupCleanupOnCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process-group cancellation is not applicable on Windows")
+	}
 	dir := t.TempDir()
 	h := app.NewHandler(dir)
 
@@ -95,7 +99,7 @@ func TestPiEditPreservesModeAndHandlesEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm()&0o111 == 0 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("edit clobbered executable permission on run.sh: got mode %o, want executable bits preserved (0755)", fi.Mode().Perm())
 	}
 

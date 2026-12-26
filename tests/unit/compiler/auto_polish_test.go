@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"relay/ext/compiler"
+	"relay/tests/testutil"
 )
 
 func TestDetectProviderRejectsUnknownPrefix(t *testing.T) {
@@ -77,13 +78,9 @@ func TestBuildAutoValidatesToolSetsBeforeProvider(t *testing.T) {
 }
 
 func TestChatCLIValidatesApproveBeforeProvider(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "relay")
-	build := exec.Command("go", "build", "-o", bin, "relay/cmd/relay")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
+	bin := testutil.BuildRelay(t)
 	cmd := exec.Command(bin, "chat", "--approve", "maybe", "-p", "hi")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "USERPROFILE="+t.TempDir())
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("expected non-zero exit for --approve maybe, got output: %s", out)

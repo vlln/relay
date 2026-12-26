@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -188,7 +189,7 @@ func TestACPPromptResourceLinkImageAndAudioRejection(t *testing.T) {
 			"sessionId": sessID,
 			"prompt": []map[string]any{{
 				"type":     "resource_link",
-				"uri":      "file://" + linkedFile,
+				"uri":      (&url.URL{Scheme: "file", Path: filepath.ToSlash(linkedFile)}).String(),
 				"name":     "notes.txt",
 				"mimeType": "text/plain",
 			}},
@@ -265,6 +266,7 @@ func TestACPPromptResourceLinkImageAndAudioRejection(t *testing.T) {
 // Layer 2 hooks (pre_tool_use, post_tool_use, turn_end), nested AGENTS.md injection,
 // and /skill:<name> discovery + expansion.
 func TestACPHooksNestedAgentsAndSkillCommands(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "hook commands use POSIX sh syntax")
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
@@ -554,7 +556,17 @@ func TestACPRichToolCallDiffCumulativeProgressAndStructuredErrors(t *testing.T) 
 		t.Fatalf("expected rich permission toolCall, got %#v", permTC)
 	}
 	permRaw, _ := json.Marshal(permTC)
-	if !strings.Contains(string(permRaw), `"type":"diff"`) || !strings.Contains(string(permRaw), targetFile) {
+	foundLoc := false
+	if locs, ok := permTC["locations"].([]any); ok {
+		for _, l := range locs {
+			if m, ok := l.(map[string]any); ok {
+				if lp, _ := m["path"].(string); filepath.Clean(lp) == filepath.Clean(targetFile) {
+					foundLoc = true
+				}
+			}
+		}
+	}
+	if !strings.Contains(string(permRaw), `"type":"diff"`) || !foundLoc {
 		t.Fatalf("expected diff and location in permission toolCall, got %s", string(permRaw))
 	}
 

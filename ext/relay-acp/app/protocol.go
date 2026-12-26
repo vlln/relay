@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
@@ -240,6 +241,16 @@ func readFileURI(uri string) (string, string, bool) {
 		return "", "", false
 	}
 	p := u.Path
+	if runtime.GOOS == "windows" {
+		// Normalize Windows file URIs: file://C:/x -> host=C:, path=/x; file:///C:/x -> path=/C:/x.
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			p = u.Host + u.Path
+		}
+		if len(p) >= 3 && (p[0] == '/' || p[0] == '\\') && p[2] == ':' {
+			p = p[1:]
+		}
+		p = filepath.FromSlash(p)
+	}
 	if p == "" {
 		return "", "", false
 	}

@@ -136,6 +136,9 @@ func buildMockProfile(t *testing.T, baseURL string) string {
 func shortSocketDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		return dir
+	}
 	if len(filepath.Join(dir, "relay.sock")) < 96 {
 		return dir
 	}

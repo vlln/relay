@@ -23,6 +23,7 @@ import (
 )
 
 func TestSessionHostTurnCallbackOrderHooksAndNestedAgents(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "hook commands use POSIX sh syntax")
 	relayBin := testutil.BuildRelay(t)
 	workDir := t.TempDir()
 	subDir := filepath.Join(workDir, "pkg")
@@ -85,7 +86,7 @@ func TestSessionHostTurnCallbackOrderHooksAndNestedAgents(t *testing.T) {
 	sessDir := filepath.Join(t.TempDir(), "sess")
 
 	rpc, err := rpcclient.Start(rpcclient.Config{
-		BinaryPath:   relayBin,
+		BinaryPath: relayBin,
 		ProfileDir: profDir,
 		SessionDir: sessDir,
 	})
