@@ -44,13 +44,13 @@ git diff | ./relay -p                       # bare -p (or `relay -p -`) reads th
 ./relay chat -c                             # continue most recent session in .relay/sessions
 ./relay --resume task-alpha "Continue this" # resume by number / exact name / prefix (or `relay resume [target]`)
 ./relay chat --session task-alpha           # --session also accepts saved session number/name (paths still work)
-./relay chat -C ./sub --thinking medium     # -C/--cd alias for --cwd; default pi prompt + 4-tool pi preset
+./relay chat -C ./sub --thinking medium     # -C/--cd alias for --cwd; default Relay prompt + 4-tool minimal preset
 ./relay help chat                           # grouped help (also `relay help <command>`)
 ```
 
 Interactive session highlights: `/new` and `/clear` start a genuinely fresh session (resetting context, not just clearing the screen), `/resume [name|#]` switches saved sessions (`/sessions` is the list alias), `/thinking [level]` sets reasoning effort (`off|low|medium|high`) on a forked session, `/fork` forks the current position (`/fork <prof> <sess>` for explicit dirs), `/compact` compacts context, and `/checkout <id|root>` moves HEAD across branches. With `--approve ask`, answering `always` auto-approves only the exact shell command (or that specific non-shell tool) for the current session — never all future shell commands.
 
-Zero-config startup defaults to the `pi` preset: pi 0.73.1's system prompt plus its 4 tools (`read`, `bash`, `edit`, `write`). Auto-discovers `AGENTS.md` (including nested subdirectory `AGENTS.md` on first file access) and zero-copy skills from `~/.agents/skills/`, `.agents/skills/`, or `.relay/skills/` (project overrides global; symlinks supported; indexed by path + SHA-256 without copying into cached profiles; invoke explicitly with `/skill:<name>`). Composable `--tool-sets`: `fs,shell,pty,subagent,web,pi` (pass `--tool-sets` explicitly to override the default `pi` tool set).
+Zero-config startup defaults to a self-contained Relay system prompt (`operating inside relay`, date + CWD only) plus the minimal 4-tool preset (`read`, `bash`, `edit`, `write`). It never probes `PATH` for or references external agent installations such as pi. Auto-discovers `AGENTS.md` (including nested subdirectory `AGENTS.md` on first file access) and zero-copy skills from `~/.agents/skills/`, `.agents/skills/`, or `.relay/skills/` (project overrides global; symlinks supported; indexed by path + SHA-256 without copying into cached profiles; invoke explicitly with `/skill:<name>`). Composable `--tool-sets`: `fs,shell,pty,subagent,web,pi` (pass `--tool-sets` explicitly to override the default `pi` tool set).
 
 Supported environment variables: `ANTHROPIC_API_KEY` (`ANTHROPIC_BASE_URL`), `OPENAI_API_KEY` (`OPENAI_BASE_URL`), `DEEPSEEK_API_KEY` (`DEEPSEEK_BASE_URL`), `RELAY_HOME` (default `~/.relay`, optional `~/.relay/config.json`), and `RELAY_DAEMON` (default Unix socket for `--daemon`).
 

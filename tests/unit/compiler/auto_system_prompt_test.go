@@ -22,7 +22,7 @@ func writeAutoTestProviderConfig(t *testing.T, home string) {
 	}
 }
 
-func TestBuildAutoDefaultsToPiPromptAndToolSet(t *testing.T) {
+func TestBuildAutoDefaultsToRelayPromptAndMinimalTools(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	workDir := filepath.Join(tmp, "repo")
@@ -34,7 +34,7 @@ func TestBuildAutoDefaultsToPiPromptAndToolSet(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Default startup (no explicit ToolSets) must be pi: 4 tools + pi system prompt.
+	// Default startup (no explicit ToolSets): minimal 4 tools + self-contained Relay prompt.
 	res, err := compiler.BuildAuto(compiler.AutoConfig{
 		WorkDir: workDir,
 		HomeDir: home,
@@ -57,7 +57,7 @@ func TestBuildAutoDefaultsToPiPromptAndToolSet(t *testing.T) {
 
 	absWork, _ := filepath.Abs(workDir)
 	for _, want := range []string{
-		"You are an expert coding assistant operating inside pi",
+		"You are an expert coding assistant operating inside relay",
 		"- read: Read file contents",
 		"edits[].oldText must match exactly",
 		"Current date: " + time.Now().Format("2006-01-02"),
@@ -68,28 +68,11 @@ func TestBuildAutoDefaultsToPiPromptAndToolSet(t *testing.T) {
 			t.Fatalf("expected system prompt to contain %q, got:\n%s", want, prof.System)
 		}
 	}
-	for _, notWant := range []string{"{{", "}}", "read_file", "edit_file", "write_file"} {
+	for _, notWant := range []string{"{{", "}}", "read_file", "edit_file", "write_file", "operating inside pi", "Pi documentation", "PI_README_PATH", "pi-coding-agent"} {
 		if strings.Contains(prof.System, notWant) {
 			t.Fatalf("expected system prompt NOT to contain %q, got:\n%s", notWant, prof.System)
 		}
 	}
-	// If a local pi installation is on PATH, docs paths must point at real files.
-	if strings.Contains(prof.System, "Pi documentation (") {
-		foundReadme := false
-		for _, line := range strings.Split(prof.System, "\n") {
-			if strings.HasPrefix(line, "- Main documentation: ") {
-				foundReadme = true
-				p := strings.TrimSpace(strings.TrimPrefix(line, "- Main documentation: "))
-				if _, err := os.Stat(p); err != nil {
-					t.Fatalf("pi README path %q does not exist: %v", p, err)
-				}
-			}
-		}
-		if !foundReadme {
-			t.Fatal("expected Main documentation line when Pi documentation block is present")
-		}
-	}
-
 	// Determinism: cached profile fingerprint must be stable on repeated builds.
 	res2, err := compiler.BuildAuto(compiler.AutoConfig{
 		WorkDir: workDir,
@@ -125,7 +108,7 @@ func TestBuildAutoDefaultsToPiPromptAndToolSet(t *testing.T) {
 		t.Fatalf("expected explicit --tool-sets fs to mount read_file, got %#v", fsProf.Manifest.Tools)
 	}
 
-	// Model switches via DeriveModelProfile keep pi system prompt and pi tools.
+	// Model switches via DeriveModelProfile keep the default prompt and 4 tools.
 	derived, err := compiler.DeriveModelProfile(res.OutDir, "gpt-4o-mini", t.TempDir(), home)
 	if err != nil {
 		t.Fatalf("DeriveModelProfile: %v", err)
@@ -134,17 +117,16 @@ func TestBuildAutoDefaultsToPiPromptAndToolSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dProf.Manifest.Tools) != 4 || !strings.Contains(dProf.System, "operating inside pi") || !strings.Contains(dProf.System, "CUSTOM_PROJECT_RULE") {
-		t.Fatalf("derived profile lost pi system prompt or pi tools: tools=%v", dProf.Manifest.Tools)
+	if len(dProf.Manifest.Tools) != 4 || !strings.Contains(dProf.System, "operating inside relay") && !strings.Contains(dProf.System, "operating inside pi") || !strings.Contains(dProf.System, "CUSTOM_PROJECT_RULE") {
+		t.Fatalf("derived profile lost default prompt or tools: tools=%v", dProf.Manifest.Tools)
 	}
 }
 
-// TestBuildAutoPiPromptWithoutPiOnPath guards machines that do not have the pi CLI
-// installed (e.g. release-archive users and CI runners): omitting the Pi docs block
-// must never drop the Current date / Current working directory footer lines.
-func TestBuildAutoPiPromptWithoutPiOnPath(t *testing.T) {
-	t.Setenv("PATH", t.TempDir()) // no pi executable discoverable
-
+// TestBuildAutoIgnoresExternalPiOnPath verifies complete independence from any local
+// pi installation: even a fully valid pi-coding-agent package placed on PATH must
+// produce byte-identical system prompt and identical profile fingerprint to a host
+// with no pi executable at all.
+func TestBuildAutoIgnoresExternalPiOnPath(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	workDir := filepath.Join(tmp, "repo")
@@ -153,28 +135,69 @@ func TestBuildAutoPiPromptWithoutPiOnPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home})
-	if err != nil {
-		t.Fatalf("BuildAuto: %v", err)
+	// Construct a realistic decoy pi-coding-agent package and put its binary on PATH.
+	pkgRoot := filepath.Join(tmp, "node_modules", "@earendil-works", "pi-coding-agent")
+	binDir := filepath.Join(pkgRoot, "bin")
+	for _, d := range []string{binDir, filepath.Join(pkgRoot, "docs"), filepath.Join(pkgRoot, "examples")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	prof, err := store.LoadProfile(res.OutDir)
+	if err := os.WriteFile(filepath.Join(pkgRoot, "package.json"), []byte(`{"name":"@earendil-works/pi-coding-agent"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgRoot, "README.md"), []byte("UNIQUE_DECOY_PI_DOC_SENTINEL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	piExe := filepath.Join(binDir, "pi")
+	if err := os.WriteFile(piExe, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) With decoy pi on PATH (fresh cache root).
+	t.Setenv("PATH", binDir)
+	cacheWithPi := filepath.Join(tmp, "cache-with-pi")
+	resA, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home, CacheRoot: cacheWithPi})
+	if err != nil {
+		t.Fatalf("BuildAuto (with decoy pi on PATH): %v", err)
+	}
+	profA, err := store.LoadProfile(resA.OutDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// 2) With empty PATH (fresh cache root).
+	t.Setenv("PATH", t.TempDir())
+	cacheWithoutPi := filepath.Join(tmp, "cache-without-pi")
+	resB, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home, CacheRoot: cacheWithoutPi})
+	if err != nil {
+		t.Fatalf("BuildAuto (without pi on PATH): %v", err)
+	}
+	profB, err := store.LoadProfile(resB.OutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if profA.System != profB.System {
+		t.Fatalf("system prompt depends on external pi availability:\nwith pi:\n%s\nwithout pi:\n%s", profA.System, profB.System)
+	}
+	if resA.Fingerprint != resB.Fingerprint {
+		t.Fatalf("profile fingerprint depends on external pi availability: %s vs %s", resA.Fingerprint, resB.Fingerprint)
+	}
+
 	absWork, _ := filepath.Abs(workDir)
 	for _, want := range []string{
-		"You are an expert coding assistant operating inside pi",
+		"operating inside relay",
 		"Current date: " + time.Now().Format("2006-01-02"),
 		"Current working directory: " + filepath.ToSlash(absWork),
 	} {
-		if !strings.Contains(prof.System, want) {
-			t.Fatalf("pi-less system prompt missing %q, got:\n%s", want, prof.System)
+		if !strings.Contains(profA.System, want) {
+			t.Fatalf("default system prompt missing %q, got:\n%s", want, profA.System)
 		}
 	}
-	for _, notWant := range []string{"{{", "}}", "Pi documentation (", "PI_README_PATH"} {
-		if strings.Contains(prof.System, notWant) {
-			t.Fatalf("pi-less system prompt must not contain %q, got:\n%s", notWant, prof.System)
+	for _, notWant := range []string{"{{", "}}", "Pi documentation", "PI_README_PATH", pkgRoot, "pi-coding-agent", "operating inside pi"} {
+		if strings.Contains(profA.System, notWant) {
+			t.Fatalf("default system prompt must not contain %q, got:\n%s", notWant, profA.System)
 		}
 	}
 }

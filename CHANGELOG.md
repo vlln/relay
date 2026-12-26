@@ -3,6 +3,7 @@
 All notable changes to **relay** are documented here.
 
 ## Unreleased
+- **Self-Contained Default System Prompt (`ext/compiler`)**: Removed all runtime dependence on external `pi` installations — deleted `PATH`/`pi-coding-agent` package discovery (`findPiPackageDir`), the third-party `Pi documentation` prompt section, and the `operating inside pi` identity string. Default zero-config prompt now identifies `relay` and is a pure function of date, working directory, and project context/skills, so profile fingerprints no longer vary with whether `pi` is installed on `PATH`. The default minimal 4-tool preset (`read`, `bash`, `edit`, `write`, tool-set name `pi`) is unchanged.
 
 ## v3.2.0 — 2026-12-26
 
