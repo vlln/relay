@@ -142,7 +142,7 @@ func (h *Host) RunTurn(ctx context.Context, blocks []trace.Block, retry *driver.
 		}
 		if end.Status == "error" {
 			code, retryable, retryAfterMs := h.RPC.LastError()
-			if retry != nil && retryable && retries < maxRetries {
+			if retry != nil && retryable && !h.RPC.StepSawOutput() && retries < maxRetries {
 				delay := driver.RetryDelay(retryBase, retryMax, retries, retryAfterMs)
 				if retryAfterMs <= 0 && delay > 0 {
 					delay += time.Duration(time.Now().UnixNano() % int64(delay/4+1))

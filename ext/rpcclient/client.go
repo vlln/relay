@@ -59,6 +59,7 @@ type Client struct {
 	lastErrMsg          string
 	lastErrRetryable    bool
 	lastErrRetryAfterMs int
+	stepSawOutput       bool
 	sessionID           string
 	activeLeafID        string
 }
@@ -177,18 +178,19 @@ func Start(cfg Config) (*Client, error) {
 				}
 			case "delta":
 				bt, _ := ev["block_type"].(string)
-				if bt == "tool_use" && cfg.OnToolCall != nil {
-					id, _ := ev["tool_use_id"].(string)
-					name, _ := ev["tool_name"].(string)
-					if name != "" {
-						cfg.OnToolCall(id, name)
-					}
+				txt, _ := ev["text"].(string)
+				name, _ := ev["tool_name"].(string)
+				if txt != "" || (bt == "tool_use" && name != "") {
+					c.stateMu.Lock()
+					c.stepSawOutput = true
+					c.stateMu.Unlock()
 				}
-				if cfg.OnDelta != nil {
-					txt, _ := ev["text"].(string)
-					if txt != "" {
-						cfg.OnDelta(bt, txt)
-					}
+				if bt == "tool_use" && cfg.OnToolCall != nil && name != "" {
+					id, _ := ev["tool_use_id"].(string)
+					cfg.OnToolCall(id, name)
+				}
+				if cfg.OnDelta != nil && txt != "" {
+					cfg.OnDelta(bt, txt)
 				}
 			case "turn_end":
 				var te TurnEnd
@@ -300,6 +302,9 @@ func (c *Client) AppendCompaction(summary, firstKeptID string) error {
 }
 
 func (c *Client) Run() error {
+	c.stateMu.Lock()
+	c.stepSawOutput = false
+	c.stateMu.Unlock()
 	return c.Send(map[string]any{"type": "run"})
 }
 
@@ -357,6 +362,7 @@ func (c *Client) ClearLastError() {
 	c.lastErrCode = ""
 	c.lastErrRetryable = false
 	c.lastErrRetryAfterMs = 0
+	c.stepSawOutput = false
 	c.stateMu.Unlock()
 }
 
@@ -364,6 +370,14 @@ func (c *Client) LastError() (string, bool, int) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	return c.lastErrCode, c.lastErrRetryable, c.lastErrRetryAfterMs
+}
+
+// StepSawOutput reports whether any delta (text, thinking, or tool call) was
+// emitted during the current/most-recent Run step.
+func (c *Client) StepSawOutput() bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.stepSawOutput
 }
 
 func (c *Client) Stop() {
