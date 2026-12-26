@@ -65,8 +65,6 @@ func main() {
 			err = cmdChat(os.Args[2:])
 		case "resume":
 			err = cmdResume(os.Args[2:])
-		case "exec":
-			err = cmdExec(os.Args[2:])
 		case "help":
 			err = cmdHelp(os.Args[2:])
 		case "acp":
@@ -107,7 +105,6 @@ Run 'relay help <command>' for detailed command options.
 Interactive & one-shot:
   chat     Run coding agent CLI (default when no subcommand is given)
   resume   Resume a session by number/name/prefix (most recent with no target)
-  exec     Run a non-interactive one-shot prompt and exit
 
 Sessions, servers & editor integration:
   acp      Run ACP v1 JSON-RPC server over stdio
@@ -247,6 +244,10 @@ func cmdFork(args []string) error {
 }
 
 func cmdChat(args []string) error {
+	return cmdChatWithOptions(args, false)
+}
+
+func cmdChatWithOptions(args []string, resumeLatest bool) error {
 	flagArgs, posArgs := normalizeChatArgs(args)
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -259,14 +260,10 @@ func cmdChat(args []string) error {
 	fs.Var(&toolSets, "tool-sets", "optional built-in tool sets for zero-config mode (default: pi; options: fs,shell,pty,subagent,web,pi)")
 	sessionDir := fs.String("session", "", "session directory, or number/name/unique prefix of a saved session in .relay/sessions")
 	resumeTarget := fs.String("resume", "", "resume an existing session by number, exact name, unique prefix, or session directory path")
-	var cont bool
-	fs.BoolVar(&cont, "c", false, "continue most recent session in .relay/sessions")
-	fs.BoolVar(&cont, "continue", false, "continue most recent session in .relay/sessions")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
 	var workDir string
 	fs.StringVar(&workDir, "cwd", "", "working directory for built-in local tools (default: current directory)")
 	fs.StringVar(&workDir, "C", "", "alias for --cwd")
-	fs.StringVar(&workDir, "cd", "", "alias for --cwd")
 	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for local tools")
 	maxRetries := fs.Int("max-retries", 3, "max retries for retryable provider errors (<0 disables)")
 	compactAt := fs.Int("compact-at", 0, "input token threshold for relay-compact (0 disables)")
@@ -275,9 +272,6 @@ func cmdChat(args []string) error {
 	daemonSock := fs.String("daemon", os.Getenv("RELAY_DAEMON"), "optional relay serve Unix socket path (defaults to $RELAY_DAEMON)")
 	var printMode bool
 	fs.BoolVar(&printMode, "p", false, "run a single prompt non-interactively and exit (prompt from positional args or piped stdin)")
-	fs.BoolVar(&printMode, "print", false, "alias for -p (non-interactive one-shot mode)")
-	var promptFlag string
-	fs.StringVar(&promptFlag, "prompt", "", "explicit prompt text to run once and exit (alternative to -p with positional prompt)")
 	fs.Usage = func() { printChatUsage(fs.Output(), fs) }
 	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -289,7 +283,7 @@ func cmdChat(args []string) error {
 	if fi, statErr := os.Stdin.Stat(); statErr == nil {
 		stdinIsCharDevice = fi.Mode()&os.ModeCharDevice != 0
 	}
-	prompt, err := resolveChatPrompt(os.Stdin, stdinIsCharDevice, printMode, promptFlag, posArgs)
+	prompt, err := resolveChatPrompt(os.Stdin, stdinIsCharDevice, printMode, posArgs)
 	if err != nil {
 		return err
 	}
@@ -308,10 +302,8 @@ func cmdChat(args []string) error {
 		baseDir = "."
 	}
 	sessionsRoot := filepath.Join(baseDir, ".relay", "sessions")
+	cont := resumeLatest
 	if strings.TrimSpace(*resumeTarget) != "" {
-		if cont {
-			return fmt.Errorf("%w: cannot combine --resume with -c/--continue", errUsage)
-		}
 		if strings.TrimSpace(*sessionDir) != "" {
 			return fmt.Errorf("%w: cannot combine --resume with --session", errUsage)
 		}

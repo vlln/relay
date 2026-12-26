@@ -42,7 +42,7 @@ func TestCLIHelpGroupingAndHelpTopics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("relay help failed: %v\n%s", err, out)
 	}
-	for _, want := range []string{"Interactive & one-shot:", "Trace & profile (Relay-specific):", "relay help <command>", "resume", "exec"} {
+	for _, want := range []string{"Interactive & one-shot:", "Trace & profile (Relay-specific):", "relay help <command>", "resume"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("relay help missing %q:\n%s", want, out)
 		}
@@ -53,7 +53,7 @@ func TestCLIHelpGroupingAndHelpTopics(t *testing.T) {
 		if exitCode(err) != 0 {
 			t.Fatalf("%v expected exit 0, got %d:\n%s", args, exitCode(err), out)
 		}
-		for _, want := range []string{"Common options:", "Profile & tools:", "Runtime & compaction:", "-m, --model", "-C, --cd, --cwd", "--resume", "--session", "-c, --continue", "-p, --print", "--prompt <text>"} {
+		for _, want := range []string{"Common options:", "Profile & tools:", "Runtime & compaction:", "-m, --model", "-C, --cwd", "--resume", "--session", "-p"} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("%v help missing %q:\n%s", args, want, out)
 			}
@@ -65,7 +65,6 @@ func TestCLIHelpGroupingAndHelpTopics(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"help", "resume"}, {"resume", "-h"},
-		{"help", "exec"}, {"exec", "--help"},
 		{"help", "rpc"}, {"help", "build"}, {"help", "fork"},
 		{"help", "project"}, {"help", "verify"}, {"help", "acp"},
 	} {
@@ -128,14 +127,14 @@ func TestCLIShortModelAndWorkDirFlags(t *testing.T) {
 	}
 
 	dir3 := filepath.Join(tmp, "work-long-cd")
-	out, err = run("chat", "trailing cd prompt", "--cd", dir3)
+	out, err = run("chat", "trailing cwd prompt", "--cwd", dir3)
 	if err != nil {
-		t.Fatalf("trailing --cd failed: err=%v\n%s", err, out)
+		t.Fatalf("trailing --cwd failed: err=%v\n%s", err, out)
 	}
 	mu.Lock()
 	bLast := bodies[len(bodies)-1]
 	mu.Unlock()
-	if !strings.Contains(bLast, "trailing cd prompt") || strings.Contains(bLast, "--cd") {
+	if !strings.Contains(bLast, "trailing cwd prompt") || strings.Contains(bLast, "--cwd") {
 		t.Fatalf("trailing --cd leaked into prompt: %s", bLast)
 	}
 	if _, err := os.Stat(filepath.Join(dir3, ".relay", "sessions")); err != nil {
@@ -272,10 +271,9 @@ func TestCLISessionResumeAndExec(t *testing.T) {
 			args    []string
 			wantSub string
 		}{
-			{[]string{"--resume", "task-alpha", "-c", "-p", "x"}, "cannot combine --resume with -c/--continue"},
 			{[]string{"--resume", "task-alpha", "--session", "./other", "-p", "x"}, "cannot combine --resume with --session"},
 			{[]string{"--resume", "nonexistent-xyz", "-p", "x"}, "no session matching"},
-			{[]string{"resume", "--last", "task-alpha"}, "cannot combine --last"},
+			{[]string{"-c", "-p", "x"}, "flag provided but not defined: -c"},
 		}
 		for _, tc := range cases {
 			_, errOut, err := run("", tc.args...)
@@ -283,32 +281,10 @@ func TestCLISessionResumeAndExec(t *testing.T) {
 				t.Errorf("%v: expected exit 2 containing %q, got code=%d stderr=%s", tc.args, tc.wantSub, exitCode(err), errOut)
 			}
 		}
-		_, errOut, err := run("", "exec")
-		if exitCode(err) != 2 || !strings.Contains(errOut, "-p/--print requires a prompt") {
-			t.Errorf("bare relay exec with empty stdin expected exit 2, got code=%d stderr=%s", exitCode(err), errOut)
-		}
+
 	})
 
-	t.Run("exec positional and stdin dash", func(t *testing.T) {
-		mu.Lock()
-		before := len(bodies)
-		mu.Unlock()
-		execDir := filepath.Join(tmp, "exec-work")
-		out, errOut, err := run("", "exec", "exec-positional-ok", "--cwd", execDir)
-		if err != nil || !strings.Contains(out, "resume-exec-reply-ok") || !strings.Contains(lastBody(), "exec-positional-ok") {
-			t.Fatalf("relay exec positional failed: err=%v out=%s stderr=%s body=%s", err, out, errOut, lastBody())
-		}
-		_, errOut, err = run("exec-stdin-dash-ok\n", "exec", "-", "--cwd", execDir)
-		if err != nil || !strings.Contains(lastBody(), "exec-stdin-dash-ok") {
-			t.Fatalf("relay exec - stdin failed: err=%v body=%s stderr=%s", err, lastBody(), errOut)
-		}
-		mu.Lock()
-		gotCalls := len(bodies) - before
-		mu.Unlock()
-		if gotCalls != 2 {
-			t.Fatalf("expected exactly 2 LLM calls for two exec runs, got %d", gotCalls)
-		}
-	})
+
 }
 
 func newAnthropicMockServer(t *testing.T, replyText string, mu *sync.Mutex, bodies *[]string) *httptest.Server {

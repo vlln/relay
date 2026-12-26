@@ -15,9 +15,9 @@ import (
 // normalizeChatArgs separates flags from positional prompt words so both
 // `relay chat --model x "fix bug"` and `relay chat "fix bug" --model x` work
 // (Go's stdlib flag package otherwise stops parsing at the first non-flag word).
-// -p/--print are boolean mode switches (like pi/Claude): they never swallow the next word.
+// -p is a boolean mode switch: it never swallows the next word.
 func normalizeChatArgs(args []string) (flagArgs, posArgs []string) {
-	boolFlags := map[string]bool{"c": true, "continue": true, "p": true, "print": true, "h": true, "help": true}
+	boolFlags := map[string]bool{"p": true, "h": true, "help": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -52,12 +52,12 @@ func flagPresent(args []string, names ...string) bool {
 	return false
 }
 
-// chatWorkDirFromArgs extracts the effective --cwd/-C/--cd value from normalized flagArgs.
+// chatWorkDirFromArgs extracts the effective --cwd/-C value from normalized flagArgs.
 func chatWorkDirFromArgs(flagArgs []string) string {
 	workDir := "."
 	for i := 0; i < len(flagArgs); i++ {
 		a := flagArgs[i]
-		for _, name := range []string{"--cwd", "-cwd", "-C", "--cd", "-cd"} {
+		for _, name := range []string{"--cwd", "-cwd", "-C"} {
 			if a == name && i+1 < len(flagArgs) {
 				workDir = flagArgs[i+1]
 				i++
@@ -76,10 +76,9 @@ func chatWorkDirFromArgs(flagArgs []string) string {
 }
 
 // cmdResume implements `relay resume [target] [flags] [prompt...]`.
-// With no target it continues the most recent session (like -c / --continue).
+// With no target it resumes the most recent session in .relay/sessions.
 func cmdResume(args []string) error {
 	var rest []string
-	lastFlag := false
 	passthrough := false
 	for _, a := range args {
 		if a == "--" {
@@ -89,18 +88,14 @@ func cmdResume(args []string) error {
 			rest = append(rest, a)
 			continue
 		}
-		switch a {
-		case "-h", "--help":
+		if a == "-h" || a == "--help" {
 			printResumeUsage(os.Stderr)
 			return flag.ErrHelp
-		case "--last":
-			lastFlag = true
-		default:
-			rest = append(rest, a)
 		}
+		rest = append(rest, a)
 	}
 	flagArgs, posArgs := normalizeChatArgs(rest)
-	printRequested := flagPresent(flagArgs, "-p", "--print", "--prompt")
+	printRequested := flagPresent(flagArgs, "-p")
 	hasExplicitResume := flagPresent(flagArgs, "--resume")
 	target := ""
 	remainingPos := posArgs
@@ -117,54 +112,30 @@ func cmdResume(args []string) error {
 			target = posArgs[0]
 			remainingPos = posArgs[1:]
 		}
-		if target != "" && lastFlag {
-			return fmt.Errorf("%w: cannot combine --last with a session target", errUsage)
-		}
 	}
-	if target != "" && flagPresent(flagArgs, "--resume") {
+	if target != "" && hasExplicitResume {
 		return fmt.Errorf("%w: cannot combine a positional session target with --resume", errUsage)
 	}
 
 	fwd := append([]string(nil), flagArgs...)
+	resumeLatest := false
 	if target != "" {
 		fwd = append(fwd, "--resume", target)
-	} else if !flagPresent(flagArgs, "-c", "--continue", "--resume") {
-		fwd = append(fwd, "--continue")
+	} else if !hasExplicitResume {
+		resumeLatest = true
 	}
 	if len(remainingPos) > 0 {
 		fwd = append(fwd, strings.Join(remainingPos, " "))
 	}
-	return cmdChat(fwd)
-}
-
-// cmdExec implements `relay exec [flags] [prompt...]` as a non-interactive one-shot run.
-func cmdExec(args []string) error {
-	for _, a := range args {
-		if a == "--" {
-			break
-		}
-		if a == "-h" || a == "--help" {
-			printExecUsage(os.Stderr)
-			return flag.ErrHelp
-		}
-	}
-	return cmdChat(append([]string{"--print"}, args...))
+	return cmdChatWithOptions(fwd, resumeLatest)
 }
 
 // resolveChatPrompt resolves the prompt text passed to RunChat. Non-empty prompt
 // implies one-shot mode in RunChat; empty prompt with no error means interactive REPL.
-// With printMode (-p/--print), a missing (or bare "-") prompt is read from piped stdin;
+// With printMode (-p), a missing (or bare "-") prompt is read from piped stdin;
 // if stdin is a terminal/char device or empty, it fails with errUsage instead of hanging.
-func resolveChatPrompt(stdin io.Reader, stdinIsCharDevice bool, printMode bool, promptFlag string, posArgs []string) (string, error) {
-	posPrompt := strings.TrimSpace(strings.Join(posArgs, " "))
-	explicitPrompt := strings.TrimSpace(promptFlag)
-	if explicitPrompt != "" && posPrompt != "" {
-		return "", fmt.Errorf("%w: cannot combine --prompt with positional prompt (use -p with positional prompt instead)", errUsage)
-	}
-	prompt := explicitPrompt
-	if prompt == "" {
-		prompt = posPrompt
-	}
+func resolveChatPrompt(stdin io.Reader, stdinIsCharDevice bool, printMode bool, posArgs []string) (string, error) {
+	prompt := strings.TrimSpace(strings.Join(posArgs, " "))
 	if printMode && (prompt == "" || prompt == "-") {
 		prompt = ""
 		if !stdinIsCharDevice && stdin != nil {
@@ -175,7 +146,7 @@ func resolveChatPrompt(stdin io.Reader, stdinIsCharDevice bool, printMode bool, 
 			prompt = strings.TrimSpace(string(data))
 		}
 		if prompt == "" {
-			return "", fmt.Errorf("%w: -p/--print requires a prompt argument or piped stdin", errUsage)
+			return "", fmt.Errorf("%w: -p requires a prompt argument or piped stdin", errUsage)
 		}
 	}
 	return prompt, nil
@@ -191,9 +162,6 @@ func cmdHelp(args []string) error {
 		return cmdChat([]string{"-h"})
 	case "resume":
 		printResumeUsage(os.Stderr)
-		return flag.ErrHelp
-	case "exec":
-		printExecUsage(os.Stderr)
 		return flag.ErrHelp
 	case "rpc":
 		return cmdRPC([]string{"-h"})
@@ -241,12 +209,10 @@ var chatHelpSections = []chatHelpSection{
 		title: "Common options:",
 		rows: []chatHelpRow{
 			{"-m, --model <model>", []string{"m", "model"}},
-			{"-c, --continue", []string{"c", "continue"}},
 			{"--resume <target>", []string{"resume"}},
 			{"--session <dir|name>", []string{"session"}},
-			{"-p, --print", []string{"p", "print"}},
-			{"--prompt <text>", []string{"prompt"}},
-			{"-C, --cd, --cwd <dir>", []string{"C", "cd", "cwd"}},
+			{"-p", []string{"p"}},
+			{"-C, --cwd <dir>", []string{"C", "cwd"}},
 			{"--thinking <level>", []string{"thinking"}},
 			{"--approve <policy>", []string{"approve"}},
 		},
@@ -293,8 +259,8 @@ func printChatUsage(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprint(w, `usage: relay chat [flags] [prompt...]
        relay [flags] [prompt...]
 
-Starts interactive chat by default. With a positional prompt, -p/--print, or --prompt,
-runs one prompt non-interactively and exits. Bare -p (or -p -) reads piped stdin.
+Starts interactive chat by default. With a positional prompt or -p, runs one
+prompt non-interactively and exits. Bare -p (or -p -) reads piped stdin.
 Flags may appear before or after prompt words.
 
 `)
@@ -329,22 +295,11 @@ func printResumeUsage(w io.Writer) {
 	fmt.Fprint(w, `usage: relay resume [target] [flags] [prompt...]
 
 Resume an existing session and enter interactive chat (or run a prompt once if given).
-[target] may be a 1-based number from 'relay chat' /resume or /sessions lists, an exact
-session name, a unique name prefix, or a session directory path. With no target (or with
---last), continues the most recent session in .relay/sessions, like -c/--continue.
-Remaining flags and optional trailing prompt are forwarded to 'relay chat'. When -p/--print
-is given, a leading word is treated as [target] only if it names an existing session;
-otherwise all positional words form the prompt on the most recent session.
-`)
-}
-
-func printExecUsage(w io.Writer) {
-	fmt.Fprint(w, `usage: relay exec [flags] <prompt...>
-       relay exec [flags] -p [<prompt>]
-       echo <prompt> | relay exec [flags]
-
-Run a single non-interactive prompt and exit (equivalent to 'relay --print ...', similar
-to 'codex exec'). Reads the prompt from positional arguments, -p/--prompt, or piped stdin
-when the prompt is omitted or '-'.
+[target] may be a 1-based number from 'relay chat' /resume list, an exact session name,
+a unique name prefix, or a session directory path. With no target, resumes the most
+recent session in .relay/sessions. Remaining flags and optional trailing prompt are
+forwarded to 'relay chat'. When -p is given, a leading word is treated as [target] only
+if it names an existing session; otherwise all positional words form the prompt on the
+most recent session.
 `)
 }

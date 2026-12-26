@@ -101,9 +101,9 @@ func TestCLIPrintFlagAndStdinPrompt(t *testing.T) {
 		}
 
 		// --print alias + `-` stdin marker.
-		r = run("dash marker stdin\n", "--print", "-")
+		r = run("dash marker stdin\n", "-p", "-")
 		if r.code != 0 || !strings.Contains(r.lastReq, "dash marker stdin") {
-			t.Fatalf("--print - with stdin failed: code=%d req=%s errOut=%s", r.code, r.lastReq, r.errOut)
+			t.Fatalf("-p - with stdin failed: code=%d req=%s errOut=%s", r.code, r.lastReq, r.errOut)
 		}
 	})
 
@@ -123,11 +123,7 @@ func TestCLIPrintFlagAndStdinPrompt(t *testing.T) {
 			t.Fatalf("-p -- -dash failed: code=%d req=%s errOut=%s", r.code, r.lastReq, r.errOut)
 		}
 
-		// Legacy --prompt string flag still works on its own.
-		r = run("", "--prompt", "legacy prompt flag")
-		if r.code != 0 || !strings.Contains(r.lastReq, "legacy prompt flag") {
-			t.Fatalf("--prompt legacy form failed: code=%d req=%s errOut=%s", r.code, r.lastReq, r.errOut)
-		}
+
 	})
 
 	t.Run("print combined with session continuation", func(t *testing.T) {
@@ -135,10 +131,10 @@ func TestCLIPrintFlagAndStdinPrompt(t *testing.T) {
 		if seed.code != 0 {
 			t.Fatalf("seed failed: %s", seed.errOut)
 		}
-		// `relay -c -p` (flags only, no positional prompt) must read stdin and continue the session.
-		r := run("stdin followup after -c\n", "-c", "-p", "--cwd", workDir)
-		if r.code != 0 || !strings.Contains(r.lastReq, "seed before -c -p") || !strings.Contains(r.lastReq, "stdin followup after -c") {
-			t.Fatalf("-c -p with stdin failed: code=%d req=%s errOut=%s", r.code, r.lastReq, r.errOut)
+		// `relay resume -p` (flags only, no positional prompt) must read stdin and continue the latest session.
+		r := run("stdin followup after resume\n", "resume", "-p", "--cwd", workDir)
+		if r.code != 0 || !strings.Contains(r.lastReq, "seed before -c -p") || !strings.Contains(r.lastReq, "stdin followup after resume") {
+			t.Fatalf("resume -p with stdin failed: code=%d req=%s errOut=%s", r.code, r.lastReq, r.errOut)
 		}
 
 		// `relay resume -p <prompt>`: first positional is not a session name -> prompt on latest session.
@@ -157,7 +153,7 @@ func TestCLIPrintFlagAndStdinPrompt(t *testing.T) {
 	t.Run("error cases exit 2 without LLM calls or hangs", func(t *testing.T) {
 		// Empty pipe stdin + bare -p -> usage error.
 		r := run("", "-p")
-		if r.code != 2 || !strings.Contains(r.errOut, "-p/--print requires a prompt") || r.calls != 0 {
+		if r.code != 2 || !strings.Contains(r.errOut, "-p requires a prompt") || r.calls != 0 {
 			t.Fatalf("bare -p with empty stdin should exit 2: code=%d calls=%d errOut=%s", r.code, r.calls, r.errOut)
 		}
 		// Char device stdin (like /dev/null or a terminal) must never block waiting for input.
@@ -170,10 +166,10 @@ func TestCLIPrintFlagAndStdinPrompt(t *testing.T) {
 		if r.code != 2 || r.calls != 0 {
 			t.Fatalf("bare -p with char-device stdin should exit 2 without hanging: code=%d errOut=%s", r.code, r.errOut)
 		}
-		// Ambiguous --prompt + positional prompt.
-		r = run("", "pos prompt", "--prompt", "explicit")
-		if r.code != 2 || !strings.Contains(r.errOut, "cannot combine --prompt with positional prompt") || r.calls != 0 {
-			t.Fatalf("ambiguous --prompt + positional should exit 2: code=%d errOut=%s", r.code, r.errOut)
+		// Removed -c flag exits 2.
+		r = run("", "-c", "-p", "hi")
+		if r.code != 2 || r.calls != 0 {
+			t.Fatalf("removed -c should exit 2: code=%d errOut=%s", r.code, r.errOut)
 		}
 	})
 }

@@ -17,7 +17,7 @@ import (
 	"relay/tests/testutil"
 )
 
-func TestSlashForkBareThinkingAndNew(t *testing.T) {
+func TestSlashThinkingAndNew(t *testing.T) {
 	bin := testutil.BuildRelay(t)
 	t.Setenv("TEST_KEY", "test-key")
 
@@ -44,8 +44,7 @@ func TestSlashForkBareThinkingAndNew(t *testing.T) {
 		"/thinking",
 		"/thinking bogus-level",
 		"/thinking high",
-		"/fork",
-		"after fork marker-gamma",
+		"after thinking marker-gamma",
 		"/new",
 		"after new marker-delta",
 		"/exit",
@@ -73,13 +72,13 @@ func TestSlashForkBareThinkingAndNew(t *testing.T) {
 		t.Fatalf("expected 3 LLM calls (got %d):\n%s\nstderr=%s", len(bodies), strings.Join(bodies, "\n---\n"), errOut.String())
 	}
 	if !strings.Contains(bodies[1], "marker-alpha") || !strings.Contains(bodies[1], "marker-gamma") {
-		t.Fatalf("bare /fork must carry current conversation history into forked session:\n%s", bodies[1])
+		t.Fatalf("/thinking high must carry current conversation history into forked session:\n%s", bodies[1])
 	}
 	if strings.Contains(bodies[2], "marker-alpha") || strings.Contains(bodies[2], "marker-gamma") || !strings.Contains(bodies[2], "marker-delta") {
 		t.Fatalf("/new must reset conversation history before marker-delta:\n%s", bodies[2])
 	}
 	gotOut := out.String()
-	for _, want := range []string{"[thinking] current=off", "[thinking] level=high session=", "[forked] session=", "[new] new session="} {
+	for _, want := range []string{"[thinking] current=off", "[thinking] level=high session=", "[new] new session="} {
 		if !strings.Contains(gotOut, want) {
 			t.Fatalf("missing %q in output:\n%s", want, gotOut)
 		}

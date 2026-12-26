@@ -82,15 +82,12 @@ func (s *chatSession) resetSessionUsageAndTrackers() {
 }
 
 // startFreshSession starts a brand-new empty session with the current profile (no history fork).
-func (s *chatSession) startFreshSession(label string, clearScreen bool) error {
+func (s *chatSession) startFreshSession(label string) error {
 	newSession := filepath.Join(filepath.Dir(s.cfg.SessionDir), fmt.Sprintf("%s-%s", time.Now().Format("20060102-150405"), store.NewID()[:4]))
 	if err := s.restartSession(s.cfg.ProfileDir, newSession); err != nil {
 		return err
 	}
 	s.resetSessionUsageAndTrackers()
-	if clearScreen && s.isTTY {
-		fmt.Fprint(s.cfg.Out, "\x1b[2J\x1b[H")
-	}
 	fmt.Fprintf(s.cfg.Out, "[%s] new session=%s (fresh context)\n", label, filepath.Base(newSession))
 	return nil
 }

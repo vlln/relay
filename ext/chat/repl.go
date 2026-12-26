@@ -134,15 +134,6 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 			}
 			break
 		}
-		if line == "/abort" {
-			if isActive {
-				s.abortTurn()
-			} else {
-				fmt.Fprintln(s.cfg.Out, "[chat] no active turn")
-			}
-			refreshPrompt()
-			continue
-		}
 		if isActive {
 			if handled, err := s.handleReadOnlySlash(line); handled {
 				if err != nil {
@@ -152,7 +143,7 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 				continue
 			}
 			if strings.HasPrefix(line, "/") && !strings.HasPrefix(line, "//") {
-				fmt.Fprintf(s.cfg.ErrOut, "[chat] wait for turn to finish or /abort before %q\n", line)
+				fmt.Fprintf(s.cfg.ErrOut, "[chat] wait for turn to finish or press Ctrl+C before %q\n", line)
 				refreshPrompt()
 				continue
 			}

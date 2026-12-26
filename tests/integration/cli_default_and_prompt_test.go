@@ -121,7 +121,7 @@ func TestCLIBareRelayAndPositionalPrompt(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err = cmd.Run()
-	if err == nil || stderr.String() == "" || !strings.Contains(stderr.String(), "cannot combine --prompt with positional prompt") {
+	if err == nil || stderr.String() == "" || !strings.Contains(stderr.String(), "flag provided but not defined: -prompt") {
 		t.Fatalf("expected usage error for --prompt + positional prompt, err=%v stderr=%s", err, stderr.String())
 	}
 }

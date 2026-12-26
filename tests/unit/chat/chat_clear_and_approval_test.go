@@ -18,7 +18,7 @@ import (
 	"relay/tests/testutil"
 )
 
-func TestChatClearStartsFreshSessionWithoutHistory(t *testing.T) {
+func TestChatNewStartsFreshSessionWithoutHistory(t *testing.T) {
 	bin := testutil.BuildRelay(t)
 	t.Setenv("TEST_KEY", "test-key")
 
@@ -41,7 +41,7 @@ func TestChatClearStartsFreshSessionWithoutHistory(t *testing.T) {
 	sessionsRoot := filepath.Join(t.TempDir(), ".relay", "sessions")
 	sessDir := filepath.Join(sessionsRoot, "s1")
 	var out, errOut bytes.Buffer
-	in := strings.NewReader("remember marker-secret-xyz\n/clear\nsecond turn\n/quit\n")
+	in := strings.NewReader("remember marker-secret-xyz\n/new\nsecond turn\n/quit\n")
 
 	err := cli.RunChat(cli.ChatConfig{
 		BinaryPath: bin,
@@ -65,9 +65,9 @@ func TestChatClearStartsFreshSessionWithoutHistory(t *testing.T) {
 		t.Fatalf("first request missing turn-1 marker: %s", bodies[0])
 	}
 	if strings.Contains(bodies[1], "marker-secret-xyz") {
-		t.Fatalf("/clear did NOT clear conversation context; second request still contains marker:\n%s", bodies[1])
+		t.Fatalf("/new did NOT reset conversation context; second request still contains marker:\n%s", bodies[1])
 	}
-	if !strings.Contains(out.String(), "[clear] new session=") || !strings.Contains(out.String(), "(fresh context)") {
+	if !strings.Contains(out.String(), "[new] new session=") || !strings.Contains(out.String(), "(fresh context)") {
 		t.Fatalf("missing fresh-session confirmation in output: %q", out.String())
 	}
 

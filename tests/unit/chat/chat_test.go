@@ -53,12 +53,10 @@ func TestChatTreeAndFork(t *testing.T) {
 	if !strings.Contains(got, "[tree] session=") || !strings.Contains(got, "<- HEAD") {
 		t.Fatalf("expected /tree output, got: %s", got)
 	}
-	if !strings.Contains(got, "[forked] session=") {
-		t.Fatalf("expected /fork output, got: %s", got)
+	if !strings.Contains(errOut.String(), `unknown command "/fork`) {
+		t.Fatalf("expected removed /fork to report unknown command, stderr=%q", errOut.String())
 	}
-	if _, err := os.Stat(filepath.Join(forkedDir, "manifest.json")); err != nil {
-		t.Fatalf("expected forked session manifest.json: %v", err)
-	}
+	_ = forkedDir
 }
 
 func TestChatApprovalAsk(t *testing.T) {
@@ -193,7 +191,7 @@ func TestChatAtFileMediaSessionsAndModelSwitch(t *testing.T) {
 
 	sessDir := filepath.Join(workDir, ".relay", "sessions", "s1")
 	var out, errOut bytes.Buffer
-	in := strings.NewReader("inspect @notes.txt and @pixel.png\n/sessions\n/model openai_chat/gpt-4o\nhello after switch\n/quit\n")
+	in := strings.NewReader("inspect @notes.txt and @pixel.png\n/resume\n/model openai_chat/gpt-4o\nhello after switch\n/quit\n")
 	err := cli.RunChat(cli.ChatConfig{
 		BinaryPath: bin,
 		ProfileDir: outProf,
@@ -211,7 +209,7 @@ func TestChatAtFileMediaSessionsAndModelSwitch(t *testing.T) {
 			seenNote.Load(), seenImage.Load(), seenOpenAI.Load(), out.String(), errOut.String())
 	}
 	if !strings.Contains(out.String(), "[sessions]") || !strings.Contains(out.String(), "* s1") {
-		t.Fatalf("expected /sessions output, got %q", out.String())
+		t.Fatalf("expected /resume sessions output, got %q", out.String())
 	}
 	if !strings.Contains(out.String(), "[model] switched=openai_chat/gpt-4o") || !strings.Contains(out.String(), "ok-openai") {
 		t.Fatalf("expected /model switch output, got %q", out.String())
@@ -247,7 +245,9 @@ func TestCoverageChatSlashCommands(t *testing.T) {
 		"/tree",
 		"/compact manual summary",
 		"/checkout root",
-		"/fork only-one-arg",
+		"/clear",
+		"/sessions",
+		"/abort",
 		"/split",
 		"/verify",
 		"/quit",
@@ -266,7 +266,7 @@ func TestCoverageChatSlashCommands(t *testing.T) {
 		t.Fatalf("RunChat failed: %v\nstderr=%s", err, errOut.String())
 	}
 	gotOut := out.String()
-	for _, want := range []string{"[chat] commands:", "[status]", "[tree]", "[checkout] branch=", "usage: /fork"} {
+	for _, want := range []string{"[chat] commands:", "[status]", "[tree]", "[checkout] branch="} {
 		if !strings.Contains(gotOut, want) {
 			t.Fatalf("missing %q in chat output:\n%s", want, gotOut)
 		}
@@ -358,7 +358,7 @@ func TestPropertyCLIContinueProfileContinuity(t *testing.T) {
 	}
 
 	// 1. `-c` on empty workspace must fail cleanly with clear message.
-	if out, err := runCLI("chat", "-cwd", tmp, "-c", "-p", "hi"); err == nil || !strings.Contains(out, "no previous session") {
+	if out, err := runCLI("resume", "-cwd", tmp, "-p", "hi"); err == nil || !strings.Contains(out, "no previous session") {
 		t.Fatalf("expected clear error on empty -c, err=%v out=%q", err, out)
 	}
 
@@ -369,7 +369,7 @@ func TestPropertyCLIContinueProfileContinuity(t *testing.T) {
 
 	// 3. Mutate AGENTS.md (which would change BuildAuto fingerprint) and run `-c`.
 	_ = os.WriteFile(filepath.Join(tmp, "AGENTS.md"), []byte("V2_CONTEXT_CHANGED"), 0o644)
-	if out, err := runCLI("chat", "-cwd", tmp, "-c", "-p", "turn2"); err != nil {
+	if out, err := runCLI("resume", "-cwd", tmp, "-p", "turn2"); err != nil {
 		t.Fatalf("relay chat -c failed after AGENTS.md edit: %v\nout=%s", err, out)
 	}
 }
@@ -390,7 +390,7 @@ func TestChatUX_SlashCommandValidationAndRecovery(t *testing.T) {
 
 	profDir := testutil.WriteCLITestProfile(t, srv.URL)
 	var out, errOut bytes.Buffer
-	in := strings.NewReader("/checkout\n/fork too-many-args-here\n/hlep\n/checkout nonexistent-id\n//escaped\n/quit\n")
+	in := strings.NewReader("/checkout\n/hlep\n/checkout nonexistent-id\n//escaped\n/quit\n")
 	err := cli.RunChat(cli.ChatConfig{
 		BinaryPath: bin,
 		ProfileDir: profDir,
@@ -408,7 +408,7 @@ func TestChatUX_SlashCommandValidationAndRecovery(t *testing.T) {
 	if !strings.Contains(seenPrompts[0], "/escaped") {
 		t.Fatalf("expected //escaped to unescape to /escaped, got: %s", seenPrompts[0])
 	}
-	if !strings.Contains(out.String(), "[chat] usage: /checkout") || !strings.Contains(out.String(), "[chat] usage: /fork") {
+	if !strings.Contains(out.String(), "[chat] usage: /checkout") {
 		t.Fatalf("expected usage hints for bare /checkout and invalid /fork, out=%q", out.String())
 	}
 	if !strings.Contains(errOut.String(), `[chat] unknown command "/hlep"`) {
@@ -498,7 +498,7 @@ func TestCLI_ContinueWithDifferentModelAutoForks(t *testing.T) {
 	}
 
 	// Run 2: continue (-c) while switching to OpenAI model -> must auto-fork cleanly without fingerprint mismatch
-	cmd2 := exec.Command(bin, "chat", "--cwd", workDir, "-c", "--model", "openai/gpt-4o", "-p", "follow up")
+	cmd2 := exec.Command(bin, "resume", "--cwd", workDir, "--model", "openai/gpt-4o", "-p", "follow up")
 	out2, err := cmd2.CombinedOutput()
 	if err != nil {
 		t.Fatalf("run2 (-c --model openai/gpt-4o) failed: %v\n%s", err, out2)

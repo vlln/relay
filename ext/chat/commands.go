@@ -24,13 +24,10 @@ func printHelp(out io.Writer, color bool) {
 		{"/thinking [level]", "show or set thinking level (off|low|medium|high)"},
 		{"/compact [summary]", "append a manual summary snapshot"},
 		{"/new", "start a new session with current profile (resets context)"},
-		{"/clear", "clear screen and start a fresh session (resets context)"},
-		{"/sessions, /resume", "list sessions (/resume <#|name> switches session)"},
+		{"/resume [#|name]", "list sessions or switch to a saved session"},
 		{"/tree", "show branches and recent entries with HEAD"},
 		{"/checkout <id|root>", "move HEAD without copying history"},
-		{"/fork [prof sess]", "fork current position (optional profile+session dirs)"},
 		{"/skill:<name> [msg]", "explicitly invoke a skill (.agents/skills or .relay/skills)"},
-		{"/abort", "abort the currently running turn"},
 		{"/quit, /exit", "exit relay chat"},
 	}
 	fmt.Fprintln(out, styleANSI(color, "1", "[chat] commands:"))
@@ -44,7 +41,7 @@ func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 	switch line {
 	case "/help":
 		printHelp(s.cfg.Out, useANSIColor(s.isTTY))
-	case "/sessions", "/resume":
+	case "/resume":
 		printSessions(s.cfg.Out, s.cfg.SessionDir)
 	case "/status":
 		sid, leaf := s.getProc().Status()
@@ -77,10 +74,6 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 	cmd, arg, _ := strings.Cut(line, " ")
 	arg = strings.TrimSpace(arg)
 	switch cmd {
-	case "/clear":
-		if err := s.startFreshSession("clear", true); err != nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[clear] error: %v\n", err)
-		}
 	case "/model":
 		if arg == "" {
 			if meta, err := session.InspectProfileStrict(s.cfg.ProfileDir); err == nil {
@@ -136,28 +129,8 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		if err := s.getProc().Checkout(targetPtr); err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", err)
 		}
-	case "/fork":
-		fields := strings.Fields(arg)
-		var profTarget, sessTarget string
-		switch len(fields) {
-		case 0:
-			profTarget = s.cfg.ProfileDir
-			sessTarget = newSessionDir(s.cfg.SessionDir, "fork")
-		case 2:
-			profTarget, sessTarget = fields[0], fields[1]
-		default:
-			fmt.Fprintln(s.cfg.Out, "[chat] usage: /fork [<profile-dir> <session-dir>]")
-			return true, nil
-		}
-		forkRes, err := s.forkAndRestart(profTarget, sessTarget, "")
-		if err != nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[fork] error: %v\n", err)
-			return true, nil
-		}
-		fmt.Fprintf(s.cfg.Out, "[forked] session=%s fingerprint=%s boundary=%s\n",
-			forkRes.SessionID, forkRes.ProfileFingerprint, forkRes.ForkBoundary)
 	case "/new":
-		if err := s.startFreshSession("new", false); err != nil {
+		if err := s.startFreshSession("new"); err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[new] error: %v\n", err)
 		}
 	case "/resume":

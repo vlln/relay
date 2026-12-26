@@ -122,7 +122,7 @@ func (s *chatSession) abortTurn() {
 }
 
 // RunChat runs an interactive REPL (or single-shot `-p` prompt) driving `relay rpc` (Layer 0)
-// + `ext/runtime` (Layer 1). Supports `/checkout <id>` and `/fork <new-profile-dir> <new-session-dir>`.
+// + `ext/runtime` (Layer 1). Supports `/checkout <id>` and `/resume [#|name]`.
 func RunChat(cfg ChatConfig) error {
 	isStdin := cfg.Prompt == "" && (cfg.In == nil || cfg.In == os.Stdin)
 	if cfg.In == nil {
