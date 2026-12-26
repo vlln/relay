@@ -4,13 +4,14 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
-	"strconv"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -23,6 +24,7 @@ type Log struct {
 	mu                 sync.RWMutex
 	dir                string
 	lockFile           *os.File
+	repairOnOpen       bool
 	activeFile         *os.File
 	activeFileBranch   string
 	blobThreshold      int
@@ -120,6 +122,7 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 		return &Log{
 			dir:                dir,
 			lockFile:           lockFile,
+			repairOnOpen:       true,
 			blobThreshold:      DefaultBlobThreshold,
 			blobCache:          newBlobCache(defaultBlobCacheBytes),
 			header:             hdr,
@@ -130,7 +133,7 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 			byID:               make(map[string]entryLoc),
 		}, nil
 	}
-	l, err := Open(dir)
+	l, err := openInternal(dir, true)
 	if err != nil {
 		_ = releaseSessionLock(lockFile)
 		return nil, err
@@ -144,10 +147,14 @@ func OpenOrCreate(path, sessionID, profileFingerprint string) (*Log, error) {
 	return l, nil
 }
 
-// Open loads an existing session directory tear-safely.
+// Open loads an existing session directory tear-safely and strictly read-only on disk.
 // On cold start it loads ONLY the active branch ancestry chain (skipping dead rewind branches
 // and never reading blobs/ from disk).
 func Open(path string) (*Log, error) {
+	return openInternal(path, false)
+}
+
+func openInternal(path string, repairOnOpen bool) (*Log, error) {
 	dir := sessionDirFromPath(path)
 	manifestBytes, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {
@@ -158,7 +165,7 @@ func Open(path string) (*Log, error) {
 		return nil, fmt.Errorf("invalid session manifest in %s", dir)
 	}
 	hdr.Branches = make(map[string]BranchMeta)
-	if err := loadBranchesLog(dir, hdr.Branches); err != nil {
+	if err := loadBranchesLog(dir, hdr.Branches, repairOnOpen); err != nil {
 		return nil, fmt.Errorf("load branches.jsonl in %s: %w", dir, err)
 	}
 	if len(hdr.Branches) == 0 {
@@ -176,6 +183,7 @@ func Open(path string) (*Log, error) {
 
 	l := &Log{
 		dir:                dir,
+		repairOnOpen:       repairOnOpen,
 		blobThreshold:      DefaultBlobThreshold,
 		blobCache:          newBlobCache(defaultBlobCacheBytes),
 		header:             hdr,
@@ -252,8 +260,85 @@ func parseBranchLines(p string, data []byte, allowTrailingTear bool) ([]Entry, [
 	return entries, compactions, validBytes, torn, nil
 }
 
+// remainingIsWhitespace reports whether r contains only ASCII whitespace bytes until EOF.
+func remainingIsWhitespace(r *bufio.Reader) (bool, error) {
+	buf := make([]byte, 4096)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 && len(bytes.TrimSpace(buf[:n])) > 0 {
+			return false, nil
+		}
+		if err == io.EOF {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
+
+// parseBranchReader streams a branch JSONL file line-by-line without buffering the full file in RAM.
+func parseBranchReader(p string, r io.Reader, allowTrailingTear bool) ([]Entry, []int, int64, bool, bool, error) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var entries []Entry
+	var compactions []int
+	var offset int64
+	var validBytes int64
+	var lastValidByte byte
+	lineNum := 0
+	torn := false
+
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			nextOffset := offset + int64(len(line))
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) == 0 {
+				offset = nextOffset
+				validBytes = offset
+				lastValidByte = line[len(line)-1]
+			} else {
+				lineNum++
+				var e Entry
+				if uerr := json.Unmarshal(trimmed, &e); uerr != nil {
+					if allowTrailingTear {
+						wsOnly := err == io.EOF
+						if !wsOnly {
+							var rerr error
+							wsOnly, rerr = remainingIsWhitespace(br)
+							if rerr != nil {
+								return nil, nil, 0, false, false, rerr
+							}
+						}
+						if wsOnly {
+							torn = true
+							break
+						}
+					}
+					return nil, nil, 0, false, false, fmt.Errorf("corrupted JSON at line %d of %s: %w", lineNum, p, uerr)
+				}
+				if e.Type == TypeCompaction {
+					compactions = append(compactions, len(entries))
+				}
+				entries = append(entries, e)
+				offset = nextOffset
+				validBytes = offset
+				lastValidByte = line[len(line)-1]
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, 0, false, false, err
+		}
+	}
+	needsNewline := validBytes > 0 && lastValidByte != '\n'
+	return entries, compactions, validBytes, torn, needsNewline, nil
+}
+
 func (l *Log) repairBranchTailLocked(branch, p string, validBytes int64, torn, needsNewline bool) error {
-	if !torn && !needsNewline {
+	if !l.repairOnOpen || (!torn && !needsNewline) {
 		return nil
 	}
 	if l.activeFile != nil && l.activeFileBranch == branch {
@@ -293,7 +378,7 @@ func (l *Log) loadBranchLocked(branch string) error {
 		return l.loadBranchPrefixLocked(branch)
 	}
 	p := l.branchPath(branch)
-	data, err := os.ReadFile(p)
+	f, err := os.Open(p)
 	if os.IsNotExist(err) {
 		l.branches[branch] = nil
 		l.branchLoaded[branch] = true
@@ -302,12 +387,12 @@ func (l *Log) loadBranchLocked(branch string) error {
 	if err != nil {
 		return err
 	}
-	entries, compactions, validBytes, torn, err := parseBranchLines(p, data, true)
+	entries, compactions, validBytes, torn, needsNewline, err := parseBranchReader(p, f, true)
+	_ = f.Close()
 	if err != nil {
 		return err
 	}
-	needsNewline := validBytes > 0 && data[validBytes-1] != '\n'
-	if err := l.repairBranchTailLocked(branch, p, int64(validBytes), torn, needsNewline); err != nil {
+	if err := l.repairBranchTailLocked(branch, p, validBytes, torn, needsNewline); err != nil {
 		return err
 	}
 	for i, e := range entries {
@@ -447,11 +532,7 @@ func (l *Log) loadBranchPrefixLocked(branch string) error {
 		return err
 	}
 	defer f.Close()
-	buf := make([]byte, off)
-	if _, err := io.ReadFull(f, buf); err != nil {
-		return err
-	}
-	prefix, prefixComps, _, _, err := parseBranchLines(p, buf, false)
+	prefix, prefixComps, _, _, _, err := parseBranchReader(p, io.LimitReader(f, off), false)
 	if err != nil {
 		return err
 	}
@@ -642,7 +723,7 @@ type branchLogRecord struct {
 	CreatedAt      string  `json:"created_at"`
 }
 
-func headFilePath(dir string) string { return filepath.Join(dir, "HEAD") }
+func headFilePath(dir string) string    { return filepath.Join(dir, "HEAD") }
 func branchesLogPath(dir string) string { return filepath.Join(dir, "branches.jsonl") }
 
 func readHeadFileStrict(dir string) (HeadPointer, error) {
@@ -690,7 +771,7 @@ func writeHeadAtomic(dir string, h HeadPointer) error {
 	})
 }
 
-func loadBranchesLog(dir string, dst map[string]BranchMeta) error {
+func loadBranchesLog(dir string, dst map[string]BranchMeta, repair bool) error {
 	path := branchesLogPath(dir)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -698,6 +779,8 @@ func loadBranchesLog(dir string, dst map[string]BranchMeta) error {
 	}
 	var validEnd int64
 	var off int64
+	var torn bool
+	var needsNewline bool
 	for off < int64(len(data)) {
 		nl := bytes.IndexByte(data[off:], '\n')
 		var line []byte
@@ -712,15 +795,21 @@ func loadBranchesLog(dir string, dst map[string]BranchMeta) error {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
 			off = nextOff
-			if nl >= 0 {
-				validEnd = nextOff
-			}
+			validEnd = nextOff
+			needsNewline = nl < 0 && validEnd > 0
 			continue
 		}
 		var rec branchLogRecord
 		if err := json.Unmarshal(trimmed, &rec); err != nil || rec.Name == "" {
-			// Torn trailing line: truncate cleanly on recovery.
-			break
+			if len(bytes.TrimSpace(data[nextOff:])) == 0 {
+				// Torn trailing line: discard in memory, and truncate on disk only when repair==true.
+				torn = true
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("corrupted branch record in %s: %w", path, err)
+			}
+			return fmt.Errorf("empty branch name in %s", path)
 		}
 		dst[rec.Name] = BranchMeta{
 			ParentBranch:   rec.ParentBranch,
@@ -728,12 +817,35 @@ func loadBranchesLog(dir string, dst map[string]BranchMeta) error {
 			CreatedAt:      rec.CreatedAt,
 		}
 		off = nextOff
-		if nl >= 0 {
-			validEnd = nextOff
-		}
+		validEnd = nextOff
+		needsNewline = nl < 0
 	}
-	if validEnd < int64(len(data)) {
-		_ = os.Truncate(path, validEnd)
+	if repair && (torn || needsNewline) {
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		if torn {
+			if err := f.Truncate(validEnd); err != nil {
+				_ = f.Close()
+				return err
+			}
+		}
+		if needsNewline {
+			if _, err := f.Seek(validEnd, io.SeekStart); err != nil {
+				_ = f.Close()
+				return err
+			}
+			if _, err := f.Write([]byte{'\n'}); err != nil {
+				_ = f.Close()
+				return err
+			}
+		}
+		if err := syncData(f); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
 	}
 	return nil
 }
@@ -757,8 +869,10 @@ func (l *Log) appendBranchMetaLocked(name string, meta BranchMeta) error {
 		return err
 	}
 	data = append(data, '\n')
-	_, err = l.branchesFile.Write(data)
-	return err
+	if _, err = l.branchesFile.Write(data); err != nil {
+		return err
+	}
+	return syncData(l.branchesFile)
 }
 
 func maxBranchSeq(branches map[string]BranchMeta) int {

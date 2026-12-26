@@ -44,11 +44,19 @@ func (c *blobCache) put(k string, v string) {
 	}
 	for c.curBytes+len(v) > c.maxBytes && len(c.order) > 0 {
 		evict := c.order[0]
+		c.order[0] = ""
 		c.order = c.order[1:]
 		if old, ok := c.items[evict]; ok {
 			c.curBytes -= len(old)
 			delete(c.items, evict)
 		}
+	}
+	if len(c.order) == 0 {
+		c.order = nil
+	} else if cap(c.order) > 256 && len(c.order)*4 < cap(c.order) {
+		compact := make([]string, len(c.order))
+		copy(compact, c.order)
+		c.order = compact
 	}
 	c.items[k] = v
 	c.order = append(c.order, k)
