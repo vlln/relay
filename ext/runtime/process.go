@@ -25,6 +25,7 @@ type ExternalToolConfig struct {
 	Env           map[string]string `json:"env,omitempty"`
 	TimeoutMs     int               `json:"timeout_ms,omitempty"`
 	CancelGraceMs int               `json:"cancel_grace_ms,omitempty"`
+	Stateless     bool              `json:"stateless,omitempty"`
 	Tools         []string          `json:"tools"`
 }
 
@@ -234,5 +235,19 @@ func (p *residentProcess) call(parentCtx context.Context, callID, name string, i
 		case rr := <-finalCh:
 			return handleFinal(rr)
 		}
+	}
+}
+
+func (p *residentProcess) isRunning() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cmd == nil || p.waitDone == nil {
+		return false
+	}
+	select {
+	case <-p.waitDone:
+		return false
+	default:
+		return true
 	}
 }

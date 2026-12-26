@@ -176,6 +176,7 @@ func (r *Registry) registerToolBinary(setName, envKey, binName string, defaultTi
 		Command:   bin,
 		Args:      cmdArgs,
 		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
+		Stateless: setName == "pi" || setName == "fs" || setName == "web" || setName == "subagent",
 		Tools:     tools,
 	})
 }
@@ -384,5 +385,35 @@ func (r *Registry) Close() {
 		p.mu.Lock()
 		p.cleanupLocked()
 		p.mu.Unlock()
+	}
+}
+
+// HasLiveStatefulProcesses reports whether any non-stateless resident tool
+// process (such as pty, shell, MCP servers, or custom external tools) is
+// currently running inside this registry.
+func (r *Registry) HasLiveStatefulProcesses() bool {
+	r.mu.RLock()
+	procs := append([]*residentProcess(nil), r.procs...)
+	r.mu.RUnlock()
+	for _, p := range procs {
+		if !p.cfg.Stateless && p.isRunning() {
+			return true
+		}
+	}
+	return false
+}
+
+// CloseStateless stops only stateless resident tool processes (e.g. pi, fs, web,
+// subagent), preserving any running stateful processes such as pty, shell, or MCP.
+func (r *Registry) CloseStateless() {
+	r.mu.RLock()
+	procs := append([]*residentProcess(nil), r.procs...)
+	r.mu.RUnlock()
+	for _, p := range procs {
+		if p.cfg.Stateless {
+			p.mu.Lock()
+			p.cleanupLocked()
+			p.mu.Unlock()
+		}
 	}
 }

@@ -133,6 +133,10 @@ func (s *acpServer) resolveSessionProfile(sessDir, cwd string) (string, error) {
 }
 
 func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMCPServer) (*acpSession, error) {
+	return s.setupSessionWithRegistry(sessID, sessDir, cwd, mcpServers, nil, nil)
+}
+
+func (s *acpServer) setupSessionWithRegistry(sessID, sessDir, cwd string, mcpServers []acpMCPServer, reusedReg *runtime.Registry, reusedExtraTools []profile.ToolDeclaration) (*acpSession, error) {
 	cwd = strings.TrimSpace(cwd)
 	baseProfileDir, err := s.resolveSessionProfile(sessDir, cwd)
 	if err != nil {
@@ -143,9 +147,12 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		fmt.Fprintf(os.Stderr, "relay-acp: warning: load hooks: %v\n", err)
 		hookRunner = nil
 	}
-	reg := runtime.NewRegistry()
-	reg.SetDaemonSocket(s.daemonSocket)
-	reg.RegisterDefaults(s.toolTimeout, baseProfileDir, cwd, s.relayBin)
+	reg := reusedReg
+	if reg == nil {
+		reg = runtime.NewRegistry()
+		reg.SetDaemonSocket(s.daemonSocket)
+		reg.RegisterDefaults(s.toolTimeout, baseProfileDir, cwd, s.relayBin)
+	}
 
 	// Reference to the session created below so client-FS handlers can record exact diffs.
 	var sessRef *acpSession
@@ -264,14 +271,16 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 			reg.Register("edit", clientEdit)
 		}
 	}
-	if s.toolsCfg != "" {
-		if err := reg.LoadExternalFile(s.toolsCfg); err != nil {
-			reg.Close()
-			return nil, fmt.Errorf("load tools config: %w", err)
+	discoveredTools := reusedExtraTools
+	if reusedReg == nil {
+		if s.toolsCfg != "" {
+			if err := reg.LoadExternalFile(s.toolsCfg); err != nil {
+				reg.Close()
+				return nil, fmt.Errorf("load tools config: %w", err)
+			}
 		}
+		discoveredTools = s.attachMCPServers(reg, cwd, mcpServers)
 	}
-
-	discoveredTools := s.attachMCPServers(reg, cwd, mcpServers)
 	effectiveProfileDir, err := prepareSessionProfile(baseProfileDir, sessDir, discoveredTools)
 	if err != nil {
 		reg.Close()
@@ -280,7 +289,10 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 
 	// Release any existing in-process session handle BEFORE starting the new relay rpc
 	// so the OS-level exclusive <sessDir>/.lock is never contested on re-entrant session/load or session/resume.
-	s.closeActiveSession(sessID)
+	// Skip when waking a hibernated session with a preserved stateful registry.
+	if reusedReg == nil {
+		s.closeActiveSession(sessID)
+	}
 
 	rpc, err := s.startSessionRPC(sessID, effectiveProfileDir, sessDir)
 	if err != nil {
@@ -359,6 +371,17 @@ func (s *acpServer) hibernateSession(sess *acpSession) {
 	}
 	sess.allowMu.Unlock()
 
+	// Tier 1: always hibernate RPC (lossless, persisted on disk, releases .lock and history RAM).
+	// Tier 2: preserve registry if MCP servers or any live stateful tool process (e.g. pty/shell)
+	// are active, reclaiming only stateless tool processes so stateful handles are never disrupted.
+	keepReg := len(sess.mcpServers) > 0 || sess.reg.HasLiveStatefulProcesses()
+	var keptReg *runtime.Registry
+	var keptExtra []profile.ToolDeclaration
+	if keepReg {
+		keptReg = sess.reg
+		keptExtra = append([]profile.ToolDeclaration(nil), sess.extraTools...)
+	}
+
 	s.stopIdleTimerLocked(sess)
 	delete(s.sessions, sess.id)
 	s.hibernated[sess.id] = hibernatedSession{
@@ -370,10 +393,16 @@ func (s *acpServer) hibernateSession(sess *acpSession) {
 		modelID:     modelID,
 		thinking:    thinking,
 		allowAlways: allowCopy,
+		keptReg:     keptReg,
+		extraTools:  keptExtra,
 	}
 	s.sessMu.Unlock()
 
-	sess.reg.Close()
+	if keepReg {
+		sess.reg.CloseStateless()
+	} else {
+		sess.reg.Close()
+	}
 	sess.rpc.Stop()
 }
 
@@ -409,7 +438,7 @@ func (s *acpServer) getOrWakeSession(sessionID string) (*acpSession, bool, error
 		return nil, false, nil
 	}
 
-	sess, err := s.setupSession(sessionID, hib.dir, hib.cwd, hib.mcpServers)
+	sess, err := s.setupSessionWithRegistry(sessionID, hib.dir, hib.cwd, hib.mcpServers, hib.keptReg, hib.extraTools)
 	if err != nil {
 		return nil, false, err
 	}
@@ -992,9 +1021,20 @@ func (s *acpServer) cancelAllActive() {
 }
 
 func (s *acpServer) closeAll() {
+	s.sessMu.Lock()
+	var keptRegs []*runtime.Registry
+	for _, hib := range s.hibernated {
+		if hib.keptReg != nil {
+			keptRegs = append(keptRegs, hib.keptReg)
+		}
+	}
+	s.sessMu.Unlock()
 	for _, sess := range s.snapshotSessions(true) {
 		sess.reg.Close()
 		sess.rpc.Stop()
+	}
+	for _, reg := range keptRegs {
+		reg.Close()
 	}
 }
 

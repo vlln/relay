@@ -361,7 +361,7 @@ func (s *acpServer) closeActiveSession(sessionID string) bool {
 		s.stopIdleTimerLocked(sess)
 	}
 	delete(s.sessions, sessionID)
-	_, wasHibernated := s.hibernated[sessionID]
+	hib, wasHibernated := s.hibernated[sessionID]
 	delete(s.hibernated, sessionID)
 	s.sessMu.Unlock()
 	if ok {
@@ -370,6 +370,9 @@ func (s *acpServer) closeActiveSession(sessionID string) bool {
 		sess.promptMu.Unlock()
 		sess.reg.Close()
 		sess.rpc.Stop()
+	}
+	if wasHibernated && hib.keptReg != nil {
+		hib.keptReg.Close()
 	}
 	return ok || wasHibernated
 }

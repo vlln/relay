@@ -68,6 +68,8 @@ type hibernatedSession struct {
 	modelID     string
 	thinking    string
 	allowAlways map[string]bool
+	keptReg     *runtime.Registry
+	extraTools  []profile.ToolDeclaration
 }
 
 type acpServer struct {
