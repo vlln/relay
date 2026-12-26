@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 148" width="640" height="148" role="img" aria-label="relay — deterministic zero-dep AI agent microkernel">
-  <rect x="1" y="1" width="638" height="146" rx="12" fill="#FAFAFB" stroke="#E5E7EB" stroke-width="1.5"/>
+  <path d="M9 1H631V3H637V5H639V143H637V145H631V147H9V145H3V143H1V5H3V3H9Z" fill="#F8F9FB" stroke="#2B2F36" stroke-width="2"/>
 
   <!-- Redstone Repeater emblem (pixel-art stone slab with twin inline redstone nodes) -->
   <g transform="translate(82, 26) scale(6)" shape-rendering="crispEdges">
@@ -11,9 +11,9 @@
 
   <text x="216" y="78" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="70" font-weight="800" letter-spacing="-2.5" fill="#1F2328">relay</text>
 
-  <rect x="442" y="44" width="122" height="25" rx="5" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
-  <circle cx="456" cy="56.5" r="3.5" fill="#DC2626"/>
-  <text x="467" y="61" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#991B1B">AGENT KERNEL</text>
+  <path d="M444 43H562V45H564V66H562V68H444V66H442V45H444Z" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
+  <rect x="451" y="53" width="7" height="7" fill="#DC2626"/>
+  <text x="465" y="61" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#991B1B">AGENT KERNEL</text>
 
   <text x="220" y="118" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="15.5" font-weight="500" letter-spacing="0.3" fill="#6B7280">deterministic · zero-dep · Go / WASM</text>
 </svg>

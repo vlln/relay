@@ -1,23 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 36" width="640" height="36" role="img" aria-label="0 deps, 7.7 MiB static, 1.2k-line core, TLA+ verified">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 40" width="640" height="40" role="img" aria-label="0 deps, 7.7 MiB static, 1.2k-line core, TLA+ verified">
   <g font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="600" text-anchor="start">
-    <!-- 0 deps: w=82 -->
-    <rect x="74" y="4" width="82" height="28" rx="6" fill="#F6F8FA" stroke="#D0D7DE" stroke-width="1"/>
-    <circle cx="90" cy="18" r="3" fill="#DC2626"/>
-    <text x="100" y="22" fill="#1F2328">0 deps</text>
+    <!-- pixel-notched badge: step corners -->
+    <path d="M66 2H142V4H144V36H142V38H66V36H64V4H66Z" fill="#FFFFFF" stroke="#2B2F36" stroke-width="2"/>
+    <rect x="74" y="17" width="6" height="6" fill="#DC2626"/>
+    <text x="88" y="23" fill="#2B2F36">0 deps</text>
 
-    <!-- 7.7 MiB static: w=134 -->
-    <rect x="168" y="4" width="134" height="28" rx="6" fill="#F6F8FA" stroke="#D0D7DE" stroke-width="1"/>
-    <circle cx="184" cy="18" r="3" fill="#DC2626"/>
-    <text x="194" y="22" fill="#1F2328">7.7 MiB static</text>
+    <path d="M158 2H288V4H290V36H288V38H158V36H156V4H158Z" fill="#FFFFFF" stroke="#2B2F36" stroke-width="2"/>
+    <rect x="166" y="17" width="6" height="6" fill="#DC2626"/>
+    <text x="180" y="23" fill="#2B2F36">7.7 MiB static</text>
 
-    <!-- 1.2k-line core: w=134 -->
-    <rect x="314" y="4" width="134" height="28" rx="6" fill="#F6F8FA" stroke="#D0D7DE" stroke-width="1"/>
-    <circle cx="330" cy="18" r="3" fill="#DC2626"/>
-    <text x="340" y="22" fill="#1F2328">1.2k-line core</text>
+    <path d="M304 2H434V4H436V36H434V38H304V36H302V4H304Z" fill="#FFFFFF" stroke="#2B2F36" stroke-width="2"/>
+    <rect x="312" y="17" width="6" height="6" fill="#DC2626"/>
+    <text x="326" y="23" fill="#2B2F36">1.2k-line core</text>
 
-    <!-- TLA+ verified: w=128 -->
-    <rect x="460" y="4" width="128" height="28" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1"/>
-    <circle cx="476" cy="18" r="3" fill="#DC2626"/>
-    <text x="486" y="22" fill="#991B1B">TLA+ verified</text>
+    <path d="M450 2H574V4H576V36H574V38H450V36H448V4H450Z" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
+    <rect x="456" y="17" width="6" height="6" fill="#DC2626"/>
+    <text x="470" y="23" fill="#991B1B">TLA+ verified</text>
   </g>
 </svg>
