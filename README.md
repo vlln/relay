@@ -37,13 +37,13 @@ export ANTHROPIC_API_KEY="sk-ant-..."       # or OPENAI_API_KEY / DEEPSEEK_API_K
 ./relay                                     # interactive session (bare relay defaults to chat)
 ./relay chat                                # interactive session (auto-loads AGENTS.md & skills)
 ./relay "Fix the failing tests"             # one-shot positional prompt (same as chat -p "...")
-./relay -p "Fix the failing tests"          # -p/--print boolean one-shot mode (never swallows trailing flags)
+./relay -p "Fix the failing tests"          # -p boolean one-shot mode (never swallows trailing flags)
 git diff | ./relay -p                       # bare -p (or `relay -p -`) reads the prompt from piped stdin
 ./relay chat "Fix the failing tests" -m openai_chat/gpt-4o   # -m/--model and flags may follow positional prompt
-./relay chat -c                             # continue most recent session in .relay/sessions
+./relay resume                              # continue most recent session in .relay/sessions
 ./relay --resume task-alpha "Continue this" # resume by number / exact name / prefix (or `relay resume [target]`)
 ./relay chat --session task-alpha           # --session also accepts saved session number/name (paths still work)
-./relay chat -C ./sub --thinking medium     # -C/--cd alias for --cwd; default Relay prompt + 4-tool minimal preset
+./relay chat -C ./sub --thinking medium     # -C alias for --cwd; default Relay prompt + 4-tool minimal preset
 ./relay help chat                           # grouped help (also `relay help <command>`)
 ```
 

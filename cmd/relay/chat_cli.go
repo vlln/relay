@@ -223,6 +223,8 @@ var chatHelpSections = []chatHelpSection{
 			{"--profile <dir>", []string{"profile"}},
 			{"--tool-sets <sets>", []string{"tool-sets"}},
 			{"--tools <path>", []string{"tools"}},
+			{"--mcp-bin <path>", []string{"mcp-bin"}},
+			{"--no-mcp", []string{"no-mcp"}},
 		},
 	},
 	{

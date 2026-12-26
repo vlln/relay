@@ -8,20 +8,23 @@
 `relay` ships as a **single static, zero-dependency multicall binary** (`./relay`, embedding all built-in extensions by default; build with `-tags no_ext` for a core-only binary) plus 9 optional outer-kit applets (`make build-ext` → `./bin/relay-*`). Internally, packages enforce a strict one-way layered DAG with zero global mutable state:
 
 ```
-cmd/relay (CLI dispatcher: rpc | chat | acp | serve | build | fork | project | verify | version)
+cmd/relay (CLI dispatcher: chat | resume | acp | serve | rpc | build | fork | project | verify | help | version)
   ├── Layer 0 Core (PURE — zero os/exec, zero net/http, zero callbacks, Pareto-ratcheted)
   │     ├── pkg/relay           # Embeddable Go narrow waist (Engine, Open, Fork, StreamProvider, ProviderError, ErrBusy, ErrProfileMismatch)
   │     └── internal/kernel     # Effect-yielding state machine: Mailbox, 4 verbs, awaiting_tool yield, StreamProvider seam
-  │           ├── internal/trace     # AHS v4 manifest.json + records/<branch>.jsonl + CAS blobs/ + .lock + Project() + Fork()
+  │           ├── internal/trace     # Pure AHS v4 types, MemStore, Project() (zero os/disk)
   │           └── internal/profile   # Read-only v3 EffectiveProfile loader + SHA-256 fingerprint verifier
   └── Layer 1 Reusable User-Space Libraries (`ext/`)
+        ├── ext/store           # On-disk AHS v4 store (manifest.json, branches.jsonl, HEAD, records/, CAS blobs/, .lock, Fork)
+        ├── ext/rpc             # Layer 1 JSONL RPC transport wrapping Layer 0 kernel + ext/store
         ├── ext/provider        # Direct HTTP/SSE adapters (anthropic, openai_chat, openai_responses) + Retry-After + WithTransport
         ├── ext/driver          # Embedded Go turn loop: retries/Retry-After, CompactFunc, Reset fence, AbortPendingTools
-        ├── ext/runtime         # Tool registry: resident-jsonl + soft cancel, ApprovalFunc, <runtime> envelope
-        ├── ext/toolhost        # Canonical resident-jsonl server loop (Serve, PrintTools, FormatControlEventAttrs)
+        ├── ext/runtime         # Tool registry: resident-jsonl + soft cancel, JSON mcpServers loader, ApprovalFunc, <runtime> envelope
+        ├── ext/session         # Shared session control plane (modes, metadata, tree/compact helpers)
+        ├── ext/toolhost        # Canonical resident-jsonl server loop (Serve, PrintTools, FormatControlEventAttrs, ApplyEdits)
         ├── ext/toolschema      # Unified tool JSON schemas (FS, Shell, PTY, Subagent, Web, Pi)
         ├── ext/compiler        # Build-time only: extends, SYSTEM.d, skills -> frozen v3 EffectiveProfile
-        ├── ext/rpcclient       # Full-duplex JSONL RPC client for `relay rpc`
+        ├── ext/rpcclient       # Full-duplex JSONL RPC client for `relay rpc` / `relay serve`
         ├── ext/chat            # Minimal reference CLI (`relay chat`)
         ├── ext/daemon          # Optional multi-session Unix-socket daemon (`relay serve`)
         ├── ext/hooks           # Optional Layer 2 shell hooks (`pre_tool_use`, `post_tool_use`, `turn_end`)
@@ -51,14 +54,14 @@ All companion binaries under `ext/relay-*` interact solely via public contracts 
 | `relay-tool-web` | `resident-jsonl` | Web fetch/search tool process. |
 | `relay-tool-pi` | `resident-jsonl` | 4-tool `pi` parity preset (`read`, `bash`, `edit`, `write`) with streaming `bash`, binary image support, and SHA-256 stale-file guard. |
 | `relay-compact` | RPC JSONL / trace | External compaction operator watching usage and appending `compaction` entries. |
-| `relay-mcp` | MCP stdio ↔ `resident-jsonl` | Bridge exposing standard stdio MCP servers as stateful `resident-jsonl` tools (with `notifications/cancelled` soft cancel and `--list-tools`). |
-| `relay-acp` | ACP v1 JSON-RPC 2.0 ↔ `relay rpc` | Editor adapter (Zed, JetBrains) with streaming updates, `session/load` CAS blob hydration, and interactive `session/request_permission`. |
+| `relay-mcp` | MCP stdio / Streamable HTTP ↔ `resident-jsonl` | Bridge exposing stdio and Streamable HTTP MCP servers (configured via `.mcp.json`, `config.json`, or ACP `mcpServers`) as stateful `resident-jsonl` tools (with `notifications/cancelled` soft cancel and `--list-tools`). |
+| `relay-acp` | ACP v1 JSON-RPC 2.0 ↔ `relay rpc` / `relay serve` | Editor adapter (Zed, JetBrains, toad) with streaming updates, `session/load` CAS blob hydration, interactive `session/request_permission`, and two-tier idle hibernation (`--idle-ttl`). |
 
 ## 3. Automated Verification & Quality Gates
 
 Relay forbids internal mock unit tests (`cmd/`, `ext/`, `internal/`, `pkg/` contain **0** `*_test.go` files). All verification lives under `tests/{unit,integration,conformance,verification,bench}` and runs under `Makefile` gates:
 
-- **Global Guards (`make guard vet`)**: Enforces zero `require`, test directory layout, zero `os/exec` and zero `net/http` in Layer 0, single-source protocol invariants (`<runtime event=...>`, `ext/toolhost.Serve`, `trace.Project`), and Layer 0 Pareto ratchets (`L0_MAX_SLOC`, `L0_MAX_API_CROSS`).
+- **Global Guards (`make guard vet`)**: Enforces zero `require`, test directory layout, zero `os/exec` and zero `net/http` in Layer 0, single-source protocol invariants (`<runtime event=...>`, `ext/toolhost.Serve`, `trace.Project`), unidirectional `layer-deps` enforcement, CLI/doc parity, SVG XML/freshness checks, and Layer 0 Pareto ratchets (`L0_MAX_SLOC`, `L0_MAX_API_CROSS`).
 - **Race Test Suite (`make test`)**: Runs `go test -count=1 -race ./tests/...` (unit, integration, black-box conformance, verification/soak/chaos) plus `tests/integration/external_pkg` verifying external Go module embedding.
 - **Go Native Fuzzing (`make fuzz`)**: Runs all 11 fuzz targets covering trace tear-safety, RPC framing, manifest strict loading, SSE/Retry-After parsing, backoff arithmetic, event coalescing, and arbitrary session fork recovery:
   - `FuzzTraceOpenAndProject`, `FuzzMemStoreEquivalence` (`tests/unit/trace`)

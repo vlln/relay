@@ -33,6 +33,7 @@ func main() {
 	check(checkReleaseGateAndSchemaLock(*tag))
 	check(checkSVGAssets())
 	check(checkLayerDeps())
+	check(checkCLIDocParity())
 
 	if len(errs) > 0 {
 		for _, e := range errs {
@@ -40,7 +41,7 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	fmt.Println("check-invariants OK (go-version, applets, fuzzers, release-gate, schema-v3, svg-xml, layer-deps)")
+	fmt.Println("check-invariants OK (go-version, applets, fuzzers, release-gate, schema-v3, svg-xml, layer-deps, cli-doc-parity)")
 }
 
 func mustRead(path string) (string, error) {
@@ -423,6 +424,74 @@ func checkLayerDeps() error {
 	if len(violations) > 0 {
 		slices.Sort(violations)
 		return fmt.Errorf("%s", strings.Join(violations, "; "))
+	}
+	return nil
+}
+
+func checkCLIDocParity() error {
+	mainSrc, err := mustRead("cmd/relay/main.go")
+	if err != nil {
+		return err
+	}
+	// 1. Collect actual top-level subcommands from cmd/relay/main.go switch dispatch.
+	subRe := regexp.MustCompile(`(?m)^\t\tcase "([a-z][a-z0-9-]*)":`)
+	validSubs := map[string]bool{}
+	for _, m := range subRe.FindAllStringSubmatch(mainSrc, -1) {
+		validSubs[m[1]] = true
+	}
+	if len(validSubs) == 0 {
+		return fmt.Errorf("failed to parse top-level subcommands from cmd/relay/main.go")
+	}
+
+	// Verify every `./relay <subcmd>` invocation in README.md bash examples exists.
+	readme, err := mustRead("README.md")
+	if err != nil {
+		return err
+	}
+	cmdRe := regexp.MustCompile(`(?m)(?:^|\s)\./relay\s+([a-z][a-z0-9-]*)\b`)
+	for _, m := range cmdRe.FindAllStringSubmatch(readme, -1) {
+		sub := m[1]
+		if !validSubs[sub] {
+			return fmt.Errorf("README.md references unknown subcommand './relay %s' (not in cmd/relay/main.go)", sub)
+		}
+	}
+
+	// 2. Verify every flag registered in cmdChatWithOptions is grouped in chatHelpSections.
+	chatStart := strings.Index(mainSrc, "func cmdChatWithOptions(")
+	chatEnd := strings.Index(mainSrc, "func cmdProject(")
+	if chatStart < 0 || chatEnd <= chatStart {
+		return fmt.Errorf("could not locate cmdChatWithOptions in cmd/relay/main.go")
+	}
+	chatFn := mainSrc[chatStart:chatEnd]
+	flagRe1 := regexp.MustCompile(`fs\.(?:String|Bool|Int|Duration)\("([A-Za-z0-9-]+)"`)
+	flagRe2 := regexp.MustCompile(`fs\.(?:StringVar|BoolVar|IntVar|DurationVar|Var)\([^,]+,\s*"([A-Za-z0-9-]+)"`)
+	regFlags := map[string]bool{}
+	for _, m := range flagRe1.FindAllStringSubmatch(chatFn, -1) {
+		regFlags[m[1]] = true
+	}
+	for _, m := range flagRe2.FindAllStringSubmatch(chatFn, -1) {
+		regFlags[m[1]] = true
+	}
+
+	chatCLI, err := mustRead("cmd/relay/chat_cli.go")
+	if err != nil {
+		return err
+	}
+	secStart := strings.Index(chatCLI, "var chatHelpSections =")
+	secEnd := strings.Index(chatCLI, "func writeChatHelpRow(")
+	if secStart < 0 || secEnd <= secStart {
+		return fmt.Errorf("could not locate chatHelpSections in cmd/relay/chat_cli.go")
+	}
+	secBlock := chatCLI[secStart:secEnd]
+	var missing []string
+	for name := range regFlags {
+		if !strings.Contains(secBlock, `"`+name+`"`) {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return fmt.Errorf("relay chat flag(s) missing from chatHelpSections in cmd/relay/chat_cli.go: %v", missing)
 	}
 	return nil
 }

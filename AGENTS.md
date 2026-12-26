@@ -24,7 +24,7 @@ Reuse these existing primitives instead of re-implementing local helpers (enforc
 | Runtime control-plane XML envelope (`<runtime event=...>`) | `ext/toolhost.FormatControlEventAttrs` (or `runtime.FormatControlEvent`) |
 | Tool JSON schemas & parameter names | `ext/toolschema` (`FS`, `Shell`, `PTY`, `Subagent`, `Web`, `Pi`) |
 | Compaction cut, ephemeral filtering, CAS blob hydration & replay | `trace.Log.Project` / `trace.ProjectWithBlobStrings` |
-| Atomic file write (`tmp -> Sync -> Close -> Rename`) in `trace` | `internal/trace.writeAtomicFile` |
+| Atomic file write (`tmp -> Sync -> Close -> Rename`) in `store` | `ext/store.writeAtomicFile` |
 | Short random hex IDs | `trace.NewID()` |
 | Software version string (build-injected via `-ldflags`) | `ext/toolhost.Version` (`-X relay/ext/toolhost.Version=...`) |
 | Official HTTP/SSE model provider adapters (`anthropic`, `openai_chat`, `openai_responses`) | `ext/provider` (`NewClient`, `NewClientFromProfileDir`, `WithTransport`, `WithHTTPClient`) |
@@ -70,7 +70,7 @@ make vet     # go vet ./...
 3. Long-tail & multi-scale benchmarks: `make bench` and `make pareto`
 4. **TLA+ Formal Verification**: Whenever changing worker state transitions, mailbox draining, `HEAD`/branch minting, compaction cuts, or crash recovery, update `docs/spec/kernel.tla` / `kernel.cfg` and run `make tlc` (0 invariant violations required).
 
-### Layer 1 (`ext/provider/`, `ext/driver/`, `ext/runtime/`, `ext/chat/`, `ext/compiler/`, `ext/daemon/`, `ext/hooks/`, `cmd/relay/`)
+### Layer 1 (`ext/store/`, `ext/rpc/`, `ext/rpcclient/`, `ext/provider/`, `ext/driver/`, `ext/runtime/`, `ext/session/`, `ext/toolhost/`, `ext/toolschema/`, `ext/procutil/`, `ext/chat/`, `ext/compiler/`, `ext/daemon/`, `ext/hooks/`, `cmd/relay/`)
 1. `make guard vet test`
 2. Add or verify end-to-end coverage under `tests/` for provider streaming, tool dispatch, cancellation, or session replay.
 

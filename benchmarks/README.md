@@ -1,6 +1,6 @@
 # Relay Cross-Harness Benchmark Suite
 
-A reproducible, version-pinned empirical benchmark harness comparing **`relay`**, **`fx`** (Vercel), **`pi`** (`@mariozechner/pi-coding-agent`), and **`dsh`** (`@deepseek-ai/dsh`) on the exact same machine.
+A reproducible, version-pinned empirical benchmark harness comparing **`relay`**, **`jcode`** (`1jehuang/jcode`), **`fx`** (Vercel), **`pi`** (`@mariozechner/pi-coding-agent`), and **`dsh`** (`@deepseek-ai/dsh`) on the exact same machine.
 
 ## Design Principles
 
@@ -16,7 +16,9 @@ A reproducible, version-pinned empirical benchmark harness comparing **`relay`**
 - `adapters/{base,relay,fx,pi,dsh}.py` — Pluggable target adapters measuring footprint, `os.wait4()` CLI startup latency + Peak RSS, and session engine scaling.
 - `adapters/helpers/{relay_bench.go,pi_bench.mjs,dsh_bench.mjs}` — Minimal native engine drivers invoking each project's real production session store.
 - `run.py` — Orchestrator producing `evidence/latest.json` and `evidence/REPORT.md`.
-- `evidence/` — Archived raw JSON evidence and generated Markdown report.
+- `bench_jcode_and_pss.py` — Supplemental runner measuring `jcode` startup, `10²..10⁶` cold open, native `session/fork`, and shared-daemon PSS (`relay` vs `jcode`).
+- `plot_svg.py` — Pure-stdlib SVG generator rendering `docs/assets/bench-summary.svg` (3×2 matrix) and `docs/assets/bench-scaling.svg` from `latest.json`, `relay-head-latest.json`, `jcode-and-pss-latest.json`, and `dsh-micro-latest.json`.
+- `evidence/` — Archived raw JSON evidence (`latest.json`, `relay-head-latest.json`, `jcode-and-pss-latest.json`, micro-benchmarks) and generated Markdown report.
 
 ## Running the Suite
 
