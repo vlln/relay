@@ -273,11 +273,32 @@ func (h *httpMCP) post(ctx context.Context, payload any) (*http.Response, error)
 	return resp, nil
 }
 
+const maxMCPResponseBytes = 16 << 20 // 16 MiB cap for HTTP MCP JSON/SSE responses
+
 func (h *httpMCP) call(ctx context.Context, method string, params any) (int64, rpcMessage, error) {
+	return h.callWithRetry(ctx, method, params, true)
+}
+
+func (h *httpMCP) callWithRetry(ctx context.Context, method string, params any, allowReinit bool) (int64, rpcMessage, error) {
+	h.sessMu.RLock()
+	hadSession := h.sessionID != ""
+	h.sessMu.RUnlock()
+
 	id := h.nextID.Add(1)
 	resp, err := h.post(ctx, rpcMessage{JSONRPC: "2.0", ID: &id, Method: method, Params: params})
 	if err != nil {
 		return id, rpcMessage{}, err
+	}
+	if resp.StatusCode == http.StatusNotFound && allowReinit && hadSession && method != "initialize" {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		h.sessMu.Lock()
+		h.sessionID = ""
+		h.sessMu.Unlock()
+		if herr := h.handshake(ctx); herr != nil {
+			return id, rpcMessage{}, fmt.Errorf("mcp session expired and re-initialize failed: %w", herr)
+		}
+		return h.callWithRetry(ctx, method, params, false)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -286,8 +307,8 @@ func (h *httpMCP) call(ctx context.Context, method string, params any) (int64, r
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "text/event-stream") {
-		sc := bufio.NewScanner(resp.Body)
-		sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+		sc := bufio.NewScanner(io.LimitReader(resp.Body, maxMCPResponseBytes))
+		sc.Buffer(make([]byte, 0, 64*1024), maxMCPResponseBytes)
 		for sc.Scan() {
 			line := sc.Text()
 			if !strings.HasPrefix(line, "data:") {
@@ -307,8 +328,16 @@ func (h *httpMCP) call(ctx context.Context, method string, params any) (int64, r
 		}
 		return id, rpcMessage{}, fmt.Errorf("mcp sse stream ended without response for id %d", id)
 	}
+	limited := io.LimitReader(resp.Body, maxMCPResponseBytes+1)
+	raw, err := io.ReadAll(limited)
+	if err != nil {
+		return id, rpcMessage{}, fmt.Errorf("read mcp http response: %w", err)
+	}
+	if len(raw) > maxMCPResponseBytes {
+		return id, rpcMessage{}, fmt.Errorf("mcp http response exceeds %d byte limit", maxMCPResponseBytes)
+	}
 	var msg rpcMessage
-	if err := json.NewDecoder(resp.Body).Decode(&msg); err != nil {
+	if err := json.Unmarshal(raw, &msg); err != nil {
 		return id, rpcMessage{}, fmt.Errorf("decode mcp http response: %w", err)
 	}
 	return id, msg, nil
@@ -366,15 +395,22 @@ func Main() {
 	}
 	defer mcp.close()
 
-	if err := mcp.handshake(context.Background()); err != nil {
+	hsCtx, hsCancel := context.WithTimeout(context.Background(), *timeout)
+	err := mcp.handshake(hsCtx)
+	hsCancel()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "relay-mcp: %v\n", err)
+		mcp.close()
 		os.Exit(1)
 	}
 
 	if *listTools {
-		_, resp, err := mcp.call(context.Background(), "tools/list", map[string]any{})
+		ltCtx, ltCancel := context.WithTimeout(context.Background(), *timeout)
+		_, resp, err := mcp.call(ltCtx, "tools/list", map[string]any{})
+		ltCancel()
 		if err != nil || resp.Error != nil {
 			fmt.Fprintf(os.Stderr, "relay-mcp: tools/list failed: err=%v rpcErr=%v\n", err, resp.Error)
+			mcp.close()
 			os.Exit(1)
 		}
 		var parsed struct {
@@ -386,6 +422,7 @@ func Main() {
 		}
 		if err := json.Unmarshal(resp.Result, &parsed); err != nil {
 			fmt.Fprintf(os.Stderr, "relay-mcp: parse tools/list: %v\n", err)
+			mcp.close()
 			os.Exit(1)
 		}
 		decls := make([]map[string]any, 0, len(parsed.Tools))
