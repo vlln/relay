@@ -2,7 +2,6 @@ package compiler_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,8 +21,6 @@ import (
 
 	cli "relay/ext/chat"
 	"relay/ext/compiler"
-	"relay/ext/runtime"
-	"relay/internal/trace"
 )
 
 func TestCompileAgentsMDAndProgressiveSkills(t *testing.T) {
@@ -78,8 +75,8 @@ func TestCompileAgentsMDAndProgressiveSkills(t *testing.T) {
 	if !strings.Contains(sysText, `<project-context file="AGENTS.md">`) || !strings.Contains(sysText, "Always run go test -race") {
 		t.Fatalf("AGENTS.md missing from compiled system.md: %q", sysText)
 	}
-	if !strings.Contains(sysText, "<available_skills>") || !strings.Contains(sysText, "go-audit [sha256:") {
-		t.Fatalf("skill catalog with sha256 missing from compiled system.md: %q", sysText)
+	if !strings.Contains(sysText, "<available_skills>") || !strings.Contains(sysText, "- go-audit [location:") || !strings.Contains(sysText, "sha256:") {
+		t.Fatalf("skill catalog with location & sha256 missing from compiled system.md: %q", sysText)
 	}
 	if strings.Contains(sysText, "SECRET_FULL_BODY_MARKER") {
 		t.Fatalf("skill body leaked into system.md (violates progressive disclosure)")
@@ -88,39 +85,18 @@ func TestCompileAgentsMDAndProgressiveSkills(t *testing.T) {
 		t.Fatalf("unclosed frontmatter scraped body metadata: %q", sysText)
 	}
 
-	// Counterexample (Bug #2): read_skill MUST be auto-declared in compiled manifest.json.
+	// Verify read_skill is NOT auto-injected and skills are NOT copied into the profile dir.
 	prof1, err := store.LoadProfile(out1)
 	if err != nil {
 		t.Fatalf("store.LoadProfile(out1): %v", err)
 	}
-	foundReadSkill := false
 	for _, td := range prof1.Manifest.Tools {
 		if td.Name == "read_skill" {
-			foundReadSkill = true
-			break
+			t.Fatalf("read_skill must not be auto-injected into manifest.json: %#v", prof1.Manifest.Tools)
 		}
 	}
-	if !foundReadSkill {
-		t.Fatalf("read_skill tool declaration missing from compiled manifest.json: %#v", prof1.Manifest.Tools)
-	}
-
-	// Verify Layer 1 read_skill loads full body and blocks path traversal.
-	reg := runtime.NewRegistry()
-	defer reg.Close()
-	reg.RegisterSkills(filepath.Join(out1, "skills"))
-
-	r1, ab := reg.Execute(context.Background(), []trace.Block{{
-		Type: trace.BlockToolUse, ID: "s1", Name: "read_skill", Input: map[string]any{"name": "go-audit"},
-	}}, nil, nil)
-	if ab || len(r1) != 1 || r1[0].IsError || !strings.Contains(r1[0].Content, "SECRET_FULL_BODY_MARKER") {
-		t.Fatalf("read_skill failed: ab=%v res=%#v", ab, r1)
-	}
-
-	rBad, _ := reg.Execute(context.Background(), []trace.Block{{
-		Type: trace.BlockToolUse, ID: "s2", Name: "read_skill", Input: map[string]any{"name": "../manifest.json"},
-	}}, nil, nil)
-	if len(rBad) != 1 || !rBad[0].IsError {
-		t.Fatalf("expected path traversal rejection, got %#v", rBad)
+	if _, err := os.Stat(filepath.Join(out1, "skills")); !os.IsNotExist(err) {
+		t.Fatalf("skills directory must not be copied into compiled profile: stat err=%v", err)
 	}
 
 	// Counterexample (Bug #1): editing ONLY SKILL.md body (same description) MUST mutate profile_fingerprint.
@@ -260,7 +236,7 @@ func TestZeroConfigAutoProfileAndContinue(t *testing.T) {
 	for _, td := range prof.Manifest.Tools {
 		toolNames[td.Name] = true
 	}
-	for _, want := range []string{"read_file", "bash", "pty_open", "subagent", "web_fetch", "read_skill"} {
+	for _, want := range []string{"read_file", "bash", "pty_open", "subagent", "web_fetch"} {
 		if !toolNames[want] {
 			t.Fatalf("missing auto tool %q in %v", want, toolNames)
 		}

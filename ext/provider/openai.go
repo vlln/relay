@@ -170,6 +170,9 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	if len(req.Options.StopSequences) > 0 {
 		payload["stop"] = req.Options.StopSequences
 	}
+	if req.Options.Reasoning != nil && req.Options.Reasoning.Effort != "" {
+		payload["reasoning_effort"] = req.Options.Reasoning.Effort
+	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, t := range req.Tools {

@@ -11,13 +11,34 @@ import (
 	"time"
 
 	"relay/ext/store"
+	"relay/ext/toolschema"
+	"relay/internal/profile"
 )
 
 type AutoConfig struct {
 	WorkDir   string
 	HomeDir   string
 	ModelSpec string
+	Thinking  string // off | low | medium | high
+	ToolSets  []string
 	CacheRoot string
+}
+
+// ParseThinking maps a CLI thinking level (off|low|medium|high) to L0 ReasoningOptions
+// and a matching max_tokens floor (Anthropic requires max_tokens > budget_tokens).
+func ParseThinking(level string) (*profile.ReasoningOptions, int, error) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", "off":
+		return nil, 0, nil
+	case "low":
+		return &profile.ReasoningOptions{Enabled: true, Effort: "low", BudgetTokens: 2048}, 10240, nil
+	case "medium":
+		return &profile.ReasoningOptions{Enabled: true, Effort: "medium", BudgetTokens: 8192}, 16384, nil
+	case "high":
+		return &profile.ReasoningOptions{Enabled: true, Effort: "high", BudgetTokens: 16384}, 24576, nil
+	default:
+		return nil, 0, fmt.Errorf("invalid --thinking %q (supported: off, low, medium, high)", level)
+	}
 }
 
 type SessionInfo struct {
@@ -53,6 +74,7 @@ var providerPresets = []providerPreset{
 		aliases:    []string{"deepseek"},
 		prefixes:   []string{"deepseek"},
 		apiKeyEnv:  "DEEPSEEK_API_KEY",
+		baseURLEnv: "DEEPSEEK_BASE_URL",
 		baseURL:    "https://api.deepseek.com",
 		model:      "deepseek-chat",
 		modalities: []string{"text/*"},
@@ -94,14 +116,20 @@ func matchPreset(alias, model, protocol string) *providerPreset {
 	return nil
 }
 
-func splitModelSpec(spec string) (preset *providerPreset, hasAlias bool, model string) {
+func splitModelSpec(spec string) (preset *providerPreset, hasAlias bool, model string, err error) {
 	model = strings.TrimSpace(spec)
 	if a, m, ok := strings.Cut(model, "/"); ok {
-		if p := matchPreset(a, "", ""); p != nil {
-			return p, true, strings.TrimSpace(m)
+		p := matchPreset(a, "", "")
+		if p == nil {
+			return nil, false, "", fmt.Errorf("unknown provider prefix %q in --model %q (supported: anthropic, openai, openai_chat, openai_responses, responses, deepseek)", a, spec)
 		}
+		m = strings.TrimSpace(m)
+		if m == "" {
+			return nil, false, "", fmt.Errorf("missing model name after %q in --model %q", a+"/", spec)
+		}
+		return p, true, m, nil
 	}
-	return matchPreset("", model, ""), false, model
+	return matchPreset("", model, ""), false, model, nil
 }
 
 // RelayHome returns the user-level relay directory.
@@ -120,20 +148,45 @@ func RelayHome(homeDir string) string {
 	return ""
 }
 
+type userConfigFile struct {
+	Provider *ProviderConfig `json:"provider"`
+	Thinking string          `json:"thinking"`
+}
+
+func loadUserConfigFile(homeDir string) (userConfigFile, string, error) {
+	var uc userConfigFile
+	rh := RelayHome(homeDir)
+	if rh == "" {
+		return uc, "", nil
+	}
+	cfgPath := filepath.Join(rh, "config.json")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return uc, "", nil
+		}
+		return uc, cfgPath, fmt.Errorf("read %s: %w", cfgPath, err)
+	}
+	if uerr := json.Unmarshal(raw, &uc); uerr != nil {
+		return uc, cfgPath, fmt.Errorf("parse %s: %w", cfgPath, uerr)
+	}
+	return uc, cfgPath, nil
+}
+
 func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
 	var cfg ProviderConfig
-	if rh := RelayHome(homeDir); rh != "" {
-		if raw, err := os.ReadFile(filepath.Join(rh, "config.json")); err == nil {
-			var uc struct {
-				Provider *ProviderConfig `json:"provider"`
-			}
-			if json.Unmarshal(raw, &uc) == nil && uc.Provider != nil {
-				cfg = *uc.Provider
-			}
-		}
+	uc, _, err := loadUserConfigFile(homeDir)
+	if err != nil {
+		return ProviderConfig{}, err
+	}
+	if uc.Provider != nil {
+		cfg = *uc.Provider
 	}
 
-	preset, hasAlias, model := splitModelSpec(modelSpec)
+	preset, hasAlias, model, err := splitModelSpec(modelSpec)
+	if err != nil {
+		return ProviderConfig{}, err
+	}
 	if preset != nil && (hasAlias || preset.protocol != cfg.Protocol) {
 		cfg = ProviderConfig{Protocol: preset.protocol}
 	}
@@ -150,7 +203,7 @@ func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
 		}
 	}
 	if cfg.Protocol == "" {
-		return ProviderConfig{}, fmt.Errorf("no provider configured: pass --profile, --model, set ANTHROPIC_API_KEY/OPENAI_API_KEY/DEEPSEEK_API_KEY, or create config.json in RELAY_HOME (~/.relay/config.json)")
+		return ProviderConfig{}, fmt.Errorf("no provider configured: set ANTHROPIC_API_KEY, OPENAI_API_KEY, or DEEPSEEK_API_KEY (e.g. `export ANTHROPIC_API_KEY=sk-...`), pass --profile/--model, or create ~/.relay/config.json")
 	}
 	if preset == nil {
 		preset = matchPreset("", cfg.Model, cfg.Protocol)
@@ -205,6 +258,13 @@ func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, s
 			*dst = append(*dst, p)
 		}
 	}
+	userHome := homeDir
+	if userHome == "" {
+		userHome, _ = os.UserHomeDir()
+	}
+	if userHome != "" {
+		addIf(&skillsDirs, true, filepath.Join(userHome, ".agents", "skills"))
+	}
 	if rh := RelayHome(homeDir); rh != "" {
 		addIf(&contextFiles, false, filepath.Join(rh, "AGENTS.md"))
 		addIf(&skillsDirs, true, filepath.Join(rh, "skills"))
@@ -212,13 +272,47 @@ func DiscoverContextAndSkills(workDir, homeDir string) (contextFiles []string, s
 	for _, d := range dirs {
 		addIf(&contextFiles, false, filepath.Join(d, "AGENTS.md"))
 		addIf(&contextFiles, false, filepath.Join(d, "CLAUDE.md"))
+		addIf(&skillsDirs, true, filepath.Join(d, ".agents", "skills"))
 		addIf(&skillsDirs, true, filepath.Join(d, ".relay", "skills"))
 	}
 	return contextFiles, skillsDirs
 }
 
 // BuildAuto compiles a zero-config frozen EffectiveProfile and caches it under CacheRoot.
+func ValidateToolSets(toolSets []string) error {
+	for _, raw := range toolSets {
+		for _, part := range strings.Split(raw, ",") {
+			name := strings.TrimSpace(part)
+			if name == "" {
+				continue
+			}
+			if _, err := toolschema.Set(name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func BuildAuto(cfg AutoConfig) (BuildResult, error) {
+	if err := ValidateToolSets(cfg.ToolSets); err != nil {
+		return BuildResult{}, err
+	}
+	thinkingLevel := strings.TrimSpace(cfg.Thinking)
+	if thinkingLevel == "" {
+		if uc, cfgPath, uerr := loadUserConfigFile(cfg.HomeDir); uerr != nil {
+			return BuildResult{}, uerr
+		} else if strings.TrimSpace(uc.Thinking) != "" {
+			thinkingLevel = uc.Thinking
+			if _, _, perr := ParseThinking(thinkingLevel); perr != nil {
+				return BuildResult{}, fmt.Errorf("%s: %w", cfgPath, perr)
+			}
+		}
+	}
+	reasoning, minMaxTokens, err := ParseThinking(thinkingLevel)
+	if err != nil {
+		return BuildResult{}, err
+	}
 	workDir := cfg.WorkDir
 	if workDir == "" {
 		workDir = "."
@@ -228,11 +322,15 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 		return BuildResult{}, err
 	}
 	ctxFiles, skillDirs := DiscoverContextAndSkills(workDir, cfg.HomeDir)
+	maxTokens := 8192
+	if minMaxTokens > maxTokens {
+		maxTokens = minMaxTokens
+	}
 	m := CompiledManifest{
 		Version:  3,
 		Name:     "relay-auto",
 		Provider: prov,
-		Options:  Options{MaxTokens: 8192},
+		Options:  Options{MaxTokens: maxTokens, Reasoning: reasoning},
 	}
 	sys := map[string]string{
 		"00-system.md": "You are Relay, a concise, accurate coding agent. Inspect files before editing, verify changes with tests, and keep responses direct.",
@@ -241,7 +339,11 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 	if cacheRoot == "" {
 		cacheRoot = filepath.Join(workDir, ".relay", "profiles")
 	}
-	return buildAndCacheProfile(m, sys, []string{"fs", "shell", "pty", "subagent", "web"}, BuildOptions{
+	toolSets := cfg.ToolSets
+	if len(toolSets) == 0 {
+		toolSets = []string{"fs", "shell", "pty", "subagent", "web"}
+	}
+	return buildAndCacheProfile(m, sys, toolSets, BuildOptions{
 		ContextFiles: ctxFiles,
 		SkillsDirs:   skillDirs,
 	}, "", cacheRoot)
@@ -254,7 +356,10 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	if err != nil {
 		return BuildResult{}, err
 	}
-	preset, hasAlias, model := splitModelSpec(modelSpec)
+	preset, hasAlias, model, err := splitModelSpec(modelSpec)
+	if err != nil {
+		return BuildResult{}, err
+	}
 	if model == "" {
 		return BuildResult{}, fmt.Errorf("model name is required")
 	}
@@ -325,7 +430,7 @@ func buildAndCacheProfile(m CompiledManifest, sys map[string]string, toolSets []
 	if err := os.Rename(tmpOut, target); err != nil {
 		if existing, lerr := store.LoadProfile(target); lerr == nil && existing.Fingerprint == res.Fingerprint {
 			absTarget, _ := filepath.Abs(target)
-		return BuildResult{OutDir: absTarget, Fingerprint: existing.Fingerprint}, nil
+			return BuildResult{OutDir: absTarget, Fingerprint: existing.Fingerprint}, nil
 		}
 		return BuildResult{}, err
 	}

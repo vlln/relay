@@ -73,7 +73,7 @@ type skillMeta struct {
 	Name        string
 	Description string
 	SHA256      string
-	RawContent  []byte
+	Location    string
 }
 
 // Build compiles srcDir into a frozen EffectiveProfile at outDir with default options.
@@ -201,7 +201,7 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 	return finalizeProfile(merged, systemParts, skills, toolSets, opts, outDir)
 }
 
-func finalizeProfile(merged CompiledManifest, systemParts map[string]string, skills map[string]skillMeta, toolSets []string, opts BuildOptions, outDir string) (BuildResult, error) {
+func compileProfileBytes(merged CompiledManifest, systemParts map[string]string, skills map[string]skillMeta, toolSets []string, opts BuildOptions) ([]byte, string, string, error) {
 	// Explicit --context files (e.g. project AGENTS.md).
 	for i, cf := range opts.ContextFiles {
 		cf = strings.TrimSpace(cf)
@@ -210,7 +210,7 @@ func finalizeProfile(merged CompiledManifest, systemParts map[string]string, ski
 		}
 		b, err := os.ReadFile(cf)
 		if err != nil {
-			return BuildResult{}, fmt.Errorf("read context file %s: %w", cf, err)
+			return nil, "", "", fmt.Errorf("read context file %s: %w", cf, err)
 		}
 		body := strings.TrimSpace(string(b))
 		if body == "" {
@@ -230,7 +230,7 @@ func finalizeProfile(merged CompiledManifest, systemParts map[string]string, ski
 			}
 			decls, err := builtinToolSet(part)
 			if err != nil {
-				return BuildResult{}, err
+				return nil, "", "", err
 			}
 			merged.Tools = appendUniqueTools(merged.Tools, decls)
 		}
@@ -243,13 +243,12 @@ func finalizeProfile(merged CompiledManifest, systemParts map[string]string, ski
 			continue
 		}
 		if err := loadSkillsDir(sd, skills); err != nil {
-			return BuildResult{}, err
+			return nil, "", "", err
 		}
 	}
 
 	// Compile progressive-disclosure <available_skills> catalog into system.md
-	// (including each skill's content SHA-256 so body edits mutate profile_fingerprint)
-	// and ensure `read_skill` is declared in manifest.json tools.
+	// (including each skill's location and content SHA-256 so body edits mutate profile_fingerprint).
 	if len(skills) > 0 {
 		names := make([]string, 0, len(skills))
 		for n := range skills {
@@ -258,29 +257,17 @@ func finalizeProfile(merged CompiledManifest, systemParts map[string]string, ski
 		sort.Strings(names)
 		var sb strings.Builder
 		sb.WriteString("<available_skills>\n")
-		sb.WriteString("Use the `read_skill` tool with `name` to load full instructions for any relevant skill before using it.\n")
+		sb.WriteString("Read the skill's SKILL.md file at the listed location when relevant before using it.\n")
 		for _, n := range names {
 			sm := skills[n]
 			desc := sm.Description
 			if desc == "" {
 				desc = "(no description)"
 			}
-			fmt.Fprintf(&sb, "- %s [sha256:%s]: %s\n", sm.Name, sm.SHA256, desc)
+			fmt.Fprintf(&sb, "- %s [location:%s sha256:%s]: %s\n", sm.Name, sm.Location, sm.SHA256, desc)
 		}
 		sb.WriteString("</available_skills>")
 		systemParts["99-skills.md"] = sb.String()
-
-		merged.Tools = appendUniqueTools(merged.Tools, []profile.ToolDeclaration{{
-			Name:        "read_skill",
-			Description: "Load full instructions for an available skill by name.",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"name": map[string]any{"type": "string", "description": "Skill name from <available_skills>"},
-				},
-				"required": []string{"name"},
-			},
-		}})
 	}
 
 	keys := make([]string, 0, len(systemParts))
@@ -301,10 +288,18 @@ func finalizeProfile(merged CompiledManifest, systemParts map[string]string, ski
 
 	manifestBytes, err := profile.CanonicalJSON(merged)
 	if err != nil {
-		return BuildResult{}, err
+		return nil, "", "", err
 	}
 	manifestBytes = append(manifestBytes, '\n')
 
+	loaded, err := profile.Parse(manifestBytes, []byte(systemText))
+	if err != nil {
+		return nil, "", "", fmt.Errorf("compiled profile invalid: %w", err)
+	}
+	return manifestBytes, systemText, loaded.Fingerprint, nil
+}
+
+func writeCompiledProfile(outDir string, manifestBytes []byte, systemText string) (BuildResult, error) {
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return BuildResult{}, err
 	}
@@ -316,24 +311,20 @@ func finalizeProfile(merged CompiledManifest, systemParts map[string]string, ski
 			return BuildResult{}, err
 		}
 	}
-	if len(skills) > 0 {
-		for _, sm := range skills {
-			sdir := filepath.Join(outDir, "skills", sm.Name)
-			if err := os.MkdirAll(sdir, 0755); err != nil {
-				return BuildResult{}, err
-			}
-			if err := os.WriteFile(filepath.Join(sdir, "SKILL.md"), sm.RawContent, 0644); err != nil {
-				return BuildResult{}, err
-			}
-		}
-	}
-
 	loaded, err := store.LoadProfile(outDir)
 	if err != nil {
 		return BuildResult{}, fmt.Errorf("compiled profile invalid: %w", err)
 	}
 	absOut, _ := filepath.Abs(outDir)
 	return BuildResult{OutDir: absOut, Fingerprint: loaded.Fingerprint}, nil
+}
+
+func finalizeProfile(merged CompiledManifest, systemParts map[string]string, skills map[string]skillMeta, toolSets []string, opts BuildOptions, outDir string) (BuildResult, error) {
+	manifestBytes, systemText, _, err := compileProfileBytes(merged, systemParts, skills, toolSets, opts)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	return writeCompiledProfile(outDir, manifestBytes, systemText)
 }
 
 func loadSkillsDir(dir string, out map[string]skillMeta) error {
@@ -346,7 +337,13 @@ func loadSkillsDir(dir string, out map[string]skillMeta) error {
 	}
 	for _, ent := range entries {
 		if !ent.IsDir() {
-			continue
+			if ent.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			info, serr := os.Stat(filepath.Join(dir, ent.Name()))
+			if serr != nil || !info.IsDir() {
+				continue
+			}
 		}
 		skillPath := filepath.Join(dir, ent.Name(), "SKILL.md")
 		raw, err := os.ReadFile(skillPath)
@@ -361,11 +358,15 @@ func loadSkillsDir(dir string, out map[string]skillMeta) error {
 			return fmt.Errorf("invalid skill name %q in %s", name, skillPath)
 		}
 		sum := sha256.Sum256(raw)
+		absSkillPath, aerr := filepath.Abs(skillPath)
+		if aerr != nil {
+			absSkillPath = skillPath
+		}
 		out[name] = skillMeta{
 			Name:        name,
 			Description: desc,
 			SHA256:      hex.EncodeToString(sum[:]),
-			RawContent:  raw,
+			Location:    absSkillPath,
 		}
 	}
 	return nil
@@ -394,7 +395,7 @@ func parseSkillFrontmatter(content, fallbackName string) (name, desc string) {
 		ln := strings.TrimSpace(lines[i])
 		if k, v, ok := strings.Cut(ln, ":"); ok {
 			k = strings.TrimSpace(k)
-			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			v = unquoteFrontmatterValue(v)
 			switch k {
 			case "name":
 				if v != "" {
@@ -406,6 +407,14 @@ func parseSkillFrontmatter(content, fallbackName string) (name, desc string) {
 		}
 	}
 	return name, desc
+}
+
+func unquoteFrontmatterValue(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+		return v[1 : len(v)-1]
+	}
+	return v
 }
 
 func resolveChain(dir string, visiting map[string]bool) ([]string, error) {
