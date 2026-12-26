@@ -39,7 +39,6 @@ export ANTHROPIC_API_KEY="sk-ant-..."       # or OPENAI_API_KEY / DEEPSEEK_API_K
 ./relay "Fix the failing tests"             # one-shot positional prompt (same as chat -p "...")
 ./relay -p "Fix the failing tests"          # -p/--print boolean one-shot mode (never swallows trailing flags)
 git diff | ./relay -p                       # bare -p (or `relay -p -`) reads the prompt from piped stdin
-./relay exec "Fix the failing tests"        # explicit non-interactive one-shot (reads piped stdin with `-` or no prompt)
 ./relay chat "Fix the failing tests" -m openai_chat/gpt-4o   # -m/--model and flags may follow positional prompt
 ./relay chat -c                             # continue most recent session in .relay/sessions
 ./relay --resume task-alpha "Continue this" # resume by number / exact name / prefix (or `relay resume [target]`)
@@ -86,11 +85,21 @@ export RELAY_DAEMON=~/.relay/relay.sock
   "hooks": {
     "pre_tool_use": [{"matcher": "bash", "command": "sh -c 'cat >/dev/null'"}],
     "turn_end": [{"command": "sh -c 'cat >/dev/null'"}]
+  },
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    },
+    "remote-api": {
+      "url": "https://example.com/mcp",
+      "headers": {"Authorization": "Bearer ${API_TOKEN}"}
+    }
   }
 }
 ```
 
-Project-level `<workDir>/.relay/config.json` also supports `hooks` (`pre_tool_use` non-zero exit blocks the tool call; `post_tool_use` and `turn_end` log warnings only on non-zero exit). CLI `--thinking` overrides `config.json`.
+Project-level `<workDir>/.relay/config.json` also supports `hooks` (`pre_tool_use` non-zero exit blocks the tool call; `post_tool_use` and `turn_end` log warnings only on non-zero exit) and `mcpServers` (also auto-loaded from `<workDir>/.mcp.json`; project overrides global; disable with `--no-mcp`). CLI `--thinking` overrides `config.json`.
 </details>
 
 <details>

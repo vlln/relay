@@ -34,6 +34,8 @@ type ChatConfig struct {
 	ProfileDir           string
 	SessionDir           string
 	ToolsConfigPath      string
+	MCPBin               string
+	NoMCP                bool
 	WorkDir              string
 	ToolTimeout          time.Duration
 	MaxRetries           int           // default 3; <0 disables retry
@@ -154,6 +156,49 @@ func RunChat(cfg ChatConfig) error {
 		}
 	}
 	defer reg.Close()
+
+	if !cfg.NoMCP {
+		mcpServers, merr := runtime.LoadMCPServers(compiler.RelayHome(""), cfg.WorkDir)
+		if merr != nil {
+			return merr
+		}
+		if len(mcpServers) > 0 {
+			bridgeBin, bridgePrefix := runtime.ResolveMCPBridge(cfg.MCPBin)
+			if cfg.MCPBin == "" && strings.TrimSpace(cfg.BinaryPath) != "" && bridgeBin == "" {
+				bridgeBin, bridgePrefix = cfg.BinaryPath, []string{"__ext", "relay-mcp"}
+			}
+			discovered, warnings := reg.AttachMCPServers(runtime.MCPAttachOptions{
+				BridgeBin:        bridgeBin,
+				BridgePrefixArgs: bridgePrefix,
+				WorkDir:          cfg.WorkDir,
+				ToolTimeout:      toolTimeout,
+			}, mcpServers)
+			for _, w := range warnings {
+				fmt.Fprintf(cfg.ErrOut, "[chat] warning: %s\n", w)
+			}
+			if len(discovered) > 0 {
+				effProf, perr := runtime.PrepareSessionProfile(cfg.ProfileDir, cfg.SessionDir, discovered)
+				if perr != nil {
+					return perr
+				}
+				if effProf != cfg.ProfileDir {
+					if log, lerr := store.Open(cfg.SessionDir); lerr == nil {
+						sessFP := log.Header().ProfileFingerprint
+						_ = log.Close()
+						if tp, terr := store.LoadProfile(effProf); terr == nil && sessFP != "" && tp.Fingerprint != sessFP {
+							forked := filepath.Join(filepath.Dir(cfg.SessionDir), time.Now().Format("20060102-150405.000")+"-mcp")
+							if _, ferr := store.Fork(cfg.SessionDir, forked, "", effProf, true); ferr != nil {
+								return fmt.Errorf("fork session for updated MCP tools: %w", ferr)
+							}
+							fmt.Fprintf(cfg.ErrOut, "[chat] forked session=%s for updated MCP tools\n", forked)
+							cfg.SessionDir = forked
+						}
+					}
+					cfg.ProfileDir = effProf
+				}
+			}
+		}
+	}
 
 	keepLast := cfg.KeepLastSteps
 	if keepLast <= 0 {

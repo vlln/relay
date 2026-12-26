@@ -78,6 +78,7 @@ type acpServer struct {
 	daemonSocket  string
 	mcpBin        string
 	mcpPrefixArgs []string
+	noMCP         bool
 	profileDir    string
 	modelSpec     string
 	thinking      string
@@ -377,16 +378,7 @@ func defaultRelayBin() string {
 }
 
 func defaultMCPCommand(flagVal string) (string, []string) {
-	if v := strings.TrimSpace(flagVal); v != "" {
-		return v, nil
-	}
-	if envMCP := strings.TrimSpace(os.Getenv("RELAY_MCP")); envMCP != "" {
-		return envMCP, nil
-	}
-	if selfBin, prefix, ok := runtime.SelfExtCommand("relay-mcp"); ok {
-		return selfBin, prefix
-	}
-	return runtime.FindExtBinary("", "relay-mcp"), nil
+	return runtime.ResolveMCPBridge(flagVal)
 }
 
 func defaultACPSessionsDir() string {
@@ -410,6 +402,7 @@ func Run(args []string) error {
 	fs := flag.NewFlagSet("acp", flag.ContinueOnError)
 	relayBin := fs.String("relay", defaultRelayBin(), "path to relay binary")
 	mcpBin := fs.String("mcp-bin", "", "optional path to external relay-mcp binary (defaults to bundled relay-mcp or $RELAY_MCP)")
+	noMCP := fs.Bool("no-mcp", false, "disable automatic MCP server loading from config.json / .mcp.json")
 	profileDir := fs.String("profile", "", "optional frozen EffectiveProfile directory (auto-compiled per session cwd if omitted)")
 	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
 	thinking := fs.String("thinking", "", "optional reasoning/thinking level for zero-config mode (off, low, medium, high)")
@@ -438,7 +431,7 @@ func Run(args []string) error {
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 	resolvedMCPBin, mcpPrefixArgs := defaultMCPCommand(*mcpBin)
 	srv := &acpServer{
-		ctx: srvCtx, relayBin: *relayBin, daemonSocket: *daemonSock, mcpBin: resolvedMCPBin, mcpPrefixArgs: mcpPrefixArgs, profileDir: *profileDir, modelSpec: *modelSpec, thinking: *thinking,
+		ctx: srvCtx, relayBin: *relayBin, daemonSocket: *daemonSock, mcpBin: resolvedMCPBin, mcpPrefixArgs: mcpPrefixArgs, noMCP: *noMCP, profileDir: *profileDir, modelSpec: *modelSpec, thinking: *thinking,
 		toolSets: toolSets, sessionsDir: *sessionsDir,
 		toolsCfg: *toolsCfg, autoApprove: *autoApprove, toolTimeout: *toolTimeout, cancelGrace: *cancelGrace, idleTTL: *idleTTL,
 		pending: make(map[string]chan jsonRPCMsg), sessions: make(map[string]*acpSession), hibernated: make(map[string]hibernatedSession),

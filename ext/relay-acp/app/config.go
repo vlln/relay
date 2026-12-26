@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"relay/ext/compiler"
+	"relay/ext/runtime"
 	"relay/ext/rpcclient"
 	"relay/ext/session"
 	"relay/internal/profile"
@@ -180,7 +181,7 @@ func (s *acpServer) switchSessionProfile(sess *acpSession, derivedProfileDir, ne
 	activeProfDir, err := session.ForkInPlace(
 		sess.dir,
 		func(stagingDir string) (string, error) {
-			return prepareSessionProfile(derivedProfileDir, stagingDir, extraTools)
+			return runtime.PrepareSessionProfile(derivedProfileDir, stagingDir, extraTools)
 		},
 		func() {
 			sess.rpc.Stop()

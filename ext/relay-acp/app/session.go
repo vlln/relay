@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -25,59 +24,55 @@ import (
 
 const sessionListPageSize = 20
 
-func (s *acpServer) attachMCPServers(reg *runtime.Registry, cwd string, mcpServers []acpMCPServer) []profile.ToolDeclaration {
-	if s.mcpBin == "" {
-		return nil
-	}
-	var discovered []profile.ToolDeclaration
-	for _, ms := range mcpServers {
-		var bridgeArgs []string
-		if ms.URL != "" {
-			bridgeArgs = append(bridgeArgs, "--url", ms.URL)
-			for _, h := range ms.Headers {
-				bridgeArgs = append(bridgeArgs, "--header", h.Name+": "+h.Value)
-			}
-		} else if ms.Command != "" {
-			if cwd != "" {
-				bridgeArgs = append(bridgeArgs, "--cwd", cwd)
-			}
-			bridgeArgs = append(append(bridgeArgs, "--", ms.Command), ms.Args...)
-		} else {
-			continue
+func acpToRuntimeMCPServers(in []acpMCPServer) []runtime.MCPServerConfig {
+	out := make([]runtime.MCPServerConfig, 0, len(in))
+	for _, ms := range in {
+		cfg := runtime.MCPServerConfig{
+			Name:    ms.Name,
+			Command: ms.Command,
+			Args:    ms.Args,
+			URL:     ms.URL,
 		}
-		listArgs := make([]string, 0, len(s.mcpPrefixArgs)+1+len(bridgeArgs))
-		listArgs = append(listArgs, s.mcpPrefixArgs...)
-		listArgs = append(listArgs, "--list-tools")
-		listArgs = append(listArgs, bridgeArgs...)
-		listCmd := exec.Command(s.mcpBin, listArgs...)
-		envMap := make(map[string]string)
 		if len(ms.Env) > 0 {
-			listCmd.Env = os.Environ()
+			cfg.Env = make(map[string]string, len(ms.Env))
 			for _, e := range ms.Env {
-				listCmd.Env = append(listCmd.Env, e.Name+"="+e.Value)
-				envMap[e.Name] = e.Value
+				cfg.Env[e.Name] = e.Value
 			}
 		}
-		out, err := listCmd.Output()
-		if err != nil {
-			continue
+		if len(ms.Headers) > 0 {
+			cfg.Headers = make(map[string]string, len(ms.Headers))
+			for _, h := range ms.Headers {
+				cfg.Headers[h.Name] = h.Value
+			}
 		}
-		var decls []profile.ToolDeclaration
-		if json.Unmarshal(out, &decls) != nil || len(decls) == 0 {
-			continue
-		}
-		toolNames := make([]string, 0, len(decls))
-		for _, d := range decls {
-			toolNames = append(toolNames, d.Name)
-			discovered = append(discovered, d)
-		}
-		toolArgs := append(append([]string{}, s.mcpPrefixArgs...), bridgeArgs...)
-		reg.RegisterExternal("", runtime.ExternalToolConfig{
-			Name: ms.Name, Command: s.mcpBin, Args: toolArgs, Env: envMap,
-			TimeoutMs: int(s.toolTimeout.Milliseconds()), CancelGraceMs: int(s.cancelGrace.Milliseconds()), Tools: toolNames,
-		})
+		out = append(out, cfg)
 	}
-	return discovered
+	return out
+}
+
+func (s *acpServer) resolveEffectiveMCPServers(cwd string, clientServers []acpMCPServer) []runtime.MCPServerConfig {
+	var fileServers []runtime.MCPServerConfig
+	if !s.noMCP {
+		if loaded, err := runtime.LoadMCPServers(compiler.RelayHome(""), cwd); err == nil {
+			fileServers = loaded
+		}
+	}
+	return runtime.MergeMCPServers(fileServers, acpToRuntimeMCPServers(clientServers))
+}
+
+func (s *acpServer) attachMCPServers(reg *runtime.Registry, cwd string, mcpServers []acpMCPServer) ([]profile.ToolDeclaration, int) {
+	effective := s.resolveEffectiveMCPServers(cwd, mcpServers)
+	if len(effective) == 0 {
+		return nil, 0
+	}
+	discovered, _ := reg.AttachMCPServers(runtime.MCPAttachOptions{
+		BridgeBin:        s.mcpBin,
+		BridgePrefixArgs: s.mcpPrefixArgs,
+		WorkDir:          cwd,
+		ToolTimeout:      s.toolTimeout,
+		CancelGrace:      s.cancelGrace,
+	}, effective)
+	return discovered, len(effective)
 }
 
 func validateSessionCWD(cwd string) (string, error) {
@@ -279,9 +274,9 @@ func (s *acpServer) setupSessionWithRegistry(sessID, sessDir, cwd string, mcpSer
 				return nil, fmt.Errorf("load tools config: %w", err)
 			}
 		}
-		discoveredTools = s.attachMCPServers(reg, cwd, mcpServers)
+		discoveredTools, _ = s.attachMCPServers(reg, cwd, mcpServers)
 	}
-	effectiveProfileDir, err := prepareSessionProfile(baseProfileDir, sessDir, discoveredTools)
+	effectiveProfileDir, err := runtime.PrepareSessionProfile(baseProfileDir, sessDir, discoveredTools)
 	if err != nil {
 		reg.Close()
 		return nil, fmt.Errorf("prepare session profile: %w", err)
@@ -374,7 +369,7 @@ func (s *acpServer) hibernateSession(sess *acpSession) {
 	// Tier 1: always hibernate RPC (lossless, persisted on disk, releases .lock and history RAM).
 	// Tier 2: preserve registry if MCP servers or any live stateful tool process (e.g. pty/shell)
 	// are active, reclaiming only stateless tool processes so stateful handles are never disrupted.
-	keepReg := len(sess.mcpServers) > 0 || sess.reg.HasLiveStatefulProcesses()
+	keepReg := len(sess.mcpServers) > 0 || len(sess.extraTools) > 0 || sess.reg.HasLiveStatefulProcesses()
 	var keptReg *runtime.Registry
 	var keptExtra []profile.ToolDeclaration
 	if keepReg {
@@ -495,67 +490,6 @@ func (s *acpServer) handleSessionNew(id, params json.RawMessage) {
 		"configOptions": s.buildConfigOptions(sess),
 	})
 	s.sendAvailableCommands(sessID, cwd)
-}
-
-func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.ToolDeclaration) (string, error) {
-	sessProfileDir := filepath.Join(sessDir, ".profile")
-	_, hasSessProfile := os.Stat(filepath.Join(sessProfileDir, "manifest.json"))
-	if hasSessProfile == nil {
-		if log, err := store.Open(sessDir); err == nil {
-			fp := log.Header().ProfileFingerprint
-			_ = log.Close()
-			if sp, err := store.LoadProfile(sessProfileDir); err == nil && sp.Fingerprint == fp {
-				return sessProfileDir, nil
-			}
-		}
-	}
-	fallback := baseProfileDir
-	if hasSessProfile == nil {
-		fallback = sessProfileDir
-	}
-	if len(extraTools) == 0 {
-		return fallback, nil
-	}
-
-	baseProf, err := store.LoadProfile(baseProfileDir)
-	if err != nil {
-		return "", err
-	}
-	seen := make(map[string]bool, len(baseProf.Manifest.Tools))
-	for _, t := range baseProf.Manifest.Tools {
-		seen[t.Name] = true
-	}
-	tools := append([]profile.ToolDeclaration(nil), baseProf.Manifest.Tools...)
-	added := 0
-	for _, t := range extraTools {
-		if strings.TrimSpace(t.Name) != "" && !seen[t.Name] {
-			seen[t.Name] = true
-			tools = append(tools, t)
-			added++
-		}
-	}
-	if added == 0 {
-		return fallback, nil
-	}
-	if err := os.MkdirAll(sessProfileDir, 0o755); err != nil {
-		return "", err
-	}
-	mergedMap := map[string]any{}
-	_ = json.Unmarshal(baseProf.RawManifest, &mergedMap)
-	mergedMap["tools"] = tools
-	manifestBytes, err := json.MarshalIndent(mergedMap, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(filepath.Join(sessProfileDir, "manifest.json"), append(manifestBytes, '\n'), 0o644); err != nil {
-		return "", err
-	}
-	if sysBytes, err := os.ReadFile(filepath.Join(baseProfileDir, "system.md")); err == nil {
-		if err := os.WriteFile(filepath.Join(sessProfileDir, "system.md"), sysBytes, 0o644); err != nil {
-			return "", err
-		}
-	}
-	return sessProfileDir, nil
 }
 
 func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {

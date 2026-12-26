@@ -261,6 +261,8 @@ func cmdChatWithOptions(args []string, resumeLatest bool) error {
 	sessionDir := fs.String("session", "", "session directory, or number/name/unique prefix of a saved session in .relay/sessions")
 	resumeTarget := fs.String("resume", "", "resume an existing session by number, exact name, unique prefix, or session directory path")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
+	mcpBin := fs.String("mcp-bin", "", "optional path to external relay-mcp binary (defaults to bundled relay-mcp or $RELAY_MCP)")
+	noMCP := fs.Bool("no-mcp", false, "disable automatic MCP server loading from config.json / .mcp.json")
 	var workDir string
 	fs.StringVar(&workDir, "cwd", "", "working directory for built-in local tools (default: current directory)")
 	fs.StringVar(&workDir, "C", "", "alias for --cwd")
@@ -374,6 +376,8 @@ func cmdChatWithOptions(args []string, resumeLatest bool) error {
 		ProfileDir:           *profileDir,
 		SessionDir:           *sessionDir,
 		ToolsConfigPath:      *toolsCfg,
+		MCPBin:               *mcpBin,
+		NoMCP:                *noMCP,
 		WorkDir:              baseDir,
 		ToolTimeout:          *toolTimeout,
 		MaxRetries:           *maxRetries,

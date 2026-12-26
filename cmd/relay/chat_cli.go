@@ -17,7 +17,7 @@ import (
 // (Go's stdlib flag package otherwise stops parsing at the first non-flag word).
 // -p is a boolean mode switch: it never swallows the next word.
 func normalizeChatArgs(args []string) (flagArgs, posArgs []string) {
-	boolFlags := map[string]bool{"p": true, "h": true, "help": true}
+	boolFlags := map[string]bool{"p": true, "h": true, "help": true, "no-mcp": true}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
