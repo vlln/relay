@@ -34,11 +34,15 @@
 ```bash
 make build                                  # single static binary (all built-in tools included)
 export ANTHROPIC_API_KEY="sk-ant-..."       # or OPENAI_API_KEY / DEEPSEEK_API_KEY
+./relay                                     # interactive session (bare relay defaults to chat)
 ./relay chat                                # interactive session (auto-loads AGENTS.md & skills)
-./relay chat -p "Fix the failing tests"     # one-shot prompt
+./relay "Fix the failing tests"             # one-shot positional prompt (same as chat -p)
+./relay chat "Fix the failing tests" --model openai_chat/gpt-4o   # flags may follow positional prompt
 ./relay chat -c                             # continue most recent session in .relay/sessions
-./relay chat --thinking medium                     # default pi prompt + 4-tool pi preset + reasoning level (off|low|medium|high)
+./relay chat --thinking medium              # default pi prompt + 4-tool pi preset + reasoning level (off|low|medium|high)
 ```
+
+Interactive session highlights: `/clear` and `/new` start a genuinely fresh session (not just screen clear), `/compact` compacts context, `/checkout <id|root>` and `/fork` navigate the zero-copy session tree. With `--approve ask`, answering `always` auto-approves only the exact shell command (or that specific non-shell tool) for the current session — never all future shell commands.
 
 Zero-config startup defaults to the `pi` preset: pi 0.73.1's system prompt plus its 4 tools (`read`, `bash`, `edit`, `write`). Auto-discovers `AGENTS.md` (including nested subdirectory `AGENTS.md` on first file access) and zero-copy skills from `~/.agents/skills/`, `.agents/skills/`, or `.relay/skills/` (project overrides global; symlinks supported; indexed by path + SHA-256 without copying into cached profiles; invoke explicitly with `/skill:<name>`). Composable `--tool-sets`: `fs,shell,pty,subagent,web,pi` (pass `--tool-sets` explicitly to override the default `pi` tool set).
 

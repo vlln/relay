@@ -44,37 +44,38 @@ func main() {
 	if dispatchMulticall() {
 		return
 	}
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
-	}
 	var err error
-	switch os.Args[1] {
-	case "rpc":
-		err = cmdRPC(os.Args[2:])
-	case "serve":
-		err = cmdServe(os.Args[2:])
-	case "build":
-		err = cmdBuild(os.Args[2:])
-	case "fork":
-		err = cmdFork(os.Args[2:])
-	case "project":
-		err = cmdProject(os.Args[2:])
-	case "verify":
-		err = cmdVerify(os.Args[2:])
-	case "chat":
-		err = cmdChat(os.Args[2:])
-	case "acp":
-		err = runACPSubcommand(os.Args[2:])
-	case "version", "--version", "-v":
-		fmt.Printf("relay %s\n", toolhost.Version)
-		return
-	case "help", "--help", "-h":
-		usage()
-		return
-	default:
-		usage()
-		os.Exit(2)
+	if len(os.Args) < 2 {
+		err = cmdChat(nil)
+	} else {
+		switch os.Args[1] {
+		case "rpc":
+			err = cmdRPC(os.Args[2:])
+		case "serve":
+			err = cmdServe(os.Args[2:])
+		case "build":
+			err = cmdBuild(os.Args[2:])
+		case "fork":
+			err = cmdFork(os.Args[2:])
+		case "project":
+			err = cmdProject(os.Args[2:])
+		case "verify":
+			err = cmdVerify(os.Args[2:])
+		case "chat":
+			err = cmdChat(os.Args[2:])
+		case "acp":
+			err = runACPSubcommand(os.Args[2:])
+		case "version", "--version", "-v":
+			fmt.Printf("relay %s\n", toolhost.Version)
+			return
+		case "help", "--help", "-h":
+			usage()
+			return
+		default:
+			// Like claude/codex/pi, bare `relay ...` forwards non-subcommand args to chat,
+			// so `relay "fix bug"` and `relay -p "fix bug"` work out of the box.
+			err = cmdChat(os.Args[1:])
+		}
 	}
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -89,12 +90,15 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: relay <command> [flags]
+	fmt.Fprintln(os.Stderr, `usage: relay [<command>] [flags] [prompt...]
+
+Running 'relay' with no command starts interactive chat ('relay "prompt"' or 'relay chat "prompt"'
+runs one prompt and exits, like -p). Non-subcommand flags/words are forwarded to 'relay chat'.
 
 Commands:
   rpc      Run pure Layer 0 Core JSONL RPC microkernel (--profile, --session)
   serve    Run optional multi-session Unix-socket daemon ([--socket], [--idle-ttl])
-  chat     Run coding agent CLI ([--profile], [--model], [--session|-c], [--cwd], [-p/--prompt])
+  chat     Run coding agent CLI ([--profile], [--model], [--session|-c], [--cwd], [-p/--prompt], [prompt...])
   acp      Run ACP v1 JSON-RPC server over stdio ([--profile], [--model], [--sessions-dir], [--auto-approve])
   build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills, --tool-sets)
   fork     Fork a session trace to a new profile (--from, --to, --profile, --at)
@@ -224,7 +228,36 @@ func cmdFork(args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(res)
 }
 
+// normalizeChatArgs separates flags from positional prompt words so both
+// `relay chat --model x "fix bug"` and `relay chat "fix bug" --model x` work
+// (Go's stdlib flag package otherwise stops parsing at the first non-flag word).
+func normalizeChatArgs(args []string) (flagArgs, posArgs []string) {
+	boolFlags := map[string]bool{"c": true, "continue": true, "h": true, "help": true}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			flagArgs = append(flagArgs, a)
+			body := strings.TrimLeft(a, "-")
+			if strings.Contains(body, "=") || boolFlags[body] {
+				continue
+			}
+			if i+1 < len(args) {
+				flagArgs = append(flagArgs, args[i+1])
+				i++
+			}
+			continue
+		}
+		posArgs = append(posArgs, a)
+	}
+	return flagArgs, posArgs
+}
+
 func cmdChat(args []string) error {
+	flagArgs, posArgs := normalizeChatArgs(args)
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	profileDir := fs.String("profile", "", "optional frozen EffectiveProfile directory (auto-compiled if omitted)")
 	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
@@ -244,13 +277,20 @@ func cmdChat(args []string) error {
 	approveMode := fs.String("approve", "auto", "tool approval policy: auto | ask")
 	daemonSock := fs.String("daemon", os.Getenv("RELAY_DAEMON"), "optional relay serve Unix socket path (defaults to $RELAY_DAEMON)")
 	var prompt string
-	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit")
+	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit (positional prompt also works)")
 	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return flag.ErrHelp
 		}
 		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	posPrompt := strings.TrimSpace(strings.Join(posArgs, " "))
+	if posPrompt != "" {
+		if strings.TrimSpace(prompt) != "" {
+			return fmt.Errorf("%w: cannot combine -p/--prompt with positional prompt", errUsage)
+		}
+		prompt = posPrompt
 	}
 	appMode := strings.ToLower(strings.TrimSpace(*approveMode))
 	if appMode != "auto" && appMode != "ask" {

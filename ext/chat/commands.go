@@ -29,7 +29,7 @@ func printHelp(out io.Writer, color bool) {
 		{"/model [proto/]model", "show or switch model on a forked session"},
 		{"/skill:<name> [msg]", "explicitly invoke a skill (.agents/skills or .relay/skills)"},
 		{"/compact [summary]", "append a manual summary snapshot"},
-		{"/clear", "clear screen and reprint session banner"},
+		{"/clear", "clear screen and start a fresh session (resets context)"},
 		{"/abort", "abort the currently running turn"},
 		{"/quit", "exit relay chat"},
 	}
@@ -79,13 +79,6 @@ func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 		}
 	case "/tree":
 		printSessionTreeStyled(s.cfg.Out, s.cfg.SessionDir, useANSIColor(s.isTTY))
-	case "/verify":
-		printQuickVerify(s.cfg.Out, s.cfg.SessionDir)
-	case "/clear":
-		if s.isTTY {
-			fmt.Fprint(s.cfg.Out, "\x1b[2J\x1b[H")
-			s.printSessionBanner()
-		}
 	default:
 		return false, nil
 	}
@@ -102,6 +95,10 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 	cmd, arg, _ := strings.Cut(line, " ")
 	arg = strings.TrimSpace(arg)
 	switch cmd {
+	case "/clear":
+		if err := s.startFreshSession("clear", true); err != nil {
+			fmt.Fprintf(s.cfg.ErrOut, "[clear] error: %v\n", err)
+		}
 	case "/model":
 		if arg == "" {
 			if curProf, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {

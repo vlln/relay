@@ -262,26 +262,71 @@ func (s *chatSession) forkAndRestart(newProfile, newSession, newModelSpec string
 	if _, err := store.LoadProfile(newProfile); err != nil {
 		return store.ForkResult{}, fmt.Errorf("invalid target profile %s: %w", newProfile, err)
 	}
-	s.getProc().Stop()
 	forkRes, err := store.Fork(s.cfg.SessionDir, newSession, "", newProfile, true)
 	if err != nil {
 		return store.ForkResult{}, fmt.Errorf("fork failed: %w", err)
 	}
-	s.cfg.ProfileDir, s.cfg.SessionDir = newProfile, newSession
+	oldModel := s.cfg.ModelSpec
 	if strings.TrimSpace(newModelSpec) != "" {
 		s.cfg.ModelSpec = strings.TrimSpace(newModelSpec)
 	}
-	if s.compOp != nil {
-		s.compOp.stop()
+	if err := s.restartSession(newProfile, newSession); err != nil {
+		s.cfg.ModelSpec = oldModel
+		return store.ForkResult{}, err
+	}
+	return forkRes, nil
+}
+
+// restartSession switches the live RPC backend to (newProfile, newSession) without copying
+// history. If the target session fails to open (e.g. locked by another process), it rolls back
+// to the previous session so the REPL stays usable.
+func (s *chatSession) restartSession(newProfile, newSession string) error {
+	oldProfile, oldSession := s.cfg.ProfileDir, s.cfg.SessionDir
+	if p := s.getProc(); p != nil {
+		p.Stop()
+	}
+	s.cfg.ProfileDir, s.cfg.SessionDir = newProfile, newSession
+	resetComp := func() {
+		if s.compOp != nil {
+			s.compOp.stop()
+		}
 		s.compOp = startCompactOperator(s.cfg.CompactAtInputTokens, s.keepLast)
 	}
+	resetComp()
 	nextProc, err := s.startSessionRPC()
 	if err != nil {
-		return store.ForkResult{}, err
+		s.cfg.ProfileDir, s.cfg.SessionDir = oldProfile, oldSession
+		resetComp()
+		if oldProc, rerr := s.startSessionRPC(); rerr == nil {
+			s.setProc(oldProc)
+			s.reportStatus("idle", "", "")
+		}
+		return fmt.Errorf("open session %s: %w", newSession, err)
 	}
 	s.setProc(nextProc)
 	s.reportStatus("idle", "", "")
-	return forkRes, nil
+	return nil
+}
+
+// startFreshSession starts a brand-new empty session with the current profile (no history fork).
+func (s *chatSession) startFreshSession(label string, clearScreen bool) error {
+	sessionsRoot := filepath.Dir(s.cfg.SessionDir)
+	newSession := filepath.Join(sessionsRoot, fmt.Sprintf("%s-%s", time.Now().Format("20060102-150405"), store.NewID()[:4]))
+	if err := s.restartSession(s.cfg.ProfileDir, newSession); err != nil {
+		return err
+	}
+	s.turnMu.Lock()
+	s.totalIn, s.totalOut, s.totalCacheRead, s.totalCacheWrite = 0, 0, 0, 0
+	s.turnMu.Unlock()
+	s.nestedAgents = compiler.NewNestedAgentsTracker(s.cfg.WorkDir)
+	if ctxFiles, _ := compiler.DiscoverContextAndSkills(s.cfg.WorkDir, ""); len(ctxFiles) > 0 {
+		s.nestedAgents.MarkSeen(ctxFiles...)
+	}
+	if clearScreen && s.isTTY {
+		fmt.Fprint(s.cfg.Out, "\x1b[2J\x1b[H")
+	}
+	fmt.Fprintf(s.cfg.Out, "[%s] new session=%s (fresh context)\n", label, filepath.Base(newSession))
+	return nil
 }
 
 func (s *chatSession) appendUserPrompt(p *rpcclient.Client, line string) error {
@@ -682,13 +727,22 @@ func formatApprovalSummary(input map[string]any) string {
 func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, slot *approvalSlot) runtime.ApprovalFunc {
 	var mu sync.Mutex
 	allowAlways := make(map[string]bool)
+	// Scope keys bind shell-like tools to the exact command string, so allowing one
+	// command never silently auto-approves unrelated commands in the same shell tool.
+	scopeKey := func(call trace.Block) string {
+		if cmd, ok := call.Input["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+			return call.Name + "\x00cmd:" + strings.TrimSpace(cmd)
+		}
+		return call.Name + "\x00tool"
+	}
 	return func(ctx context.Context, call trace.Block) (bool, string) {
 		switch call.Name {
 		case "read_file", "read", "glob", "grep", "web_fetch", "pty_read":
 			return true, ""
 		}
+		key := scopeKey(call)
 		mu.Lock()
-		already := allowAlways[call.Name]
+		already := allowAlways[key]
 		mu.Unlock()
 		if already {
 			return true, ""
@@ -737,8 +791,13 @@ func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, slot *app
 			return true, ""
 		case "a", "always":
 			mu.Lock()
-			allowAlways[call.Name] = true
+			allowAlways[key] = true
 			mu.Unlock()
+			label := call.Name
+			if cmd, ok := call.Input["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+				label = call.Name + " " + clipText(strings.TrimSpace(cmd), 80)
+			}
+			fmt.Fprintf(s.cfg.ErrOut, "[approve] auto-allow for this session only: %s\n", label)
 			return true, ""
 		default:
 			return false, "denied by user"
