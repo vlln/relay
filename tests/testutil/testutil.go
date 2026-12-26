@@ -267,7 +267,7 @@ func WriteAnthropicToolUseSSE(w http.ResponseWriter, msgID string, inTok, outTok
 		fmt.Fprintf(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":%d}\n\n", i)
 	}
 	fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":%d}}\n\n", outTok)
-	fmt.Fprint(w, "event: message_stop\ndata: {}\n\n")
+	fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 }
 
 func WriteAnthropicTextSSE(w http.ResponseWriter, msgID string, inTok, outTok int, text string) {
@@ -278,5 +278,5 @@ func WriteAnthropicTextSSE(w http.ResponseWriter, msgID string, inTok, outTok in
 	fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%s}}\n\n", tj)
 	fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
 	fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":%d}}\n\n", outTok)
-	fmt.Fprint(w, "event: message_stop\ndata: {}\n\n")
+	fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 }
