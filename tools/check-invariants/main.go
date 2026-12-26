@@ -285,6 +285,7 @@ const (
 
 var (
 	extBasePackages = map[string]bool{
+		"compact":    true,
 		"compiler":   true,
 		"daemon":     true,
 		"driver":     true,

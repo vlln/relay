@@ -100,7 +100,7 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		fmt.Fprintf(s.cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", arg, forkRes.SessionID, forkRes.ProfileFingerprint)
 	case "/compact":
-		kept, err := session.CompactManual(s.getProc(), s.cfg.SessionDir, s.keepLast, arg)
+		kept, err := session.CompactManualWithProfile(s.runCtx, s.getProc(), s.cfg.SessionDir, s.cfg.ProfileDir, s.keepLast, arg)
 		if err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[compact] error: %v\n", err)
 			return true, nil

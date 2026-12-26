@@ -4,11 +4,14 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"strings"
+
+	"relay/ext/compact"
 )
 
 const defaultSummary = "Earlier turns compacted by relay-compact."
@@ -134,11 +137,32 @@ func popCut(ids *[]string, keep int) (string, int, bool) {
 }
 
 func Main() {
+	once := flag.Bool("once", false, "run one-shot compaction over --session and print JSON result")
+	sessionDir := flag.String("session", "", "session directory for --once mode")
+	profileDir := flag.String("profile", "", "optional frozen EffectiveProfile directory for LLM summarization in --once mode")
+	focus := flag.String("focus", "", "optional focus instructions for --once mode")
+	heuristic := flag.Bool("heuristic", false, "force deterministic heuristic compaction without LLM in --once mode")
 	threshold := flag.Int("threshold", 100000, "input token threshold to trigger compaction")
 	keepSteps := flag.Int("keep-steps", 0, "recent turns/steps to keep after compaction (0 = compact prior turns keeping latest turn)")
 	cooldown := flag.Int("cooldown", 1, "minimum completed non-tool turns between compactions")
 	summary := flag.String("summary", defaultSummary, "summary text to emit")
 	flag.Parse()
+
+	if *once {
+		res, ok := compact.Summarize(context.Background(), compact.Request{
+			SessionDir: *sessionDir,
+			ProfileDir: *profileDir,
+			KeepSteps:  *keepSteps,
+			Focus:      *focus,
+			Heuristic:  *heuristic,
+		})
+		if !ok {
+			fmt.Fprintln(os.Stderr, "relay-compact: nothing to compact (need at least 2 user turns)")
+			os.Exit(1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(res)
+		return
+	}
 
 	if *cooldown < 1 {
 		*cooldown = 1

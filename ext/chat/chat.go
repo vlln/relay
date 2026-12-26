@@ -442,7 +442,7 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 			fmt.Fprintf(s.cfg.ErrOut, "[hook] %s\n", w)
 		},
 		OnContextOverflow: func(_ context.Context) (string, string, bool) {
-			return session.BuildCompactionSummary(s.cfg.SessionDir, s.keepLast)
+			return session.BuildCompactionSummaryWithProfile(s.runCtx, s.cfg.SessionDir, s.cfg.ProfileDir, s.keepLast, "")
 		},
 		OnCompacted: func(firstKeptID string) {
 			fmt.Fprintf(s.cfg.ErrOut, "[compact] auto-compacted on context_overflow (first_kept_id=%s)\n", firstKeptID)

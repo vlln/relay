@@ -887,7 +887,7 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 			fmt.Fprintf(os.Stderr, "relay-acp: [hook] %s\n", w)
 		},
 		OnContextOverflow: func(_ context.Context) (string, string, bool) {
-			return session.BuildCompactionSummary(sess.dir, 2)
+			return session.BuildCompactionSummaryWithProfile(s.ctx, sess.dir, sess.profileDir, 2, "")
 		},
 		OnCompacted: func(firstKeptID string) {
 			fmt.Fprintf(os.Stderr, "relay-acp: [compact] auto-compacted on context_overflow (first_kept_id=%s)\n", firstKeptID)
@@ -979,7 +979,7 @@ func handleSessionSlash(sess *acpSession, line string) (bool, string, error) {
 	case "/tree":
 		return true, session.FormatTree(sess.dir, session.TreeOptions{}), nil
 	case "/compact":
-		kept, err := session.CompactManual(sess.rpc, sess.dir, 2, arg)
+		kept, err := session.CompactManualWithProfile(context.Background(), sess.rpc, sess.dir, sess.profileDir, 2, arg)
 		if err != nil {
 			return true, "", err
 		}
