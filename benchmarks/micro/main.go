@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -9,13 +10,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"relay/ext/daemon"
+	"relay/ext/rpcclient"
+	extruntime "relay/ext/runtime"
 	"relay/ext/store"
+	"relay/internal/trace"
 )
 
 type pctStats struct {
@@ -62,12 +69,34 @@ type deepTreeRow struct {
 	CheckoutTipMs  float64 `json:"checkout_tip_ms"`
 }
 
+type soakRow struct {
+	Cycles            int     `json:"cycles"`
+	WallMs            float64 `json:"wall_ms"`
+	GoroutinesBefore  int     `json:"goroutines_before"`
+	GoroutinesAfter   int     `json:"goroutines_after"`
+	GoroutinesDelta   int     `json:"goroutines_delta"`
+	OpenFDsBefore     int     `json:"open_fds_before"`
+	OpenFDsAfter      int     `json:"open_fds_after"`
+	OpenFDsDelta      int     `json:"open_fds_delta"`
+	HeapBeforeKiB     float64 `json:"heap_before_kib"`
+	HeapAfterKiB      float64 `json:"heap_after_kib"`
+	HeapDeltaKiB      float64 `json:"heap_delta_kib"`
+	RemainingSessions int     `json:"remaining_sessions"`
+}
+
+type cancelLatencyRow struct {
+	Measured               pctStats `json:"measured"`
+	SurvivingGrandchildren int      `json:"surviving_grandchildren"`
+}
+
 type report struct {
 	Timestamp     string             `json:"timestamp"`
-	Workers       []workerDensityRow `json:"worker_density"`
-	AppendLatency []appendRow        `json:"append_latency"`
-	ForkThrpt     []forkRow          `json:"mcts_fork_throughput"`
-	DeepTree      deepTreeRow        `json:"deep_branch_tree"`
+	Workers       []workerDensityRow `json:"worker_density,omitempty"`
+	AppendLatency []appendRow        `json:"append_latency,omitempty"`
+	ForkThrpt     []forkRow          `json:"mcts_fork_throughput,omitempty"`
+	DeepTree      *deepTreeRow       `json:"deep_branch_tree,omitempty"`
+	SoakLifecycle *soakRow           `json:"soak_lifecycle,omitempty"`
+	CancelLatency *cancelLatencyRow  `json:"cancel_latency,omitempty"`
 }
 
 func makeObs(text string) store.Entry {
@@ -352,10 +381,207 @@ func benchDeepTree(tmpRoot string) deepTreeRow {
 	}
 }
 
+func countOpenFDs() int {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return -1
+	}
+	return len(entries)
+}
+
+func heapAllocKiB() float64 {
+	runtime.GC()
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return float64(m.HeapAlloc) / 1024.0
+}
+
+func benchSoak(profileDir, tmpRoot string, cycles int) *soakRow {
+	sock := filepath.Join(tmpRoot, "soak.sock")
+	srv := daemon.NewServer(daemon.Config{
+		SocketPath: sock,
+		IdleTTL:    25 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- srv.ListenAndServe(ctx)
+	}()
+	// Wait for socket to be ready.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(sock); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Warm up one cycle before taking baseline so one-time runtime/pool init is excluded.
+	warmDir := filepath.Join(tmpRoot, "soak_warm")
+	if c, err := rpcclient.Start(rpcclient.Config{DaemonSocket: sock, ProfileDir: profileDir, SessionDir: warmDir}); err == nil {
+		_ = c.AppendUser("warmup")
+		c.Stop()
+	}
+	waitIdle := func() {
+		dl := time.Now().Add(3 * time.Second)
+		for time.Now().Before(dl) && srv.SessionCount() > 0 {
+			time.Sleep(15 * time.Millisecond)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	waitIdle()
+
+	heapBefore := heapAllocKiB()
+	grBefore := runtime.NumGoroutine()
+	fdBefore := countOpenFDs()
+
+	t0 := time.Now()
+	for i := 0; i < cycles; i++ {
+		sessDir := filepath.Join(tmpRoot, fmt.Sprintf("soak_%03d", i))
+		c, err := rpcclient.Start(rpcclient.Config{
+			DaemonSocket: sock,
+			ProfileDir:   profileDir,
+			SessionDir:   sessDir,
+		})
+		if err != nil {
+			panic(fmt.Errorf("soak cycle %d attach: %w", i, err))
+		}
+		if err := c.AppendUser(fmt.Sprintf("soak message %d", i)); err != nil {
+			panic(fmt.Errorf("soak cycle %d append: %w", i, err))
+		}
+		c.Stop()
+	}
+	waitIdle()
+	wall := time.Since(t0)
+
+	heapAfter := heapAllocKiB()
+	grAfter := runtime.NumGoroutine()
+	fdAfter := countOpenFDs()
+	remaining := srv.SessionCount()
+
+	cancel()
+	_ = srv.Close()
+	<-doneCh
+
+	return &soakRow{
+		Cycles:            cycles,
+		WallMs:            float64(wall.Microseconds()) / 1000.0,
+		GoroutinesBefore:  grBefore,
+		GoroutinesAfter:   grAfter,
+		GoroutinesDelta:   grAfter - grBefore,
+		OpenFDsBefore:     fdBefore,
+		OpenFDsAfter:      fdAfter,
+		OpenFDsDelta:      fdAfter - fdBefore,
+		HeapBeforeKiB:     heapBefore,
+		HeapAfterKiB:      heapAfter,
+		HeapDeltaKiB:      heapAfter - heapBefore,
+		RemainingSessions: remaining,
+	}
+}
+
+func benchCancelLatency(relayBin, tmpRoot string, iterations int) *cancelLatencyRow {
+	absBin, err := filepath.Abs(relayBin)
+	if err != nil {
+		panic(err)
+	}
+	workDir := filepath.Join(tmpRoot, "cancel_work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		panic(err)
+	}
+
+	reg := extruntime.NewRegistry()
+	reg.RegisterExternal(workDir, extruntime.ExternalToolConfig{
+		Name:          "pi",
+		Command:       absBin,
+		Args:          []string{"_ext", "relay-tool-pi", "--work-dir", workDir},
+		CWD:           workDir,
+		TimeoutMs:     30000,
+		CancelGraceMs: 200,
+		Tools:         []string{"bash"},
+	})
+	defer reg.Close()
+
+	durs := make([]time.Duration, 0, iterations)
+	surviving := 0
+
+	for i := 0; i < iterations; i++ {
+		pidFile := filepath.Join(workDir, fmt.Sprintf("gc_%d.pid", i))
+		_ = os.Remove(pidFile)
+
+		cmdStr := fmt.Sprintf("sleep 30 & echo $! > %q; echo READY; wait", pidFile)
+		ctx, cancel := context.WithCancel(context.Background())
+		var tCancel time.Time
+		var once sync.Once
+
+		call := trace.Block{
+			Type:  trace.BlockToolUse,
+			ID:    fmt.Sprintf("cancel_%d", i),
+			Name:  "bash",
+			Input: map[string]any{"command": cmdStr},
+		}
+		reg.Execute(ctx, []trace.Block{call}, nil, func(_, _, chunk string) {
+			if strings.Contains(chunk, "READY") {
+				once.Do(func() {
+					tCancel = time.Now()
+					cancel()
+				})
+			}
+		})
+		if tCancel.IsZero() {
+			panic(fmt.Sprintf("cancel iteration %d did not observe READY chunk before exit", i))
+		}
+		dur := time.Since(tCancel)
+		cancel()
+		durs = append(durs, dur)
+
+		// Verify grandchild process is completely gone (no orphan sleep 30).
+		if rawPID, err := os.ReadFile(pidFile); err == nil {
+			if gcPID, err := strconv.Atoi(strings.TrimSpace(string(rawPID))); err == nil && gcPID > 0 {
+				// Allow brief kernel reap window (up to 30ms).
+				isLiveNonZombie := func(pid int) bool {
+					if err := syscall.Kill(pid, 0); err != nil {
+						return false
+					}
+					if st, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+						for _, line := range strings.Split(string(st), "\n") {
+							if strings.HasPrefix(line, "State:") && strings.Contains(line, "Z (zombie)") {
+								return false
+							}
+						}
+					}
+					return true
+				}
+				alive := false
+				for check := 0; check < 6; check++ {
+					if isLiveNonZombie(gcPID) {
+						alive = true
+						time.Sleep(5 * time.Millisecond)
+					} else {
+						alive = false
+						break
+					}
+				}
+				if alive {
+					surviving++
+					_ = syscall.Kill(gcPID, syscall.SIGKILL)
+				}
+			}
+		}
+	}
+
+	return &cancelLatencyRow{
+		Measured:               calcStats(durs),
+		SurvivingGrandchildren: surviving,
+	}
+}
+
 func main() {
 	bin := flag.String("bin", "./relay", "path to relay binary")
 	prof := flag.String("profile", "", "path to compiled profile dir")
 	out := flag.String("out", "", "optional JSON output path")
+	only := flag.String("only", "", "optional comma-separated subset: workers,append,fork,tree,soak,cancel")
 	flag.Parse()
 
 	if *prof == "" {
@@ -368,12 +594,39 @@ func main() {
 	}
 	defer os.RemoveAll(tmpRoot)
 
+	want := func(name string) bool {
+		if strings.TrimSpace(*only) == "" {
+			return true
+		}
+		for _, part := range strings.Split(*only, ",") {
+			if strings.TrimSpace(part) == name {
+				return true
+			}
+		}
+		return false
+	}
+
 	rep := report{
-		Timestamp:     time.Now().UTC().Format(time.RFC3339),
-		Workers:       benchWorkerDensity(*bin, *prof, tmpRoot, []int{1, 10, 25, 50}),
-		AppendLatency: benchAppendLatency(tmpRoot),
-		ForkThrpt:     benchForkThroughput(tmpRoot),
-		DeepTree:      benchDeepTree(tmpRoot),
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
+	if want("workers") {
+		rep.Workers = benchWorkerDensity(*bin, *prof, tmpRoot, []int{1, 10, 25, 50})
+	}
+	if want("append") {
+		rep.AppendLatency = benchAppendLatency(tmpRoot)
+	}
+	if want("fork") {
+		rep.ForkThrpt = benchForkThroughput(tmpRoot)
+	}
+	if want("tree") {
+		dt := benchDeepTree(tmpRoot)
+		rep.DeepTree = &dt
+	}
+	if want("soak") {
+		rep.SoakLifecycle = benchSoak(*prof, tmpRoot, 100)
+	}
+	if want("cancel") {
+		rep.CancelLatency = benchCancelLatency(*bin, tmpRoot, 10)
 	}
 
 	b, _ := json.MarshalIndent(rep, "", "  ")

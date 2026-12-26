@@ -242,9 +242,11 @@ func (s *acpServer) handleSessionSetMode(id, params json.RawMessage) {
 		s.sendError(id, -32602, "session/set_mode requires sessionId and modeId")
 		return
 	}
-	s.sessMu.Lock()
-	sess, ok := s.sessions[p.SessionID]
-	s.sessMu.Unlock()
+	sess, ok, err := s.getOrWakeSession(p.SessionID)
+	if err != nil {
+		s.sendError(id, -32000, fmt.Sprintf("wake session %q: %v", p.SessionID, err))
+		return
+	}
 	if !ok {
 		s.sendError(id, -32602, fmt.Sprintf("unknown sessionId %q", p.SessionID))
 		return
@@ -280,9 +282,11 @@ func (s *acpServer) handleSessionSetConfigOption(id, params json.RawMessage) {
 	}
 	val = strings.TrimSpace(val)
 
-	s.sessMu.Lock()
-	sess, ok := s.sessions[p.SessionID]
-	s.sessMu.Unlock()
+	sess, ok, err := s.getOrWakeSession(p.SessionID)
+	if err != nil {
+		s.sendError(id, -32000, fmt.Sprintf("wake session %q: %v", p.SessionID, err))
+		return
+	}
 	if !ok {
 		s.sendError(id, -32602, fmt.Sprintf("unknown sessionId %q", p.SessionID))
 		return
@@ -353,7 +357,12 @@ func (s *acpServer) handleSessionSetConfigOption(id, params json.RawMessage) {
 func (s *acpServer) closeActiveSession(sessionID string) bool {
 	s.sessMu.Lock()
 	sess, ok := s.sessions[sessionID]
+	if ok {
+		s.stopIdleTimerLocked(sess)
+	}
 	delete(s.sessions, sessionID)
+	_, wasHibernated := s.hibernated[sessionID]
+	delete(s.hibernated, sessionID)
 	s.sessMu.Unlock()
 	if ok {
 		sess.abort()
@@ -362,7 +371,7 @@ func (s *acpServer) closeActiveSession(sessionID string) bool {
 		sess.reg.Close()
 		sess.rpc.Stop()
 	}
-	return ok
+	return ok || wasHibernated
 }
 
 func (s *acpServer) handleSessionClose(id, params json.RawMessage) {

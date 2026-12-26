@@ -54,6 +54,22 @@ type acpMCPServer struct {
 	Headers []acpKV  `json:"headers,omitempty"`
 }
 
+// DefaultIdleTTL is the inactivity timeout after which an idle ACP session is
+// hibernated (releasing its RPC connection and tool/MCP subprocesses) until the
+// next client request transparently wakes it up.
+const DefaultIdleTTL = 5 * time.Minute
+
+type hibernatedSession struct {
+	dir         string
+	cwd         string
+	mcpServers  []acpMCPServer
+	mode        string
+	profileDir  string
+	modelID     string
+	thinking    string
+	allowAlways map[string]bool
+}
+
 type acpServer struct {
 	ctx           context.Context
 	relayBin      string
@@ -69,15 +85,18 @@ type acpServer struct {
 	autoApprove   bool
 	toolTimeout   time.Duration
 	cancelGrace   time.Duration
+	idleTTL       time.Duration
 	clientFSRead  bool
 	clientFSWrite bool
 
-	outMu    sync.Mutex
-	pendMu   sync.Mutex
-	pending  map[string]chan jsonRPCMsg
-	nextID   atomic.Int64
-	sessMu   sync.Mutex
-	sessions map[string]*acpSession
+	outMu      sync.Mutex
+	pendMu     sync.Mutex
+	pending    map[string]chan jsonRPCMsg
+	nextID     atomic.Int64
+	wakeMu     sync.Mutex
+	sessMu     sync.Mutex
+	sessions   map[string]*acpSession
+	hibernated map[string]hibernatedSession
 }
 
 type acpSession struct {
@@ -101,7 +120,10 @@ type acpSession struct {
 	modelID      string
 	thinking     string
 	contextSize  int64
-	extraTools   []profile.ToolDeclaration
+	extraTools    []profile.ToolDeclaration
+	mcpServers    []acpMCPServer
+	idleTimer     *time.Timer
+	activePrompts int
 }
 
 func (sess *acpSession) abort() {
@@ -397,6 +419,7 @@ func Run(args []string) error {
 	daemonSock := fs.String("daemon", os.Getenv("RELAY_DAEMON"), "optional relay serve Unix socket path (defaults to $RELAY_DAEMON)")
 	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for built-in and session MCP tools")
 	cancelGrace := fs.Duration("cancel-grace", 300*time.Millisecond, "soft cancel grace period for session MCP tools")
+	idleTTL := fs.Duration("idle-ttl", DefaultIdleTTL, "idle timeout before hibernating inactive ACP sessions (0 disables)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -415,8 +438,8 @@ func Run(args []string) error {
 	srv := &acpServer{
 		ctx: srvCtx, relayBin: *relayBin, daemonSocket: *daemonSock, mcpBin: resolvedMCPBin, mcpPrefixArgs: mcpPrefixArgs, profileDir: *profileDir, modelSpec: *modelSpec, thinking: *thinking,
 		toolSets: toolSets, sessionsDir: *sessionsDir,
-		toolsCfg: *toolsCfg, autoApprove: *autoApprove, toolTimeout: *toolTimeout, cancelGrace: *cancelGrace,
-		pending: make(map[string]chan jsonRPCMsg), sessions: make(map[string]*acpSession),
+		toolsCfg: *toolsCfg, autoApprove: *autoApprove, toolTimeout: *toolTimeout, cancelGrace: *cancelGrace, idleTTL: *idleTTL,
+		pending: make(map[string]chan jsonRPCMsg), sessions: make(map[string]*acpSession), hibernated: make(map[string]hibernatedSession),
 	}
 	defer srv.closeAll()
 

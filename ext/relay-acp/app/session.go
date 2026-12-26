@@ -308,15 +308,128 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		thinking:     meta.Thinking,
 		contextSize:  meta.ContextWindow,
 		extraTools:   discoveredTools,
+		mcpServers:   append([]acpMCPServer(nil), mcpServers...),
 	}
 	sessRef = sess
 	if cwd != "" {
 		_ = session.SaveSessionMeta(sessDir, cwd, "")
 	}
 	s.sessMu.Lock()
+	delete(s.hibernated, sessID)
 	s.sessions[sessID] = sess
+	s.armIdleTimerLocked(sess)
 	s.sessMu.Unlock()
 	return sess, nil
+}
+
+func (s *acpServer) stopIdleTimerLocked(sess *acpSession) {
+	if sess.idleTimer != nil {
+		sess.idleTimer.Stop()
+		sess.idleTimer = nil
+	}
+}
+
+func (s *acpServer) armIdleTimerLocked(sess *acpSession) {
+	if s.idleTTL <= 0 || sess == nil {
+		return
+	}
+	s.stopIdleTimerLocked(sess)
+	sess.idleTimer = time.AfterFunc(s.idleTTL, func() {
+		s.hibernateSession(sess)
+	})
+}
+
+func (s *acpServer) hibernateSession(sess *acpSession) {
+	s.sessMu.Lock()
+	if s.sessions[sess.id] != sess || sess.activePrompts > 0 {
+		s.sessMu.Unlock()
+		return
+	}
+	sess.cfgMu.Lock()
+	mode := sess.mode
+	profDir := sess.profileDir
+	modelID := sess.modelID
+	thinking := sess.thinking
+	sess.cfgMu.Unlock()
+
+	sess.allowMu.Lock()
+	allowCopy := make(map[string]bool, len(sess.allowAlways))
+	for k, v := range sess.allowAlways {
+		allowCopy[k] = v
+	}
+	sess.allowMu.Unlock()
+
+	s.stopIdleTimerLocked(sess)
+	delete(s.sessions, sess.id)
+	s.hibernated[sess.id] = hibernatedSession{
+		dir:         sess.dir,
+		cwd:         sess.cwd,
+		mcpServers:  append([]acpMCPServer(nil), sess.mcpServers...),
+		mode:        mode,
+		profileDir:  profDir,
+		modelID:     modelID,
+		thinking:    thinking,
+		allowAlways: allowCopy,
+	}
+	s.sessMu.Unlock()
+
+	sess.reg.Close()
+	sess.rpc.Stop()
+}
+
+func (s *acpServer) getOrWakeSession(sessionID string) (*acpSession, bool, error) {
+	s.sessMu.Lock()
+	if sess, ok := s.sessions[sessionID]; ok {
+		if sess.activePrompts == 0 {
+			s.armIdleTimerLocked(sess)
+		}
+		s.sessMu.Unlock()
+		return sess, true, nil
+	}
+	_, wasHibernated := s.hibernated[sessionID]
+	s.sessMu.Unlock()
+	if !wasHibernated {
+		return nil, false, nil
+	}
+
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+
+	s.sessMu.Lock()
+	if sess, ok := s.sessions[sessionID]; ok {
+		if sess.activePrompts == 0 {
+			s.armIdleTimerLocked(sess)
+		}
+		s.sessMu.Unlock()
+		return sess, true, nil
+	}
+	hib, ok := s.hibernated[sessionID]
+	s.sessMu.Unlock()
+	if !ok {
+		return nil, false, nil
+	}
+
+	sess, err := s.setupSession(sessionID, hib.dir, hib.cwd, hib.mcpServers)
+	if err != nil {
+		return nil, false, err
+	}
+	sess.cfgMu.Lock()
+	sess.mode = hib.mode
+	curProf := sess.profileDir
+	sess.cfgMu.Unlock()
+
+	sess.allowMu.Lock()
+	for k, v := range hib.allowAlways {
+		sess.allowAlways[k] = v
+	}
+	sess.allowMu.Unlock()
+
+	if hib.profileDir != "" && hib.profileDir != curProf {
+		if err := s.switchSessionProfile(sess, hib.profileDir, hib.modelID, hib.thinking); err != nil {
+			return nil, false, err
+		}
+	}
+	return sess, true, nil
 }
 
 func (s *acpServer) handleSessionNew(id, params json.RawMessage) {
@@ -655,13 +768,39 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		s.sendError(id, -32602, fmt.Sprintf("invalid params: %v", err))
 		return
 	}
-	s.sessMu.Lock()
-	sess, ok := s.sessions[p.SessionID]
-	s.sessMu.Unlock()
-	if !ok {
+	var sess *acpSession
+	for attempt := 0; attempt < 2; attempt++ {
+		got, ok, err := s.getOrWakeSession(p.SessionID)
+		if err != nil {
+			s.sendError(id, -32000, fmt.Sprintf("wake session %q: %v", p.SessionID, err))
+			return
+		}
+		if !ok {
+			s.sendError(id, -32602, fmt.Sprintf("unknown sessionId %q", p.SessionID))
+			return
+		}
+		s.sessMu.Lock()
+		if s.sessions[p.SessionID] == got {
+			got.activePrompts++
+			s.stopIdleTimerLocked(got)
+			sess = got
+			s.sessMu.Unlock()
+			break
+		}
+		s.sessMu.Unlock()
+	}
+	if sess == nil {
 		s.sendError(id, -32602, fmt.Sprintf("unknown sessionId %q", p.SessionID))
 		return
 	}
+	defer func() {
+		s.sessMu.Lock()
+		sess.activePrompts--
+		if sess.activePrompts == 0 && s.sessions[sess.id] == sess {
+			s.armIdleTimerLocked(sess)
+		}
+		s.sessMu.Unlock()
+	}()
 	if !sess.promptMu.TryLock() {
 		s.sendError(id, -32000, fmt.Sprintf("session %q already has an active prompt turn", p.SessionID))
 		return
@@ -834,10 +973,14 @@ func (s *acpServer) snapshotSessions(clear bool) []*acpSession {
 	defer s.sessMu.Unlock()
 	all := make([]*acpSession, 0, len(s.sessions))
 	for _, sess := range s.sessions {
+		if clear {
+			s.stopIdleTimerLocked(sess)
+		}
 		all = append(all, sess)
 	}
 	if clear {
 		s.sessions = make(map[string]*acpSession)
+		s.hibernated = make(map[string]hibernatedSession)
 	}
 	return all
 }
