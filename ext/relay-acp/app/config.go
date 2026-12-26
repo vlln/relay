@@ -3,36 +3,28 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"relay/ext/compiler"
 	"relay/ext/rpcclient"
-	"relay/ext/store"
+	"relay/ext/session"
 	"relay/internal/profile"
-)
-
-const (
-	modeAsk  = "ask"
-	modeAuto = "auto"
-
-	defaultContextWindow int64 = 200000
 )
 
 func (sess *acpSession) isAutoApprove() bool {
 	sess.cfgMu.Lock()
 	defer sess.cfgMu.Unlock()
-	return sess.mode == modeAuto
+	return sess.mode == session.ModeAuto
 }
 
 func (sess *acpSession) currentMode() string {
 	sess.cfgMu.Lock()
 	defer sess.cfgMu.Unlock()
-	if sess.mode == modeAuto {
-		return modeAuto
+	if sess.mode == session.ModeAuto {
+		return session.ModeAuto
 	}
-	return modeAsk
+	return session.ModeAsk
 }
 
 func (s *acpServer) buildModesState(sess *acpSession) map[string]any {
@@ -40,12 +32,12 @@ func (s *acpServer) buildModesState(sess *acpSession) map[string]any {
 		"currentModeId": sess.currentMode(),
 		"availableModes": []map[string]any{
 			{
-				"id":          modeAsk,
+				"id":          session.ModeAsk,
 				"name":        "Ask",
 				"description": "Request approval before running tools",
 			},
 			{
-				"id":          modeAuto,
+				"id":          session.ModeAuto,
 				"name":        "Auto",
 				"description": "Auto-approve tool calls without prompting",
 			},
@@ -56,8 +48,8 @@ func (s *acpServer) buildModesState(sess *acpSession) map[string]any {
 func (s *acpServer) buildConfigOptions(sess *acpSession) []map[string]any {
 	sess.cfgMu.Lock()
 	curMode := sess.mode
-	if curMode != modeAuto {
-		curMode = modeAsk
+	if curMode != session.ModeAuto {
+		curMode = session.ModeAsk
 	}
 	curModel := sess.modelID
 	curThinking := sess.thinking
@@ -75,8 +67,8 @@ func (s *acpServer) buildConfigOptions(sess *acpSession) []map[string]any {
 			"type":         "select",
 			"currentValue": curMode,
 			"options": []map[string]any{
-				{"value": modeAsk, "name": "Ask", "description": "Request approval before running tools"},
-				{"value": modeAuto, "name": "Auto", "description": "Auto-approve tool calls without prompting"},
+				{"value": session.ModeAsk, "name": "Ask", "description": "Request approval before running tools"},
+				{"value": session.ModeAuto, "name": "Auto", "description": "Auto-approve tool calls without prompting"},
 			},
 		},
 	}
@@ -119,6 +111,21 @@ func (s *acpServer) buildConfigOptions(sess *acpSession) []map[string]any {
 		}
 
 		// ACP spec: thought_level values ordered from lowest to highest.
+		thoughtDescs := map[string][2]string{
+			"off":    {"Off", "Disable extended thinking"},
+			"low":    {"Low", "Light reasoning effort"},
+			"medium": {"Medium", "Balanced reasoning effort"},
+			"high":   {"High", "Maximum reasoning effort"},
+		}
+		thoughtOpts := make([]map[string]any, 0, len(session.ThinkingLevels))
+		for _, lvl := range session.ThinkingLevels {
+			meta := thoughtDescs[lvl]
+			thoughtOpts = append(thoughtOpts, map[string]any{
+				"value":       lvl,
+				"name":        meta[0],
+				"description": meta[1],
+			})
+		}
 		opts = append(opts, map[string]any{
 			"id":           "thought_level",
 			"name":         "Thought Level",
@@ -126,12 +133,7 @@ func (s *acpServer) buildConfigOptions(sess *acpSession) []map[string]any {
 			"category":     "thought_level",
 			"type":         "select",
 			"currentValue": curThinking,
-			"options": []map[string]any{
-				{"value": "off", "name": "Off", "description": "Disable extended thinking"},
-				{"value": "low", "name": "Low", "description": "Light reasoning effort"},
-				{"value": "medium", "name": "Medium", "description": "Balanced reasoning effort"},
-				{"value": "high", "name": "High", "description": "Maximum reasoning effort"},
-			},
+			"options":      thoughtOpts,
 		})
 	}
 	return opts
@@ -156,43 +158,13 @@ func (s *acpServer) sendUsageUpdate(sessionID string, used, size int64) {
 		return
 	}
 	if size <= 0 {
-		size = defaultContextWindow
+		size = session.DefaultContextWindow
 	}
 	s.sendUpdate(sessionID, map[string]any{
 		"sessionUpdate": "usage_update",
 		"used":          used,
 		"size":          size,
 	})
-}
-
-func inferSessionProfileMeta(profileDir, fallbackModelSpec, fallbackThinking string) (modelID, thinking string, ctxSize int64) {
-	modelID = strings.TrimSpace(fallbackModelSpec)
-	thinking = strings.ToLower(strings.TrimSpace(fallbackThinking))
-	ctxSize = defaultContextWindow
-	if prof, err := store.LoadProfile(profileDir); err == nil {
-		var cm compiler.CompiledManifest
-		_ = json.Unmarshal(prof.RawManifest, &cm)
-		if m := strings.TrimSpace(cm.Provider.Model); m != "" {
-			if modelID == "" {
-				if proto := strings.TrimSpace(cm.Provider.Protocol); proto != "" && !strings.Contains(m, "/") {
-					modelID = proto + "/" + m
-				} else {
-					modelID = m
-				}
-			}
-		}
-		if prof.Manifest.Options.Reasoning != nil {
-			if eff := strings.ToLower(strings.TrimSpace(prof.Manifest.Options.Reasoning.Effort)); eff != "" {
-				thinking = eff
-			}
-		} else if thinking == "" {
-			thinking = "off"
-		}
-	}
-	if thinking == "" {
-		thinking = "off"
-	}
-	return modelID, thinking, ctxSize
 }
 
 func (s *acpServer) switchSessionProfile(sess *acpSession, derivedProfileDir, newModelID, newThinking string) error {
@@ -204,65 +176,32 @@ func (s *acpServer) switchSessionProfile(sess *acpSession, derivedProfileDir, ne
 	extraTools := append([]profile.ToolDeclaration(nil), sess.extraTools...)
 	sess.cfgMu.Unlock()
 
-	stagingDir := sess.dir + ".switch." + store.NewID()
-	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
-		return fmt.Errorf("create staging dir: %w", err)
-	}
-	cleanupStaging := true
-	defer func() {
-		if cleanupStaging {
-			_ = os.RemoveAll(stagingDir)
-		}
-	}()
-
-	finalProfDir, err := prepareSessionProfile(derivedProfileDir, stagingDir, extraTools)
+	var newRPC *rpcclient.Client
+	activeProfDir, err := session.ForkInPlace(
+		sess.dir,
+		func(stagingDir string) (string, error) {
+			return prepareSessionProfile(derivedProfileDir, stagingDir, extraTools)
+		},
+		func() {
+			sess.rpc.Stop()
+		},
+		func(activeDir string) error {
+			c, err := s.startSessionRPC(sess.id, activeDir, sess.dir)
+			if err != nil {
+				return err
+			}
+			newRPC = c
+			return nil
+		},
+		func() {
+			if oldRPC, rerr := s.startSessionRPC(sess.id, oldProfileDir, sess.dir); rerr == nil {
+				sess.rpc = oldRPC
+			}
+		},
+	)
 	if err != nil {
-		return fmt.Errorf("prepare derived profile: %w", err)
+		return err
 	}
-
-	// Stop live RPC client to release <sess.dir>/.lock before forking and swapping.
-	sess.rpc.Stop()
-
-	if _, err := store.Fork(sess.dir, stagingDir, "", finalProfDir, true); err != nil {
-		// Restart previous RPC backend on failure so the session remains alive.
-		if oldRPC, rerr := s.startSessionRPC(sess.id, oldProfileDir, sess.dir); rerr == nil {
-			sess.rpc = oldRPC
-		}
-		return fmt.Errorf("fork session to updated profile: %w", err)
-	}
-
-	backupDir := sess.dir + ".backup." + store.NewID()
-	if err := os.Rename(sess.dir, backupDir); err != nil {
-		if oldRPC, rerr := s.startSessionRPC(sess.id, oldProfileDir, sess.dir); rerr == nil {
-			sess.rpc = oldRPC
-		}
-		return fmt.Errorf("backup session dir: %w", err)
-	}
-	if err := os.Rename(stagingDir, sess.dir); err != nil {
-		_ = os.Rename(backupDir, sess.dir)
-		if oldRPC, rerr := s.startSessionRPC(sess.id, oldProfileDir, sess.dir); rerr == nil {
-			sess.rpc = oldRPC
-		}
-		return fmt.Errorf("swap session dir: %w", err)
-	}
-	cleanupStaging = false
-
-	// If prepareSessionProfile wrote stagingDir/.profile, it moved into sess.dir/.profile.
-	activeProfDir := finalProfDir
-	if strings.HasPrefix(finalProfDir, stagingDir) {
-		activeProfDir = filepath.Join(sess.dir, strings.TrimPrefix(finalProfDir, stagingDir))
-	}
-
-	newRPC, err := s.startSessionRPC(sess.id, activeProfDir, sess.dir)
-	if err != nil {
-		_ = os.RemoveAll(sess.dir)
-		_ = os.Rename(backupDir, sess.dir)
-		if oldRPC, rerr := s.startSessionRPC(sess.id, oldProfileDir, sess.dir); rerr == nil {
-			sess.rpc = oldRPC
-		}
-		return fmt.Errorf("restart session rpc: %w", err)
-	}
-	_ = os.RemoveAll(backupDir)
 
 	sess.rpc = newRPC
 	sess.cfgMu.Lock()
@@ -310,9 +249,9 @@ func (s *acpServer) handleSessionSetMode(id, params json.RawMessage) {
 		s.sendError(id, -32602, fmt.Sprintf("unknown sessionId %q", p.SessionID))
 		return
 	}
-	mode := strings.ToLower(strings.TrimSpace(p.ModeID))
-	if mode != modeAsk && mode != modeAuto {
-		s.sendError(id, -32602, fmt.Sprintf("unsupported modeId %q (supported: ask, auto)", p.ModeID))
+	mode, err := session.NormalizeMode(p.ModeID)
+	if err != nil {
+		s.sendError(id, -32602, err.Error())
 		return
 	}
 	sess.cfgMu.Lock()
@@ -351,9 +290,9 @@ func (s *acpServer) handleSessionSetConfigOption(id, params json.RawMessage) {
 
 	switch p.ConfigID {
 	case "mode":
-		mode := strings.ToLower(val)
-		if mode != modeAsk && mode != modeAuto {
-			s.sendError(id, -32602, fmt.Sprintf("unsupported mode value %q (supported: ask, auto)", val))
+		mode, err := session.NormalizeMode(val)
+		if err != nil {
+			s.sendError(id, -32602, err.Error())
 			return
 		}
 		sess.cfgMu.Lock()
@@ -371,7 +310,7 @@ func (s *acpServer) handleSessionSetConfigOption(id, params json.RawMessage) {
 		baseProf := sess.profileDir
 		sess.cfgMu.Unlock()
 		cacheRoot := filepath.Join(s.sessionsDir, ".profiles")
-		res, norm, err := compiler.DeriveThinkingProfile(baseProf, val, cacheRoot)
+		res, norm, err := session.DeriveThinking(baseProf, val, cacheRoot)
 		if err != nil {
 			s.sendError(id, -32602, err.Error())
 			return
@@ -395,7 +334,7 @@ func (s *acpServer) handleSessionSetConfigOption(id, params json.RawMessage) {
 		baseProf := sess.profileDir
 		sess.cfgMu.Unlock()
 		cacheRoot := filepath.Join(s.sessionsDir, ".profiles")
-		res, err := compiler.DeriveModelProfile(baseProf, val, cacheRoot, "")
+		res, err := session.DeriveModel(baseProf, val, cacheRoot, "")
 		if err != nil {
 			s.sendError(id, -32602, err.Error())
 			return
@@ -411,17 +350,10 @@ func (s *acpServer) handleSessionSetConfigOption(id, params json.RawMessage) {
 	}
 }
 
-func (s *acpServer) handleSessionClose(id, params json.RawMessage) {
-	var p struct {
-		SessionID string `json:"sessionId"`
-	}
-	if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
-		s.sendError(id, -32602, "session/close requires sessionId")
-		return
-	}
+func (s *acpServer) closeActiveSession(sessionID string) bool {
 	s.sessMu.Lock()
-	sess, ok := s.sessions[p.SessionID]
-	delete(s.sessions, p.SessionID)
+	sess, ok := s.sessions[sessionID]
+	delete(s.sessions, sessionID)
 	s.sessMu.Unlock()
 	if ok {
 		sess.abort()
@@ -430,5 +362,17 @@ func (s *acpServer) handleSessionClose(id, params json.RawMessage) {
 		sess.reg.Close()
 		sess.rpc.Stop()
 	}
+	return ok
+}
+
+func (s *acpServer) handleSessionClose(id, params json.RawMessage) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
+		s.sendError(id, -32602, "session/close requires sessionId")
+		return
+	}
+	s.closeActiveSession(p.SessionID)
 	s.sendResult(id, map[string]any{})
 }

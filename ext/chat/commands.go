@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"relay/ext/compiler"
-	"relay/ext/provider"
 	"relay/ext/session"
 	"relay/ext/store"
 	"relay/internal/trace"
@@ -84,8 +83,8 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 	case "/model":
 		if arg == "" {
-			if curProf, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
-				fmt.Fprintf(s.cfg.Out, "[model] current=%s/%s\n", provider.ParseTransport(curProf.RawManifest).Protocol, curProf.Manifest.Provider.Model)
+			if meta, err := session.InspectProfileStrict(s.cfg.ProfileDir); err == nil {
+				fmt.Fprintf(s.cfg.Out, "[model] current=%s\n", meta.ModelID)
 			} else {
 				fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
 			}
@@ -95,7 +94,7 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		if baseDir == "" {
 			baseDir = "."
 		}
-		res, err := compiler.DeriveModelProfile(s.cfg.ProfileDir, arg, filepath.Join(baseDir, ".relay", "profiles"), "")
+		res, err := session.DeriveModel(s.cfg.ProfileDir, arg, filepath.Join(baseDir, ".relay", "profiles"), "")
 		if err != nil {
 			fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
 			return true, nil
@@ -169,14 +168,14 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		s.resumeSession(arg)
 	case "/thinking":
 		if arg == "" {
-			fmt.Fprintf(s.cfg.Out, "[thinking] current=%s (options: off, low, medium, high)\n", s.currentThinkingLabel())
+			fmt.Fprintf(s.cfg.Out, "[thinking] current=%s (options: %s)\n", s.currentThinkingLabel(), strings.Join(session.ThinkingLevels, ", "))
 			return true, nil
 		}
 		baseDir := s.cfg.WorkDir
 		if baseDir == "" {
 			baseDir = "."
 		}
-		res, norm, err := compiler.DeriveThinkingProfile(s.cfg.ProfileDir, arg, filepath.Join(baseDir, ".relay", "profiles"))
+		res, norm, err := session.DeriveThinking(s.cfg.ProfileDir, arg, filepath.Join(baseDir, ".relay", "profiles"))
 		if err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[thinking] error: %v\n", err)
 			return true, nil
@@ -311,19 +310,7 @@ func printSessions(out io.Writer, currentSessionDir string) {
 }
 
 func (s *chatSession) currentThinkingLabel() string {
-	if prof, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
-		if r := prof.Manifest.Options.Reasoning; r != nil && r.Enabled {
-			if r.Effort != "" {
-				return r.Effort
-			}
-			return "on"
-		}
-		return "off"
-	}
-	if strings.TrimSpace(s.cfg.Thinking) != "" {
-		return strings.ToLower(strings.TrimSpace(s.cfg.Thinking))
-	}
-	return "off"
+	return session.InspectProfile(s.cfg.ProfileDir, s.cfg.ModelSpec, s.cfg.Thinking).Thinking
 }
 
 func formatToolCallSummary(c trace.Block) string {

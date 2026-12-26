@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"relay/ext/compiler"
 	"relay/ext/hooks"
@@ -19,6 +22,8 @@ import (
 	"relay/internal/profile"
 	"relay/internal/trace"
 )
+
+const sessionListPageSize = 20
 
 func (s *acpServer) attachMCPServers(reg *runtime.Registry, cwd string, mcpServers []acpMCPServer) []profile.ToolDeclaration {
 	if s.mcpBin == "" {
@@ -274,29 +279,19 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 	}
 
 	// Release any existing in-process session handle BEFORE starting the new relay rpc
-	// so the OS-level exclusive <sessDir>/.lock is never contested on re-entrant session/load.
-	s.sessMu.Lock()
-	prev, hadPrev := s.sessions[sessID]
-	delete(s.sessions, sessID)
-	s.sessMu.Unlock()
-	if hadPrev {
-		prev.abort()
-		prev.promptMu.Lock()
-		prev.promptMu.Unlock()
-		prev.reg.Close()
-		prev.rpc.Stop()
-	}
+	// so the OS-level exclusive <sessDir>/.lock is never contested on re-entrant session/load or session/resume.
+	s.closeActiveSession(sessID)
 
 	rpc, err := s.startSessionRPC(sessID, effectiveProfileDir, sessDir)
 	if err != nil {
 		reg.Close()
 		return nil, fmt.Errorf("start relay rpc: %w", err)
 	}
-	initMode := modeAsk
+	initMode := session.ModeAsk
 	if s.autoApprove {
-		initMode = modeAuto
+		initMode = session.ModeAuto
 	}
-	modelID, thinking, ctxSize := inferSessionProfileMeta(effectiveProfileDir, s.modelSpec, s.thinking)
+	meta := session.InspectProfile(effectiveProfileDir, s.modelSpec, s.thinking)
 	sess := &acpSession{
 		id:           sessID,
 		dir:          sessDir,
@@ -309,12 +304,15 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		toolDiffs:    make(map[string]map[string]any),
 		mode:         initMode,
 		profileDir:   effectiveProfileDir,
-		modelID:      modelID,
-		thinking:     thinking,
-		contextSize:  ctxSize,
+		modelID:      meta.ModelID,
+		thinking:     meta.Thinking,
+		contextSize:  meta.ContextWindow,
 		extraTools:   discoveredTools,
 	}
 	sessRef = sess
+	if cwd != "" {
+		_ = session.SaveSessionMeta(sessDir, cwd, "")
+	}
 	s.sessMu.Lock()
 	s.sessions[sessID] = sess
 	s.sessMu.Unlock()
@@ -428,8 +426,8 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 		s.sendError(id, -32602, "session/load requires sessionId")
 		return
 	}
-	if strings.ContainsAny(p.SessionID, `/\`) || p.SessionID == "." || p.SessionID == ".." {
-		s.sendError(id, -32602, "invalid sessionId")
+	if err := session.ValidateSessionID(p.SessionID); err != nil {
+		s.sendError(id, -32602, err.Error())
 		return
 	}
 	cwd, err := validateSessionCWD(p.CWD)
@@ -438,6 +436,10 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 		return
 	}
 	sessDir := filepath.Join(s.sessionsDir, p.SessionID)
+	if _, statErr := os.Stat(sessDir); errors.Is(statErr, os.ErrNotExist) {
+		s.sendError(id, -32002, fmt.Sprintf("session %q not found", p.SessionID))
+		return
+	}
 	log, err := store.Open(sessDir)
 	if err != nil {
 		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
@@ -494,6 +496,154 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 		"configOptions": s.buildConfigOptions(sess),
 	})
 	s.sendAvailableCommands(p.SessionID, cwd)
+}
+
+// handleSessionResume implements ACP v1 session/resume: restores an existing
+// persisted session without replaying historical message/tool chunks.
+func (s *acpServer) handleSessionResume(id, params json.RawMessage) {
+	var p struct {
+		SessionID  string         `json:"sessionId"`
+		CWD        string         `json:"cwd"`
+		MCPServers []acpMCPServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
+		s.sendError(id, -32602, "session/resume requires sessionId")
+		return
+	}
+	if err := session.ValidateSessionID(p.SessionID); err != nil {
+		s.sendError(id, -32602, err.Error())
+		return
+	}
+	cwd, err := validateSessionCWD(p.CWD)
+	if err != nil {
+		s.sendError(id, -32602, err.Error())
+		return
+	}
+	sessDir := filepath.Join(s.sessionsDir, p.SessionID)
+	if _, statErr := os.Stat(sessDir); errors.Is(statErr, os.ErrNotExist) {
+		s.sendError(id, -32002, fmt.Sprintf("session %q not found", p.SessionID))
+		return
+	}
+	log, err := store.Open(sessDir)
+	if err != nil {
+		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
+		return
+	}
+	_ = log.Close()
+
+	sess, err := s.setupSession(p.SessionID, sessDir, cwd, p.MCPServers)
+	if err != nil {
+		s.sendError(id, -32000, err.Error())
+		return
+	}
+	s.sendResult(id, map[string]any{
+		"modes":         s.buildModesState(sess),
+		"configOptions": s.buildConfigOptions(sess),
+	})
+	s.sendAvailableCommands(p.SessionID, cwd)
+}
+
+type listCursor struct {
+	Offset int `json:"o"`
+}
+
+func encodeListCursor(offset int) string {
+	b, _ := json.Marshal(listCursor{Offset: offset})
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func decodeListCursor(raw string) (int, error) {
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return 0, fmt.Errorf("invalid cursor")
+	}
+	var c listCursor
+	if err := json.Unmarshal(b, &c); err != nil || c.Offset < 0 {
+		return 0, fmt.Errorf("invalid cursor")
+	}
+	return c.Offset, nil
+}
+
+// handleSessionList implements ACP v1 session/list with newest-first ordering,
+// optional cwd filtering, and opaque cursor pagination.
+func (s *acpServer) handleSessionList(id, params json.RawMessage) {
+	var p struct {
+		CWD    string `json:"cwd"`
+		Cursor string `json:"cursor"`
+	}
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			s.sendError(id, -32602, fmt.Sprintf("invalid params: %v", err))
+			return
+		}
+	}
+	offset := 0
+	if p.Cursor != "" {
+		off, err := decodeListCursor(p.Cursor)
+		if err != nil {
+			s.sendError(id, -32602, err.Error())
+			return
+		}
+		offset = off
+	}
+	all, err := session.ListSessions(s.sessionsDir, p.CWD)
+	if err != nil {
+		s.sendError(id, -32000, fmt.Sprintf("list sessions: %v", err))
+		return
+	}
+	if offset > len(all) {
+		s.sendError(id, -32602, "cursor out of range")
+		return
+	}
+	end := offset + sessionListPageSize
+	if end > len(all) {
+		end = len(all)
+	}
+	page := make([]map[string]any, 0, end-offset)
+	for _, it := range all[offset:end] {
+		entry := map[string]any{
+			"sessionId": it.ID,
+			"cwd":       it.CWD,
+			"updatedAt": it.UpdatedAt.UTC().Format(time.RFC3339),
+		}
+		if it.Title != "" {
+			entry["title"] = it.Title
+		}
+		page = append(page, entry)
+	}
+	res := map[string]any{
+		"sessions": page,
+	}
+	if end < len(all) {
+		res["nextCursor"] = encodeListCursor(end)
+	}
+	s.sendResult(id, res)
+}
+
+// handleSessionDelete implements ACP v1 session/delete: closes any active handle
+// and deletes the persisted session directory from disk.
+func (s *acpServer) handleSessionDelete(id, params json.RawMessage) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
+		s.sendError(id, -32602, "session/delete requires sessionId")
+		return
+	}
+	if err := session.ValidateSessionID(p.SessionID); err != nil {
+		s.sendError(id, -32602, err.Error())
+		return
+	}
+	s.closeActiveSession(p.SessionID)
+	if err := session.DeleteSession(s.sessionsDir, p.SessionID); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.sendError(id, -32002, fmt.Sprintf("session %q not found", p.SessionID))
+			return
+		}
+		s.sendError(id, -32000, fmt.Sprintf("delete session %q: %v", p.SessionID, err))
+		return
+	}
+	s.sendResult(id, map[string]any{})
 }
 
 func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
@@ -560,6 +710,16 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 				return
 			}
 			blocks = []trace.Block{{Type: trace.BlockText, Text: expanded}}
+		}
+	}
+
+	// Record first user prompt text as session title if unset.
+	if session.LoadSessionMeta(sess.dir).Title == "" {
+		for _, b := range blocks {
+			if b.Type == trace.BlockText && strings.TrimSpace(b.Text) != "" {
+				_ = session.SaveSessionMeta(sess.dir, sess.cwd, b.Text)
+				break
+			}
 		}
 	}
 
@@ -636,7 +796,7 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		s.sendErrorData(id, -32000, msg, data)
 		return
 	}
-	if used := int64(res.InTokens + res.OutTokens + res.CacheReadTokens + res.CacheWriteTokens); used > 0 {
+	if used := res.TotalTokens(); used > 0 {
 		s.sendUsageUpdate(sess.id, used, sess.contextSize)
 	}
 	stopReason := "end_turn"

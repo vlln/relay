@@ -323,7 +323,10 @@ func (s *acpServer) handleInitialize(id, params json.RawMessage) {
 		"agentCapabilities": map[string]any{
 			"loadSession": true,
 			"sessionCapabilities": map[string]any{
-				"close": map[string]any{},
+				"close":  map[string]any{},
+				"resume": map[string]any{},
+				"list":   map[string]any{},
+				"delete": map[string]any{},
 			},
 			"promptCapabilities": map[string]any{
 				"embeddedContext": true,
@@ -449,6 +452,12 @@ func Run(args []string) error {
 			srv.handleSessionNew(msg.ID, msg.Params)
 		case "session/load":
 			srv.handleSessionLoad(msg.ID, msg.Params)
+		case "session/resume":
+			srv.handleSessionResume(msg.ID, msg.Params)
+		case "session/list":
+			srv.handleSessionList(msg.ID, msg.Params)
+		case "session/delete":
+			srv.handleSessionDelete(msg.ID, msg.Params)
 		case "session/prompt":
 			wg.Add(1)
 			go func(id, params json.RawMessage) {
