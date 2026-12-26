@@ -20,6 +20,7 @@ import (
 const (
 	defaultMaxToolOutputBytes = 16 * 1024
 	defaultHeadOutputBytes    = 4 * 1024
+	maxJobMemBytes            = 256 * 1024 // bounded unread in-memory buffer per job
 )
 
 func truncateHeadTail(s string, maxBytes int, logPath string) string {
@@ -52,19 +53,19 @@ func truncateHeadTail(s string, maxBytes int, logPath string) string {
 }
 
 type bashJob struct {
-	id         string
-	cmd        *exec.Cmd
-	logPath    string
-	logFile    *os.File
-	startedAt  time.Time
-	done       chan struct{}
-	mu         sync.Mutex
-	buf        bytes.Buffer
-	readCursor int
-	exited     bool
-	exitCode   int
-	waitErr    error
-	onProgress func(string)
+	id           string
+	cmd          *exec.Cmd
+	logPath      string
+	logFile      *os.File
+	startedAt    time.Time
+	done         chan struct{}
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	droppedBytes int
+	exited       bool
+	exitCode     int
+	waitErr      error
+	onProgress   func(string)
 }
 
 func (j *bashJob) Write(p []byte) (int, error) {
@@ -73,6 +74,19 @@ func (j *bashJob) Write(p []byte) (int, error) {
 	}
 	j.mu.Lock()
 	j.buf.Write(p)
+	if j.buf.Len() > maxJobMemBytes {
+		// Retain head + newest tail in memory while full output streams to logFile.
+		b := j.buf.Bytes()
+		headKeep := defaultHeadOutputBytes
+		tailKeep := maxJobMemBytes - headKeep
+		drop := len(b) - maxJobMemBytes
+		j.droppedBytes += drop
+		compacted := make([]byte, maxJobMemBytes)
+		copy(compacted[:headKeep], b[:headKeep])
+		copy(compacted[headKeep:], b[len(b)-tailKeep:])
+		j.buf.Reset()
+		j.buf.Write(compacted)
+	}
 	if j.logFile != nil {
 		_, _ = j.logFile.Write(p)
 	}
@@ -93,10 +107,10 @@ func (j *bashJob) setProgress(cb func(string)) {
 func (j *bashJob) readDelta() (delta string, exited bool, exitCode int, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	b := j.buf.Bytes()
-	if j.readCursor < len(b) {
-		delta = string(b[j.readCursor:])
-		j.readCursor = len(b)
+	if j.buf.Len() > 0 {
+		delta = j.buf.String()
+		j.buf.Reset()
+		j.droppedBytes = 0
 	}
 	return delta, j.exited, j.exitCode, j.waitErr
 }
