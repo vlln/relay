@@ -136,13 +136,18 @@ func buildMockProfile(t *testing.T, baseURL string) string {
 func shortSocketDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	if len(filepath.Join(dir, "relay.sock")) < 90 {
+		return dir
+	}
+	base := "/tmp"
+	prefix := "rs"
 	if runtime.GOOS == "windows" {
-		return dir
+		base = os.Getenv("SystemDrive") + "\\"
+		if base == "\\" {
+			base = "C:\\"
+		}
 	}
-	if len(filepath.Join(dir, "relay.sock")) < 96 {
-		return dir
-	}
-	shortDir, err := os.MkdirTemp("/tmp", "rlyd-*")
+	shortDir, err := os.MkdirTemp(base, prefix)
 	if err != nil {
 		t.Fatalf("short socket temp dir: %v", err)
 	}
@@ -503,7 +508,7 @@ func TestDaemonPingListShutdownAndStaleSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected socket mode 0600, got %o", fi.Mode().Perm())
 	}
 
