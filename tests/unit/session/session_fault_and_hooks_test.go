@@ -351,3 +351,149 @@ func TestSessionHostPropagatesPromptCacheKeyAndCacheUsage(t *testing.T) {
 		t.Fatalf("unexpected FormatUsage: %q", got)
 	}
 }
+
+func TestSessionHostAutoCompactsOnceOnContextOverflow(t *testing.T) {
+	t.Run("compacts_history_on_413_and_completes", func(t *testing.T) {
+		var calls atomic.Int32
+		var sawCompaction atomic.Bool
+		var sawOldTurnAfterCompact atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			raw, _ := json.Marshal(body)
+			payload := string(raw)
+
+			switch n {
+			case 1:
+				// Turn 1 succeeds and establishes prior history.
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"id\":\"t1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"turn1-reply\"}}]}\n\n")
+				fmt.Fprint(w, "data: {\"id\":\"t1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			case 2:
+				// Turn 2 first attempt overflows with HTTP 413.
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				fmt.Fprint(w, `{"error":{"message":"prompt too long"}}`)
+			default:
+				// Turn 2 retried after compaction: should contain compaction summary and omit raw turn1-reply.
+				if strings.Contains(payload, "kind=\\\"compaction\\\"") || strings.Contains(payload, `kind="compaction"`) || strings.Contains(payload, "Compacted ") {
+					sawCompaction.Store(true)
+				}
+				if strings.Contains(payload, "OLD_UNIQUE_TURN1_PAYLOAD") {
+					sawOldTurnAfterCompact.Store(true)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"id\":\"t2\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"recovered-ok\"}}]}\n\n")
+				fmt.Fprint(w, "data: {\"id\":\"t2\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+			}
+		}))
+		defer srv.Close()
+
+		profDir := buildTestProfile(t, srv.URL, "[]")
+		sessDir := filepath.Join(t.TempDir(), "sess-overflow-ok")
+		proc, err := rpcclient.Start(rpcclient.Config{
+			BinaryPath: testutil.BuildRelay(t),
+			ProfileDir: profDir,
+			SessionDir: sessDir,
+		})
+		if err != nil {
+			t.Fatalf("rpcclient.Start: %v", err)
+		}
+		defer proc.Stop()
+
+		host := &session.Host{
+			SessionDir: sessDir,
+			WorkDir:    t.TempDir(),
+			RPC:        proc,
+			Registry:   runtime.NewRegistry(),
+		}
+		// Turn 1
+		r1 := host.RunTurn(context.Background(), []trace.Block{{Type: trace.BlockText, Text: "OLD_UNIQUE_TURN1_PAYLOAD " + strings.Repeat("x", 200)}}, nil, session.TurnCallbacks{})
+		if r1.Status != "completed" {
+			t.Fatalf("turn 1 failed: %+v", r1)
+		}
+		// Turn 2 triggers 413 -> auto-compact -> retry -> completed
+		var compactedKept string
+		r2 := host.RunTurn(context.Background(), []trace.Block{{Type: trace.BlockText, Text: "turn2-follow-up"}}, nil, session.TurnCallbacks{
+			OnContextOverflow: func(_ context.Context) (string, string, bool) {
+				return session.BuildCompactionSummary(sessDir, 1)
+			},
+			OnCompacted: func(firstKeptID string) {
+				compactedKept = firstKeptID
+			},
+		})
+		if r2.Status != "completed" {
+			t.Fatalf("turn 2 expected completed after compaction, got %+v", r2)
+		}
+		if compactedKept == "" {
+			t.Fatalf("expected OnCompacted callback with non-empty firstKeptID")
+		}
+		if !sawCompaction.Load() {
+			t.Fatalf("expected post-compaction provider request to include compaction summary")
+		}
+		if calls.Load() != 3 {
+			t.Fatalf("expected 3 total provider calls (t1 + t2-413 + t2-recovered), got %d", calls.Load())
+		}
+	})
+
+	t.Run("single_attempt_guard_prevents_infinite_loop", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := calls.Add(1)
+			if n == 1 {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: {\"id\":\"t1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n")
+				fmt.Fprint(w, "data: {\"id\":\"t1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			// Always overflow on Turn 2 even after compaction.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			fmt.Fprint(w, `{"error":{"message":"still too long"}}`)
+		}))
+		defer srv.Close()
+
+		profDir := buildTestProfile(t, srv.URL, "[]")
+		sessDir := filepath.Join(t.TempDir(), "sess-overflow-loop")
+		proc, err := rpcclient.Start(rpcclient.Config{
+			BinaryPath: testutil.BuildRelay(t),
+			ProfileDir: profDir,
+			SessionDir: sessDir,
+		})
+		if err != nil {
+			t.Fatalf("rpcclient.Start: %v", err)
+		}
+		defer proc.Stop()
+
+		host := &session.Host{
+			SessionDir: sessDir,
+			WorkDir:    t.TempDir(),
+			RPC:        proc,
+			Registry:   runtime.NewRegistry(),
+		}
+		r1 := host.RunTurn(context.Background(), []trace.Block{{Type: trace.BlockText, Text: "turn1"}}, nil, session.TurnCallbacks{})
+		if r1.Status != "completed" {
+			t.Fatalf("turn 1 failed: %+v", r1)
+		}
+		var compactCalls atomic.Int32
+		r2 := host.RunTurn(context.Background(), []trace.Block{{Type: trace.BlockText, Text: "turn2"}}, nil, session.TurnCallbacks{
+			OnContextOverflow: func(_ context.Context) (string, string, bool) {
+				compactCalls.Add(1)
+				return session.BuildCompactionSummary(sessDir, 1)
+			},
+		})
+		if r2.Status != "error" || r2.Err == nil || !driver.IsContextOverflow(r2.Err.Code, r2.Err.Message) {
+			t.Fatalf("expected terminal context_overflow error after single compaction, got %+v", r2)
+		}
+		if compactCalls.Load() != 1 {
+			t.Fatalf("expected exactly 1 compaction attempt, got %d", compactCalls.Load())
+		}
+		if calls.Load() != 3 {
+			t.Fatalf("expected 3 total provider calls (t1 + t2-413 + t2-post-compact-413), got %d", calls.Load())
+		}
+	})
+}

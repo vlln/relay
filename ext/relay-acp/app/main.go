@@ -917,6 +917,12 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		OnHookWarning: func(w string) {
 			fmt.Fprintf(os.Stderr, "relay-acp: [hook] %s\n", w)
 		},
+		OnContextOverflow: func(_ context.Context) (string, string, bool) {
+			return session.BuildCompactionSummary(sess.dir, 2)
+		},
+		OnCompacted: func(firstKeptID string) {
+			fmt.Fprintf(os.Stderr, "relay-acp: [compact] auto-compacted on context_overflow (first_kept_id=%s)\n", firstKeptID)
+		},
 	})
 	if res.Status == "error" && res.Err != nil {
 		msg, data := formatProviderError(res.Err.Message, res.Err.Code, res.Err.Retryable, res.Err.RetryAfterMs)

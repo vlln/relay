@@ -74,6 +74,12 @@ type TurnCallbacks struct {
 	OnBeforeEnd func(end rpcclient.TurnEnd)
 	// OnHookWarning receives non-fatal stderr warnings from post_tool_use / turn_end hooks.
 	OnHookWarning func(warning string)
+	// OnContextOverflow is invoked at most once per turn when a step fails with
+	// context_overflow before emitting any output. Returning ok=true with a
+	// non-empty summary appends a compaction record and retries the step.
+	OnContextOverflow func(ctx context.Context) (summary, firstKeptID string, ok bool)
+	// OnCompacted is notified after an automatic context_overflow compaction succeeds.
+	OnCompacted func(firstKeptID string)
 }
 
 // Host encapsulates the shared Layer 2 runtime dependencies for a single agent session.
@@ -142,6 +148,7 @@ func (h *Host) RunTurn(ctx context.Context, blocks []trace.Block, retry *driver.
 
 	res := TurnResult{Status: "completed"}
 	retries := 0
+	compactedOnce := false
 	for {
 		h.RPC.ClearLastError()
 		if err := h.RPC.Run(); err != nil {
@@ -164,6 +171,25 @@ func (h *Host) RunTurn(ctx context.Context, blocks []trace.Block, retry *driver.
 		}
 		if end.Status == "error" {
 			code, retryable, retryAfterMs := h.RPC.LastError()
+			msg := ""
+			if end.Error != nil {
+				msg = *end.Error
+			}
+			if msg == "" {
+				msg = "provider error"
+			}
+			if driver.IsContextOverflow(code, msg) && !h.RPC.StepSawOutput() && !compactedOnce && cb.OnContextOverflow != nil {
+				if summary, firstKeptID, ok := cb.OnContextOverflow(ctx); ok && strings.TrimSpace(summary) != "" {
+					if err := h.RPC.AppendCompaction(summary, firstKeptID); err == nil {
+						compactedOnce = true
+						retries = 0
+						if cb.OnCompacted != nil {
+							cb.OnCompacted(firstKeptID)
+						}
+						continue
+					}
+				}
+			}
 			if retry != nil && retryable && !h.RPC.StepSawOutput() && retries < maxRetries {
 				delay := driver.RetryDelay(retryBase, retryMax, retries, retryAfterMs)
 				if retryAfterMs <= 0 && delay > 0 {
@@ -178,13 +204,6 @@ func (h *Host) RunTurn(ctx context.Context, blocks []trace.Block, retry *driver.
 				}
 				res.Status = "aborted"
 				break
-			}
-			msg := ""
-			if end.Error != nil {
-				msg = *end.Error
-			}
-			if msg == "" {
-				msg = "provider error"
 			}
 			res.Status = "error"
 			res.Err = &TurnError{
