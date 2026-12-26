@@ -8,12 +8,14 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"context"
 	"relay/ext/toolhost"
@@ -116,14 +118,36 @@ func intArg(input map[string]any, key string, def int) int {
 	return def
 }
 
+
+const (
+	maxReadFileBytes = 16 << 20 // 16 MiB cap for read_file / edit_file
+	maxGrepFileBytes = 8 << 20  // 8 MiB cap per file during grep
+)
+
+func clipUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func handleReadFile(workDir string, input map[string]any) (string, bool) {
 	p, _ := input["path"].(string)
 	target, err := resolvePath(workDir, p)
 	if err != nil {
 		return err.Error(), true
 	}
-	if st, err := os.Stat(target); err == nil && st.IsDir() {
-		return fmt.Sprintf("%s is a directory (use glob to list files)", displayPath(workDir, target)), true
+	if st, err := os.Stat(target); err == nil {
+		if st.IsDir() {
+			return fmt.Sprintf("%s is a directory (use glob to list files)", displayPath(workDir, target)), true
+		}
+		if st.Size() > maxReadFileBytes {
+			return fmt.Sprintf("file %s is too large (%d bytes, max %d bytes)", displayPath(workDir, target), st.Size(), maxReadFileBytes), true
+		}
 	}
 	raw, err := os.ReadFile(target)
 	if err != nil {
@@ -160,7 +184,7 @@ func handleReadFile(workDir string, input map[string]any) (string, bool) {
 	for i := start; i < end; i++ {
 		ln := strings.TrimSuffix(lines[i], "\r")
 		if len(ln) > 2000 {
-			ln = ln[:2000] + " ... [truncated]"
+			ln = clipUTF8Bytes(ln, 2000) + " ... [truncated]"
 		}
 		fmt.Fprintf(&sb, "%d: %s\n", i+1, ln)
 	}
@@ -247,6 +271,9 @@ func handleEditFile(workDir string, input map[string]any) (string, bool) {
 	st, err := os.Stat(target)
 	if err != nil {
 		return err.Error(), true
+	}
+	if st.Size() > maxReadFileBytes {
+		return fmt.Sprintf("file %s is too large to edit (%d bytes, max %d bytes)", displayPath(workDir, target), st.Size(), maxReadFileBytes), true
 	}
 	raw, err := os.ReadFile(target)
 	if err != nil {
@@ -431,11 +458,24 @@ func handleGrep(workDir string, input map[string]any) (string, bool) {
 	var results []string
 	truncated := false
 	searchFile := func(path, display string) error {
-		raw, err := os.ReadFile(path)
-		if err != nil || isBinary(raw) {
+		st, err := os.Stat(path)
+		if err != nil || st.IsDir() || st.Size() > maxGrepFileBytes {
 			return nil
 		}
-		sc := bufio.NewScanner(bytes.NewReader(raw))
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		var sniff [512]byte
+		n, rerr := f.Read(sniff[:])
+		if rerr != nil && rerr != io.EOF {
+			return nil
+		}
+		if isBinary(sniff[:n]) {
+			return nil
+		}
+		sc := bufio.NewScanner(io.MultiReader(bytes.NewReader(sniff[:n]), f))
 		sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
 		lineNo := 0
 		for sc.Scan() {
@@ -443,7 +483,7 @@ func handleGrep(workDir string, input map[string]any) (string, bool) {
 			line := sc.Text()
 			if rx.MatchString(line) {
 				if len(line) > 300 {
-					line = line[:300] + "..."
+					line = clipUTF8Bytes(line, 300) + "..."
 				}
 				results = append(results, fmt.Sprintf("%s:%d:%s", display, lineNo, line))
 				if len(results) >= maxResults {
