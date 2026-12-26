@@ -7,11 +7,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync"
 	"relay/ext/runtime"
 	"relay/internal/trace"
 	"relay/tests/testutil"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -66,6 +66,7 @@ func TestRelayToolSubagent(t *testing.T) {
 }
 
 func TestRelayToolSubagentStreamingProgressDaemonAndOverrides(t *testing.T) {
+	testutil.SkipIfWindowsNoShell(t, "fake relay script uses #!/bin/sh")
 	tmp := t.TempDir()
 	subBin := testutil.BuildBinary(t, "ext/relay-tool-subagent")
 	t.Setenv("RELAY_TOOL_SUBAGENT", subBin)

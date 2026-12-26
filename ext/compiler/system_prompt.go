@@ -32,36 +32,34 @@ Guidelines:
 - Keep edits[].oldText as small as possible while still being unique in the file. Do not pad with large unchanged regions.
 - Use write only for new files or complete rewrites.
 - Be concise in your responses
-- Show file paths clearly when working with files
+- Show file paths clearly when working with files`
 
-Pi documentation (read only when the user asks about pi itself, its SDK, extensions, themes, skills, or TUI):
+const piSystemPromptDocs = `Pi documentation (read only when the user asks about pi itself, its SDK, extensions, themes, skills, or TUI):
 - Main documentation: {{PI_README_PATH}}
 - Additional docs: {{PI_DOCS_PATH}}
 - Examples: {{PI_EXAMPLES_PATH}} (extensions, custom tools, SDK)
 - When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), pi packages (docs/packages.md)
 - When working on pi topics, read the docs and examples, and follow .md cross-references before implementing
-- Always read pi .md files completely and follow links to related docs (e.g., tui.md for TUI API details)
-Current date: {{DATE}}
+- Always read pi .md files completely and follow links to related docs (e.g., tui.md for TUI API details)`
+
+const piSystemPromptFooter = `Current date: {{DATE}}
 Current working directory: {{CWD}}`
 
 // autoSystemPrompt renders pi's default system prompt for the zero-config profile.
 // When a local pi-coding-agent installation is discoverable via PATH, its README,
 // docs/ and examples/ paths are injected; otherwise the Pi documentation block is
-// omitted so no unresolved placeholders or bogus paths reach the model.
+// omitted so no unresolved placeholders or bogus paths reach the model. Date and
+// CWD footer lines are always included regardless of pi availability.
 func autoSystemPrompt(workDir string) string {
 	if abs, err := filepath.Abs(workDir); err == nil && abs != "" {
 		workDir = abs
 	}
 	piDir, foundPi := findPiPackageDir()
-	paragraphs := strings.Split(piSystemPromptTemplate, "\n\n")
-	keep := make([]string, 0, len(paragraphs))
-	for _, p := range paragraphs {
-		if !foundPi && strings.HasPrefix(p, "Pi documentation (") {
-			continue
-		}
-		keep = append(keep, p)
+	parts := []string{piSystemPromptTemplate}
+	if foundPi {
+		parts = append(parts, piSystemPromptDocs)
 	}
-	out := strings.Join(keep, "\n\n")
+	out := strings.Join(parts, "\n\n") + "\n" + piSystemPromptFooter
 	if foundPi {
 		out = strings.Replace(out, "{{PI_README_PATH}}", filepath.Join(piDir, "README.md"), 1)
 		out = strings.Replace(out, "{{PI_DOCS_PATH}}", filepath.Join(piDir, "docs"), 1)

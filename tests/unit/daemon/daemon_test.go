@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -130,9 +131,25 @@ func buildMockProfile(t *testing.T, baseURL string) string {
 	return outDir
 }
 
+// shortSocketDir returns a temp directory whose socket paths stay below the
+// 104-byte macOS sun_path limit (GitHub macOS runners use long /var/folders TMPDIRs).
+func shortSocketDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if len(filepath.Join(dir, "relay.sock")) < 96 {
+		return dir
+	}
+	shortDir, err := os.MkdirTemp("/tmp", "rlyd-*")
+	if err != nil {
+		t.Fatalf("short socket temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+	return shortDir
+}
+
 func startTestDaemon(t *testing.T, idleTTL time.Duration) (*daemon.Server, string) {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "relay.sock")
+	sock := filepath.Join(shortSocketDir(t), "relay.sock")
 	srv := daemon.NewServer(daemon.Config{
 		SocketPath: sock,
 		IdleTTL:    idleTTL,
@@ -453,7 +470,7 @@ func TestDaemonIdleHibernationAndReopen(t *testing.T) {
 }
 
 func TestDaemonPingListShutdownAndStaleSocket(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "stale.sock")
+	sock := filepath.Join(shortSocketDir(t), "stale.sock")
 	// Create a stale Unix socket by binding and closing without removing (via raw listener).
 	staleLn, err := net.Listen("unix", sock)
 	if err != nil {
@@ -521,19 +538,25 @@ func TestDaemonCLIServeAndChat(t *testing.T) {
 	})
 	profDir := buildMockProfile(t, mockSrv.URL)
 
-	binPath := filepath.Join(t.TempDir(), "relay")
+	binName := "relay"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binPath := filepath.Join(t.TempDir(), binName)
 	buildCmd := exec.Command("go", "build", "-o", binPath, "relay/cmd/relay")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build relay: %v\n%s", err, out)
 	}
 
-	sock := filepath.Join(t.TempDir(), "cli.sock")
+	sock := filepath.Join(shortSocketDir(t), "cli.sock")
 	serveCmd := exec.Command(binPath, "serve", "--socket", sock, "--idle-ttl", "10s")
 	if err := serveCmd.Start(); err != nil {
 		t.Fatalf("start relay serve: %v", err)
 	}
 	defer func() {
-		_ = serveCmd.Process.Signal(os.Interrupt)
+		if err := serveCmd.Process.Signal(os.Interrupt); err != nil {
+			_ = serveCmd.Process.Kill()
+		}
 		_ = serveCmd.Wait()
 	}()
 

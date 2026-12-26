@@ -138,3 +138,43 @@ func TestBuildAutoDefaultsToPiPromptAndToolSet(t *testing.T) {
 		t.Fatalf("derived profile lost pi system prompt or pi tools: tools=%v", dProf.Manifest.Tools)
 	}
 }
+
+// TestBuildAutoPiPromptWithoutPiOnPath guards machines that do not have the pi CLI
+// installed (e.g. release-archive users and CI runners): omitting the Pi docs block
+// must never drop the Current date / Current working directory footer lines.
+func TestBuildAutoPiPromptWithoutPiOnPath(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no pi executable discoverable
+
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	workDir := filepath.Join(tmp, "repo")
+	writeAutoTestProviderConfig(t, home)
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home})
+	if err != nil {
+		t.Fatalf("BuildAuto: %v", err)
+	}
+	prof, err := store.LoadProfile(res.OutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	absWork, _ := filepath.Abs(workDir)
+	for _, want := range []string{
+		"You are an expert coding assistant operating inside pi",
+		"Current date: " + time.Now().Format("2006-01-02"),
+		"Current working directory: " + filepath.ToSlash(absWork),
+	} {
+		if !strings.Contains(prof.System, want) {
+			t.Fatalf("pi-less system prompt missing %q, got:\n%s", want, prof.System)
+		}
+	}
+	for _, notWant := range []string{"{{", "}}", "Pi documentation (", "PI_README_PATH"} {
+		if strings.Contains(prof.System, notWant) {
+			t.Fatalf("pi-less system prompt must not contain %q, got:\n%s", notWant, prof.System)
+		}
+	}
+}

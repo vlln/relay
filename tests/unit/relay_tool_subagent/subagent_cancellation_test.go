@@ -1,3 +1,5 @@
+//go:build !windows
+
 package relay_tool_subagent_test
 
 import (
