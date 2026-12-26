@@ -52,6 +52,7 @@ type ChatConfig struct {
 
 type chatSession struct {
 	isTTY        bool
+	lineEd       *lineEditor
 	cfg          ChatConfig
 	keepLast     int
 	reg          *runtime.Registry
@@ -210,10 +211,24 @@ func RunChat(cfg ChatConfig) error {
 	}
 
 	isTTY := isStdin && isTTYWriter(os.Stdin)
+	var lineEd *lineEditor
 	if isTTY {
-		s.restoreTTYFn = enableUTF8InputTermios(os.Stdin)
+		if restoreRaw := enableRawInputTermios(os.Stdin); restoreRaw != nil {
+			// Bracketed paste inserts multi-line pastes into the line buffer
+			// instead of executing each pasted newline immediately.
+			_, _ = io.WriteString(cfg.Out, "\x1b[?2004h")
+			s.restoreTTYFn = func() {
+				_, _ = io.WriteString(cfg.Out, "\x1b[?2004l")
+				restoreRaw()
+			}
+			lineEd = newLineEditor(cfg.In, cfg.Out, func() int {
+				return terminalColumns(os.Stdin.Fd())
+			})
+		} else {
+			s.restoreTTYFn = enableUTF8InputTermios(os.Stdin)
+		}
 	}
-	return s.runREPL(isTTY)
+	return s.runREPL(isTTY, lineEd)
 }
 
 func (s *chatSession) watchSignals() func() {
@@ -433,307 +448,6 @@ func (s *chatSession) applyCompactions(p *rpcclient.Client, wait time.Duration) 
 		}
 	}
 }
-func (s *chatSession) runREPL(isTTY bool) error {
-	scanner := bufio.NewScanner(s.cfg.In)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-
-	var replIn chan string
-	var scanErrCh chan error
-	var pendingApproval *approvalSlot
-	if isTTY {
-		replIn = make(chan string)
-		scanErrCh = make(chan error, 1)
-		pendingApproval = &approvalSlot{}
-		go func() {
-			defer close(replIn)
-			defer close(scanErrCh)
-			for scanner.Scan() {
-				line := scanner.Text()
-				pendingApproval.mu.Lock()
-				replyCh := pendingApproval.reply
-				pendingApproval.reply = nil
-				pendingApproval.mu.Unlock()
-				if replyCh != nil {
-					replyCh <- line
-					continue
-				}
-				select {
-				case replIn <- line:
-				case <-s.runCtx.Done():
-					return
-				}
-			}
-			if err := scanner.Err(); err != nil {
-				scanErrCh <- err
-			}
-		}()
-	}
-
-	if strings.EqualFold(strings.TrimSpace(s.cfg.ApproveMode), "ask") {
-		s.approveFn = s.makeApprover(isTTY, scanner, pendingApproval)
-	}
-
-	var activeWG sync.WaitGroup
-	var activeMu sync.Mutex
-	active := false
-	var activeErr error
-
-	s.isTTY = isTTY
-	if isTTY {
-		s.printSessionBanner()
-	}
-	nextLine := func() (string, bool) {
-		if isTTY {
-			activeMu.Lock()
-			busy := active
-			activeMu.Unlock()
-			if !busy {
-				fmt.Fprint(s.cfg.Out, s.promptLabel(useANSIColor(isTTY)))
-			}
-			v, ok := <-replIn
-			return v, ok
-		}
-		if scanner.Scan() {
-			return scanner.Text(), true
-		}
-		return "", false
-	}
-
-	for {
-		rawLine, ok := nextLine()
-		if !ok || s.runCtx.Err() != nil {
-			break
-		}
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-		activeMu.Lock()
-		isActive, errSoFar := active, activeErr
-		activeMu.Unlock()
-		if errSoFar != nil {
-			return errSoFar
-		}
-		if line == "/quit" || line == "/exit" {
-			if isActive {
-				s.abortTurn()
-				activeWG.Wait()
-			}
-			break
-		}
-		if line == "/abort" {
-			if isActive {
-				s.abortTurn()
-			} else {
-				fmt.Fprintln(s.cfg.Out, "[chat] no active turn")
-			}
-			continue
-		}
-		if isActive {
-			if handled, err := s.handleReadOnlySlash(line); handled {
-				if err != nil {
-					return err
-				}
-				continue
-			}
-			if strings.HasPrefix(line, "/") && !strings.HasPrefix(line, "//") {
-				fmt.Fprintf(s.cfg.ErrOut, "[chat] wait for turn to finish or /abort before %q\n", line)
-				continue
-			}
-			if strings.HasPrefix(line, "//") {
-				line = line[1:]
-			}
-			p := s.getProc()
-			if err := s.appendUserPrompt(p, line); err != nil {
-				return err
-			}
-			_ = p.Run()
-			fmt.Fprintln(s.cfg.ErrOut, "[steered]")
-			continue
-		}
-		if strings.HasPrefix(line, "/skill:") {
-			expanded, err := compiler.ExpandSkillCommand(s.cfg.WorkDir, "", line)
-			if err != nil {
-				fmt.Fprintf(s.cfg.ErrOut, "[skill] %v\n", err)
-				continue
-			}
-			line = expanded
-		} else if handled, err := s.handleSlash(line); err != nil {
-			return err
-		} else if handled {
-			continue
-		}
-		if strings.HasPrefix(line, "//") {
-			line = line[1:]
-		}
-
-		if isTTY {
-			activeMu.Lock()
-			active = true
-			activeMu.Unlock()
-			activeWG.Add(1)
-			go func(promptLine string) {
-				defer activeWG.Done()
-				settled := false
-				settle := func() {
-					if settled {
-						return
-					}
-					settled = true
-					activeMu.Lock()
-					active = false
-					activeMu.Unlock()
-				}
-				err := s.runPrompt(promptLine, settle)
-				settle()
-				if err != nil && s.runCtx.Err() == nil {
-					fmt.Fprintf(s.cfg.ErrOut, "[chat] turn failed: %v\n", err)
-				}
-				if s.runCtx.Err() == nil {
-					fmt.Fprint(s.cfg.Out, s.promptLabel(useANSIColor(isTTY)))
-				}
-			}(line)
-			continue
-		}
-		if err := s.runPrompt(line, nil); err != nil {
-			if s.runCtx.Err() != nil {
-				break
-			}
-			return err
-		}
-		if s.runCtx.Err() != nil {
-			break
-		}
-	}
-
-	activeWG.Wait()
-	activeMu.Lock()
-	turnResultErr := activeErr
-	activeMu.Unlock()
-	if turnResultErr != nil {
-		return turnResultErr
-	}
-	if isTTY {
-		select {
-		case err := <-scanErrCh:
-			return err
-		default:
-			return nil
-		}
-	}
-	return scanner.Err()
-}
-
-func clipText(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := 0
-	for i := range s {
-		if i > maxBytes {
-			break
-		}
-		cut = i
-	}
-	return s[:cut] + "..."
-}
-
-func formatApprovalSummary(input map[string]any) string {
-	if len(input) == 0 {
-		return ""
-	}
-	for _, k := range []string{"command", "path", "file_path", "url", "pty_id", "job_id", "prompt"} {
-		if v, ok := input[k].(string); ok && strings.TrimSpace(v) != "" {
-			return fmt.Sprintf("%s=%q", k, clipText(strings.Join(strings.Fields(strings.TrimSpace(v)), " "), 80))
-		}
-	}
-	if b, err := json.Marshal(input); err == nil {
-		return clipText(string(b), 80)
-	}
-	return ""
-}
-
-func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, slot *approvalSlot) runtime.ApprovalFunc {
-	var mu sync.Mutex
-	allowAlways := make(map[string]bool)
-	// Scope keys bind shell-like tools to the exact command string, so allowing one
-	// command never silently auto-approves unrelated commands in the same shell tool.
-	scopeKey := func(call trace.Block) string {
-		if cmd, ok := call.Input["command"].(string); ok && strings.TrimSpace(cmd) != "" {
-			return call.Name + "\x00cmd:" + strings.TrimSpace(cmd)
-		}
-		return call.Name + "\x00tool"
-	}
-	return func(ctx context.Context, call trace.Block) (bool, string) {
-		switch call.Name {
-		case "read_file", "read", "glob", "grep", "web_fetch", "pty_read":
-			return true, ""
-		}
-		key := scopeKey(call)
-		mu.Lock()
-		already := allowAlways[key]
-		mu.Unlock()
-		if already {
-			return true, ""
-		}
-		var replyCh chan string
-		if isTTY && slot != nil {
-			if ctx.Err() != nil {
-				return false, "cancelled"
-			}
-			replyCh = make(chan string, 1)
-			slot.mu.Lock()
-			slot.reply = replyCh
-			slot.mu.Unlock()
-			defer func() {
-				slot.mu.Lock()
-				if slot.reply == replyCh {
-					slot.reply = nil
-				}
-				slot.mu.Unlock()
-			}()
-		}
-		blockMsg := "allow " + call.Name
-		if summary := formatApprovalSummary(call.Input); summary != "" {
-			blockMsg = fmt.Sprintf("allow %s (%s)", call.Name, summary)
-			fmt.Fprintf(s.cfg.ErrOut, "[approve] allow %s (%s)? [y/n/always]: ", call.Name, summary)
-		} else {
-			fmt.Fprintf(s.cfg.ErrOut, "[approve] allow %s? [y/n/always]: ", call.Name)
-		}
-		s.reportStatus("blocked", "permission", blockMsg)
-		var ans string
-		if isTTY && replyCh != nil {
-			select {
-			case ans = <-replyCh:
-			case <-ctx.Done():
-				return false, "cancelled"
-			}
-		} else {
-			if !scanner.Scan() {
-				return false, "eof"
-			}
-			ans = scanner.Text()
-		}
-		s.reportStatus("working", "", "")
-		switch strings.ToLower(strings.TrimSpace(ans)) {
-		case "y", "yes":
-			return true, ""
-		case "a", "always":
-			mu.Lock()
-			allowAlways[key] = true
-			mu.Unlock()
-			label := call.Name
-			if cmd, ok := call.Input["command"].(string); ok && strings.TrimSpace(cmd) != "" {
-				label = call.Name + " " + clipText(strings.TrimSpace(cmd), 80)
-			}
-			fmt.Fprintf(s.cfg.ErrOut, "[approve] auto-allow for this session only: %s\n", label)
-			return true, ""
-		default:
-			return false, "denied by user"
-		}
-	}
-}
-
 func useANSIColor(isTTY bool) bool {
 	return isTTY && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
 }

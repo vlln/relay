@@ -58,3 +58,20 @@ func ptyHasIUTF8(t *testing.T, f *os.File) bool {
 	}
 	return tio.Iflag&syscall.IUTF8 != 0
 }
+
+func getPTYTermios(t *testing.T, f *os.File) syscall.Termios {
+	t.Helper()
+	var tio syscall.Termios
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&tio))); errno != 0 {
+		t.Fatalf("TCGETS: %v", errno)
+	}
+	return tio
+}
+
+func setPTYWinsize(t *testing.T, f *os.File, rows, cols uint16) {
+	t.Helper()
+	ws := struct{ Row, Col, Xpixel, Ypixel uint16 }{Row: rows, Col: cols}
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws))); errno != 0 {
+		t.Fatalf("TIOCSWINSZ: %v", errno)
+	}
+}

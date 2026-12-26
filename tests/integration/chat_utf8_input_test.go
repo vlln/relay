@@ -13,6 +13,7 @@ import (
 	"relay/tests/testutil"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -48,6 +49,7 @@ func TestChatRealPTYUTF8Backspace(t *testing.T) {
 
 	// Simulate a macOS PTY starting in its default canonical, byte-oriented (-iutf8) mode.
 	setPTYIUTF8(t, slave, false)
+	origTermios := getPTYTermios(t, slave)
 
 	cmd := exec.Command(relayBin, "chat", "--profile", profDir, "--session", sessDir, "--cwd", workDir)
 	cmd.Env = append(os.Environ(),
@@ -114,8 +116,9 @@ func TestChatRealPTYUTF8Backspace(t *testing.T) {
 		outMu.Unlock()
 		t.Fatalf("chat did not reach interactive prompt, output:\n%s", got)
 	}
-	if !ptyHasIUTF8(t, slave) {
-		t.Fatal("expected relay chat to enable IUTF8 on the interactive TTY")
+	// Raw-mode line editor must take over line editing (ICANON and ECHO off).
+	if tio := getPTYTermios(t, slave); tio.Lflag&(syscall.ICANON|syscall.ECHO) != 0 {
+		t.Fatalf("expected relay chat to disable ICANON/ECHO for raw line editor, Lflag=%#x", tio.Lflag)
 	}
 
 	// Type "中文测试" and press Backspace twice to remove "测试", leaving "中文".
@@ -158,8 +161,10 @@ func TestChatRealPTYUTF8Backspace(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatalf("relay chat did not exit after /quit")
 	}
-	if ptyHasIUTF8(t, slave) {
-		t.Fatal("expected IUTF8 to be restored to original state after chat exit")
+	after := getPTYTermios(t, slave)
+	if after.Iflag != origTermios.Iflag || after.Lflag != origTermios.Lflag {
+		t.Fatalf("expected termios restored after chat exit: got Iflag=%#x Lflag=%#x, want Iflag=%#x Lflag=%#x",
+			after.Iflag, after.Lflag, origTermios.Iflag, origTermios.Lflag)
 	}
 }
 
