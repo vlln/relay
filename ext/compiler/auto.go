@@ -500,6 +500,44 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	return buildAndCacheProfile(m, sys, nil, BuildOptions{}, filepath.Join(absBase, "skills"), cacheRoot)
 }
 
+// DeriveThinkingProfile derives a profile identical to baseProfileDir except for
+// the reasoning effort level (off|low|medium|high) and required max_tokens floor.
+func DeriveThinkingProfile(baseProfileDir, level, cacheRoot string) (BuildResult, string, error) {
+	base, err := store.LoadProfile(baseProfileDir)
+	if err != nil {
+		return BuildResult{}, "", err
+	}
+	norm := strings.ToLower(strings.TrimSpace(level))
+	if norm == "" {
+		norm = "off"
+	}
+	reasoning, minMaxTokens, err := ParseThinking(norm)
+	if err != nil {
+		return BuildResult{}, "", err
+	}
+	var m CompiledManifest
+	if err := json.Unmarshal(base.RawManifest, &m); err != nil {
+		return BuildResult{}, "", err
+	}
+	m.Version = base.Manifest.Version
+	m.Name = base.Manifest.Name
+	m.Tools = base.Manifest.Tools
+	m.Options.Reasoning = reasoning
+	if minMaxTokens > m.Options.MaxTokens {
+		m.Options.MaxTokens = minMaxTokens
+	}
+	sys := map[string]string{}
+	if base.System != "" {
+		sys["00-system.md"] = base.System
+	}
+	absBase, _ := filepath.Abs(baseProfileDir)
+	if cacheRoot == "" {
+		cacheRoot = filepath.Dir(absBase)
+	}
+	res, err := buildAndCacheProfile(m, sys, nil, BuildOptions{}, filepath.Join(absBase, "skills"), cacheRoot)
+	return res, norm, err
+}
+
 func ShortFingerprint(fp string) string {
 	s := strings.TrimPrefix(fp, "sha256:")
 	if len(s) > 16 {

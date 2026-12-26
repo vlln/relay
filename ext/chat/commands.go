@@ -21,17 +21,18 @@ func printHelp(out io.Writer, color bool) {
 	rows := [][2]string{
 		{"/help", "show this command list"},
 		{"/status", "show session, leaf, profile, compaction settings"},
-		{"/sessions", "list saved sessions in the workspace"},
-		{"/tree", "show branches and recent entries with HEAD"},
-		{"/verify", "check active session branch and entry counts"},
-		{"/checkout <id|root>", "move HEAD without copying history"},
-		{"/fork <prof> <sess>", "fork trace to a new profile and session"},
 		{"/model [proto/]model", "show or switch model on a forked session"},
-		{"/skill:<name> [msg]", "explicitly invoke a skill (.agents/skills or .relay/skills)"},
+		{"/thinking [level]", "show or set thinking level (off|low|medium|high)"},
 		{"/compact [summary]", "append a manual summary snapshot"},
+		{"/new", "start a new session with current profile (resets context)"},
 		{"/clear", "clear screen and start a fresh session (resets context)"},
+		{"/sessions, /resume", "list sessions (/resume <#|name> switches session)"},
+		{"/tree", "show branches and recent entries with HEAD"},
+		{"/checkout <id|root>", "move HEAD without copying history"},
+		{"/fork [prof sess]", "fork current position (optional profile+session dirs)"},
+		{"/skill:<name> [msg]", "explicitly invoke a skill (.agents/skills or .relay/skills)"},
 		{"/abort", "abort the currently running turn"},
-		{"/quit", "exit relay chat"},
+		{"/quit, /exit", "exit relay chat"},
 	}
 	fmt.Fprintln(out, styleANSI(color, "1", "[chat] commands:"))
 	for _, r := range rows {
@@ -40,29 +41,11 @@ func printHelp(out io.Writer, color bool) {
 	}
 }
 
-func printQuickVerify(out io.Writer, sessionDir string) {
-	l, err := store.Open(sessionDir)
-	if err != nil {
-		fmt.Fprintf(out, "[verify] error: %v\n", err)
-		return
-	}
-	defer l.Close()
-	hdr := l.Header()
-	branch, leaf := l.ActiveBranch(), l.ActiveLeafID()
-	pathLen := len(l.PathToRoot(leaf))
-	shortLeaf := fallbackStr(leaf, "root")
-	if len(shortLeaf) > 6 {
-		shortLeaf = shortLeaf[:6]
-	}
-	fmt.Fprintf(out, "[verify] ok  %s@%s  (%d branches, %d entries)\n",
-		branch, shortLeaf, len(hdr.Branches), pathLen)
-}
-
 func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 	switch line {
 	case "/help":
 		printHelp(s.cfg.Out, useANSIColor(s.isTTY))
-	case "/sessions":
+	case "/sessions", "/resume":
 		printSessions(s.cfg.Out, s.cfg.SessionDir)
 	case "/status":
 		sid, leaf := s.getProc().Status()
@@ -156,17 +139,62 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 	case "/fork":
 		fields := strings.Fields(arg)
-		if len(fields) < 2 {
-			fmt.Fprintln(s.cfg.Out, "[chat] usage: /fork <new-profile-dir> <new-session-dir>")
+		var profTarget, sessTarget string
+		switch len(fields) {
+		case 0:
+			profTarget = s.cfg.ProfileDir
+			sessTarget = newSessionDir(s.cfg.SessionDir, "fork")
+		case 2:
+			profTarget, sessTarget = fields[0], fields[1]
+		default:
+			fmt.Fprintln(s.cfg.Out, "[chat] usage: /fork [<profile-dir> <session-dir>]")
 			return true, nil
 		}
-		forkRes, err := s.forkAndRestart(fields[0], fields[1], "")
+		forkRes, err := s.forkAndRestart(profTarget, sessTarget, "")
 		if err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[fork] error: %v\n", err)
 			return true, nil
 		}
 		fmt.Fprintf(s.cfg.Out, "[forked] session=%s fingerprint=%s boundary=%s\n",
 			forkRes.SessionID, forkRes.ProfileFingerprint, forkRes.ForkBoundary)
+	case "/new":
+		if err := s.startFreshSession("new", false); err != nil {
+			fmt.Fprintf(s.cfg.ErrOut, "[new] error: %v\n", err)
+		}
+	case "/resume":
+		if arg == "" {
+			printSessions(s.cfg.Out, s.cfg.SessionDir)
+			return true, nil
+		}
+		s.resumeSession(arg)
+	case "/thinking":
+		if arg == "" {
+			fmt.Fprintf(s.cfg.Out, "[thinking] current=%s (options: off, low, medium, high)\n", s.currentThinkingLabel())
+			return true, nil
+		}
+		baseDir := s.cfg.WorkDir
+		if baseDir == "" {
+			baseDir = "."
+		}
+		res, norm, err := compiler.DeriveThinkingProfile(s.cfg.ProfileDir, arg, filepath.Join(baseDir, ".relay", "profiles"))
+		if err != nil {
+			fmt.Fprintf(s.cfg.ErrOut, "[thinking] error: %v\n", err)
+			return true, nil
+		}
+		if norm == s.currentThinkingLabel() {
+			fmt.Fprintf(s.cfg.Out, "[thinking] already %s\n", norm)
+			return true, nil
+		}
+		newSession := newSessionDir(s.cfg.SessionDir, "thinking")
+		oldThinking := s.cfg.Thinking
+		s.cfg.Thinking = norm
+		forkRes, err := s.forkAndRestart(res.OutDir, newSession, "")
+		if err != nil {
+			s.cfg.Thinking = oldThinking
+			fmt.Fprintf(s.cfg.ErrOut, "[thinking] error: %v\n", err)
+			return true, nil
+		}
+		fmt.Fprintf(s.cfg.Out, "[thinking] level=%s session=%s fingerprint=%s\n", norm, forkRes.SessionID, forkRes.ProfileFingerprint)
 	default:
 		fmt.Fprintf(s.cfg.ErrOut, "[chat] unknown command %q (type /help)\n", line)
 	}
@@ -272,21 +300,30 @@ func printSessions(out io.Writer, currentSessionDir string) {
 		fmt.Fprintf(out, "[sessions] none in %s\n", root)
 		return
 	}
-	fmt.Fprintf(out, "[sessions] root=%s\n", root)
-	for _, it := range items {
+	fmt.Fprintf(out, "[sessions] root=%s (switch with /resume <#|name>)\n", root)
+	for i, it := range items {
 		mark := " "
 		if absDir, _ := filepath.Abs(it.Path); absDir == curAbs {
 			mark = "*"
 		}
-		fmt.Fprintf(out, "  %s %s (%s)\n", mark, it.Name, it.ModTime.Format("2006-01-02 15:04:05"))
+		fmt.Fprintf(out, "  %s %s  [%d] (%s)\n", mark, it.Name, i+1, it.ModTime.Format("2006-01-02 15:04:05"))
 	}
 }
 
-func fallbackStr(v, def string) string {
-	if v != "" {
-		return v
+func (s *chatSession) currentThinkingLabel() string {
+	if prof, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
+		if r := prof.Manifest.Options.Reasoning; r != nil && r.Enabled {
+			if r.Effort != "" {
+				return r.Effort
+			}
+			return "on"
+		}
+		return "off"
 	}
-	return def
+	if strings.TrimSpace(s.cfg.Thinking) != "" {
+		return strings.ToLower(strings.TrimSpace(s.cfg.Thinking))
+	}
+	return "off"
 }
 
 func formatToolCallSummary(c trace.Block) string {

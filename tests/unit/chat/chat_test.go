@@ -249,6 +249,7 @@ func TestCoverageChatSlashCommands(t *testing.T) {
 		"/checkout root",
 		"/fork only-one-arg",
 		"/split",
+		"/verify",
 		"/quit",
 	}, "\n") + "\n")
 
@@ -270,11 +271,14 @@ func TestCoverageChatSlashCommands(t *testing.T) {
 			t.Fatalf("missing %q in chat output:\n%s", want, gotOut)
 		}
 	}
-	if strings.Contains(gotOut, "/split") {
-		t.Fatalf("removed /split must not appear in /help output:\n%s", gotOut)
+	if strings.Contains(gotOut, "/split") || strings.Contains(gotOut, "/verify") {
+		t.Fatalf("removed /split and /verify must not appear in /help output:\n%s", gotOut)
 	}
-	if !strings.Contains(errOut.String(), "[compact] first_kept_id=") || !strings.Contains(errOut.String(), `unknown command "/split"`) {
-		t.Fatalf("expected compact ack and unknown /split on stderr, got %q", errOut.String())
+	if !strings.Contains(gotOut, "/quit, /exit") {
+		t.Fatalf("/help must document /exit alias:\n%s", gotOut)
+	}
+	if !strings.Contains(errOut.String(), "[compact] first_kept_id=") || !strings.Contains(errOut.String(), `unknown command "/split"`) || !strings.Contains(errOut.String(), `unknown command "/verify"`) {
+		t.Fatalf("expected compact ack and unknown /split & /verify on stderr, got %q", errOut.String())
 	}
 }
 
@@ -386,7 +390,7 @@ func TestChatUX_SlashCommandValidationAndRecovery(t *testing.T) {
 
 	profDir := testutil.WriteCLITestProfile(t, srv.URL)
 	var out, errOut bytes.Buffer
-	in := strings.NewReader("/checkout\n/fork\n/hlep\n/checkout nonexistent-id\n//escaped\n/quit\n")
+	in := strings.NewReader("/checkout\n/fork too-many-args-here\n/hlep\n/checkout nonexistent-id\n//escaped\n/quit\n")
 	err := cli.RunChat(cli.ChatConfig{
 		BinaryPath: bin,
 		ProfileDir: profDir,
@@ -405,7 +409,7 @@ func TestChatUX_SlashCommandValidationAndRecovery(t *testing.T) {
 		t.Fatalf("expected //escaped to unescape to /escaped, got: %s", seenPrompts[0])
 	}
 	if !strings.Contains(out.String(), "[chat] usage: /checkout") || !strings.Contains(out.String(), "[chat] usage: /fork") {
-		t.Fatalf("expected usage hints for bare /checkout and /fork, out=%q", out.String())
+		t.Fatalf("expected usage hints for bare /checkout and invalid /fork, out=%q", out.String())
 	}
 	if !strings.Contains(errOut.String(), `[chat] unknown command "/hlep"`) {
 		t.Fatalf("expected unknown command hint, err=%q", errOut.String())
