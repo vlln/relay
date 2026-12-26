@@ -183,6 +183,12 @@ func (s *ptySession) waitAndDrain(ctx context.Context, idleWait, maxWait time.Du
 		if len(chunk) == 0 {
 			return false
 		}
+		if dropped > 0 && len(accRaw) > 0 {
+			// Bytes were dropped between accRaw and chunk; drop the discontinuous pre-gap prefix
+			// so an incomplete trailing UTF-8 lead byte in accRaw is never glued onto chunk.
+			accDropped += len(accRaw)
+			accRaw = nil
+		}
 		var excess int
 		accRaw, excess = appendBounded(accRaw, chunk, s.maxBuf)
 		accDropped += excess
