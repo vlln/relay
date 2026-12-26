@@ -58,6 +58,7 @@ type acpServer struct {
 	relayBin      string
 	daemonSocket  string
 	mcpBin        string
+	mcpPrefixArgs []string
 	profileDir    string
 	modelSpec     string
 	thinking      string
@@ -324,14 +325,30 @@ func (s *acpServer) handleInitialize(id, params json.RawMessage) {
 
 func defaultRelayBin() string {
 	if exe, err := os.Executable(); err == nil && exe != "" {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+			exe = resolved
+		}
 		base := strings.TrimSuffix(filepath.Base(exe), ".exe")
-		if base == "relay" || strings.HasPrefix(base, "relay-") {
-			if base == "relay" {
-				return exe
-			}
+		// A standalone relay-acp binary is not the chat/rpc CLI; only use self as
+		// the relay CLI when the executable is a full relay multicall binary.
+		if base != "relay-acp" && !strings.HasPrefix(base, "relay-tool-") {
+			return exe
 		}
 	}
 	return "relay"
+}
+
+func defaultMCPCommand(flagVal string) (string, []string) {
+	if v := strings.TrimSpace(flagVal); v != "" {
+		return v, nil
+	}
+	if envMCP := strings.TrimSpace(os.Getenv("RELAY_MCP")); envMCP != "" {
+		return envMCP, nil
+	}
+	if selfBin, prefix, ok := runtime.SelfExtCommand("relay-mcp"); ok {
+		return selfBin, prefix
+	}
+	return runtime.FindExtBinary("", "relay-mcp"), nil
 }
 
 func defaultACPSessionsDir() string {
@@ -354,7 +371,7 @@ func Main() {
 func Run(args []string) error {
 	fs := flag.NewFlagSet("acp", flag.ContinueOnError)
 	relayBin := fs.String("relay", defaultRelayBin(), "path to relay binary")
-	mcpBin := fs.String("mcp-bin", runtime.FindExtBinary("RELAY_MCP", "relay-mcp"), "optional path to relay-mcp binary for ACP session mcpServers")
+	mcpBin := fs.String("mcp-bin", "", "optional path to external relay-mcp binary (defaults to bundled relay-mcp or $RELAY_MCP)")
 	profileDir := fs.String("profile", "", "optional frozen EffectiveProfile directory (auto-compiled per session cwd if omitted)")
 	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
 	thinking := fs.String("thinking", "", "optional reasoning/thinking level for zero-config mode (off, low, medium, high)")
@@ -380,8 +397,9 @@ func Run(args []string) error {
 	}
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())
+	resolvedMCPBin, mcpPrefixArgs := defaultMCPCommand(*mcpBin)
 	srv := &acpServer{
-		ctx: srvCtx, relayBin: *relayBin, daemonSocket: *daemonSock, mcpBin: *mcpBin, profileDir: *profileDir, modelSpec: *modelSpec, thinking: *thinking,
+		ctx: srvCtx, relayBin: *relayBin, daemonSocket: *daemonSock, mcpBin: resolvedMCPBin, mcpPrefixArgs: mcpPrefixArgs, profileDir: *profileDir, modelSpec: *modelSpec, thinking: *thinking,
 		toolSets: toolSets, sessionsDir: *sessionsDir,
 		toolsCfg: *toolsCfg, autoApprove: *autoApprove, toolTimeout: *toolTimeout, cancelGrace: *cancelGrace,
 		pending: make(map[string]chan jsonRPCMsg), sessions: make(map[string]*acpSession),

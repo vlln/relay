@@ -857,11 +857,17 @@ func startCompactOperator(threshold, keepSteps int) *compactOperator {
 	if threshold <= 0 {
 		return nil
 	}
-	bin := runtime.FindExtBinary("RELAY_COMPACT", "relay-compact")
-	if bin == "" {
+	compactArgs := []string{"--threshold", fmt.Sprintf("%d", threshold), "--keep-steps", fmt.Sprintf("%d", keepSteps)}
+	var cmd *exec.Cmd
+	if override := strings.TrimSpace(os.Getenv("RELAY_COMPACT")); override != "" {
+		cmd = exec.Command(override, compactArgs...)
+	} else if selfBin, prefix, ok := runtime.SelfExtCommand("relay-compact"); ok {
+		cmd = exec.Command(selfBin, append(append([]string{}, prefix...), compactArgs...)...)
+	} else if bin := runtime.FindExtBinary("", "relay-compact"); bin != "" {
+		cmd = exec.Command(bin, compactArgs...)
+	} else {
 		return nil
 	}
-	cmd := exec.Command(bin, "--threshold", fmt.Sprintf("%d", threshold), "--keep-steps", fmt.Sprintf("%d", keepSteps))
 	procutil.SetGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -41,7 +41,11 @@ func (s *acpServer) attachMCPServers(reg *runtime.Registry, cwd string, mcpServe
 		} else {
 			continue
 		}
-		listCmd := exec.Command(s.mcpBin, append([]string{"--list-tools"}, bridgeArgs...)...)
+		listArgs := make([]string, 0, len(s.mcpPrefixArgs)+1+len(bridgeArgs))
+		listArgs = append(listArgs, s.mcpPrefixArgs...)
+		listArgs = append(listArgs, "--list-tools")
+		listArgs = append(listArgs, bridgeArgs...)
+		listCmd := exec.Command(s.mcpBin, listArgs...)
 		envMap := make(map[string]string)
 		if len(ms.Env) > 0 {
 			listCmd.Env = os.Environ()
@@ -63,8 +67,9 @@ func (s *acpServer) attachMCPServers(reg *runtime.Registry, cwd string, mcpServe
 			toolNames = append(toolNames, d.Name)
 			discovered = append(discovered, d)
 		}
+		toolArgs := append(append([]string{}, s.mcpPrefixArgs...), bridgeArgs...)
 		reg.RegisterExternal("", runtime.ExternalToolConfig{
-			Name: ms.Name, Command: s.mcpBin, Args: bridgeArgs, Env: envMap,
+			Name: ms.Name, Command: s.mcpBin, Args: toolArgs, Env: envMap,
 			TimeoutMs: int(s.toolTimeout.Milliseconds()), CancelGraceMs: int(s.cancelGrace.Milliseconds()), Tools: toolNames,
 		})
 	}

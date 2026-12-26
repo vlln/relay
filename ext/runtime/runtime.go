@@ -33,9 +33,9 @@ func FormatControlEvent(event, toolName, body string) string {
 
 // Registry holds in-process handlers and external resident-jsonl tool processes.
 type Registry struct {
-	mu       sync.RWMutex
-	handlers map[string]Handler
-	procs    []*residentProcess
+	mu           sync.RWMutex
+	handlers     map[string]Handler
+	procs        []*residentProcess
 	daemonSocket string
 }
 
@@ -147,14 +147,21 @@ func (r *Registry) registerToolBinary(setName, envKey, binName string, defaultTi
 	if defaultTimeout <= 0 {
 		defaultTimeout = fallback
 	}
-	bin := FindExtBinary(envKey, binName)
-	if bin == "" {
-		if exe, err := os.Executable(); err == nil && strings.TrimSuffix(filepath.Base(exe), ".exe") == "relay" {
-			bin = exe
-			args = append([]string{"_ext", binName}, args...)
-		} else {
-			return
-		}
+	var bin string
+	var cmdArgs []string
+	if override := strings.TrimSpace(os.Getenv(envKey)); override != "" {
+		bin = override
+		cmdArgs = append(cmdArgs, args...)
+	} else if selfBin, prefix, ok := SelfExtCommand(binName); ok {
+		bin = selfBin
+		cmdArgs = append(cmdArgs, prefix...)
+		cmdArgs = append(cmdArgs, args...)
+	} else if p := FindExtBinary("", binName); p != "" {
+		// -tags no_ext builds have no bundled applets and use PATH tools.
+		bin = p
+		cmdArgs = append(cmdArgs, args...)
+	} else {
+		return
 	}
 	decls, err := toolschema.Set(setName)
 	if err != nil {
@@ -167,7 +174,7 @@ func (r *Registry) registerToolBinary(setName, envKey, binName string, defaultTi
 	r.RegisterExternal("", ExternalToolConfig{
 		Name:      setName,
 		Command:   bin,
-		Args:      args,
+		Args:      cmdArgs,
 		TimeoutMs: int(defaultTimeout.Milliseconds()) + 5000,
 		Tools:     tools,
 	})
@@ -228,18 +235,36 @@ func (r *Registry) RegisterDefaultSubagent(defaultTimeout time.Duration, profile
 	r.registerToolBinary("subagent", "RELAY_TOOL_SUBAGENT", "relay-tool-subagent", defaultTimeout, 120*time.Second, args...)
 }
 
+// SelfExtCommand returns the current executable plus the `_ext <applet>` argument
+// prefix when this process is a full relay multicall binary (!no_ext builds, excluding
+// Go .test binaries and standalone relay-tool-*/relay-acp wrappers). It does not
+// depend on a specific executable name (renamed binaries work), install directory,
+// working directory, or PATH.
+func SelfExtCommand(binName string) (string, []string, bool) {
+	if !embeddedApplets {
+		return "", nil, false
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return "", nil, false
+	}
+	base := strings.TrimSuffix(filepath.Base(exe), ".exe")
+	// Go test binaries and standalone applet wrappers do not host the multicall
+	// dispatcher under arbitrary subcommands; only full relay CLI executables do.
+	if strings.HasSuffix(base, ".test") || base == "relay-acp" || base == "relay-compact" ||
+		base == "relay-mcp" || strings.HasPrefix(base, "relay-tool-") {
+		return "", nil, false
+	}
+	return exe, []string{"_ext", binName}, true
+}
+
+// FindExtBinary resolves an external tool binary for explicit overrides and
+// -tags no_ext builds: it checks envKey first and otherwise searches PATH only.
+// It deliberately never searches CWD-relative ./bin directories (which would let
+// an untrusted repo's ./bin hijack built-in tool execution).
 func FindExtBinary(envKey, name string) string {
-	if bin := os.Getenv(envKey); bin != "" {
+	if bin := strings.TrimSpace(os.Getenv(envKey)); bin != "" {
 		return bin
-	}
-	if exe, err := os.Executable(); err == nil {
-		cand := filepath.Join(filepath.Dir(exe), name)
-		if _, err := os.Stat(cand); err == nil {
-			return cand
-		}
-	}
-	if _, err := os.Stat(filepath.Join("bin", name)); err == nil {
-		return filepath.Join("bin", name)
 	}
 	if p, err := exec.LookPath(name); err == nil {
 		return p

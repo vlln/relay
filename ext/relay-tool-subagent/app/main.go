@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -73,6 +74,25 @@ func isValidThinkingLevel(s string) bool {
 	}
 }
 
+// selfRelayBinary resolves the relay multicall executable for this process without
+// consulting PATH (which could point to an unrelated relay installation). When the
+// process is a standalone relay-tool-* wrapper or a Go test binary, returns "".
+func selfRelayBinary() string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil && resolved != "" {
+		exe = resolved
+	}
+	base := strings.TrimSuffix(filepath.Base(exe), ".exe")
+	if base == "relay-acp" || base == "relay-compact" || base == "relay-mcp" ||
+		strings.HasPrefix(base, "relay-tool-") || strings.HasSuffix(base, ".test") {
+		return ""
+	}
+	return exe
+}
+
 func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir, daemonSock string, maxDepth int, input map[string]any, onProgress func(string)) (string, bool) {
 	depth := 0
 	if raw := strings.TrimSpace(os.Getenv("RELAY_SUBAGENT_DEPTH")); raw != "" {
@@ -115,10 +135,9 @@ func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir, 
 	}
 	bin := strings.TrimSpace(relayBin)
 	if bin == "" {
-		if p, err := exec.LookPath("relay"); err == nil {
-			bin = p
-		} else {
-			return "relay binary not found for subagent", true
+		bin = selfRelayBinary()
+		if bin == "" {
+			return "relay binary not found for subagent (pass --relay explicitly)", true
 		}
 	}
 
