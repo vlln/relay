@@ -70,14 +70,14 @@ func canonicalText(idx int, seed uint64) (kind string, text string, callID strin
 }
 
 func writeCanonicalRelaySession(dir string, n int, seed uint64, tail int, compacted bool) (int64, string, error) {
+	initLog, err := store.OpenOrCreate(dir, "bench-relay", "sha256:bench")
+	if err != nil {
+		return 0, "", err
+	}
+	if err := initLog.Close(); err != nil {
+		return 0, "", err
+	}
 	recDir := filepath.Join(dir, "records")
-	if err := os.MkdirAll(recDir, 0o755); err != nil {
-		return 0, "", err
-	}
-	manifest := `{"type":"session","version":3,"id":"bench-relay","ts":"2026-12-19T00:00:00Z","profile_fingerprint":"sha256:bench","branches":{"main":{"parent_branch":null,"parent_record_id":null,"created_at":"2026-12-19T00:00:00Z"}},"head":{"branch":"main"}}`
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(manifest), 0o644); err != nil {
-		return 0, "", err
-	}
 	logPath := filepath.Join(recDir, "main.jsonl")
 	f, err := os.Create(logPath)
 	if err != nil {

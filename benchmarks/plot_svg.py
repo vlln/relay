@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EVIDENCE = ROOT / "benchmarks" / "evidence" / "latest.json"
+RELAY_HEAD_EVIDENCE = ROOT / "benchmarks" / "evidence" / "relay-head-latest.json"
 JCODE_PSS_EVIDENCE = ROOT / "benchmarks" / "evidence" / "jcode-and-pss-latest.json"
 DSH_MICRO_EVIDENCE = ROOT / "benchmarks" / "evidence" / "dsh-micro-latest.json"
 OUT_DIR = ROOT / "docs" / "assets"
@@ -55,24 +56,45 @@ def fmt_sci(v: float, unit: str, prefix: str = "") -> str:
     return f"{prefix}{mant:.1f}×10{sup(exp)} {unit}"
 
 
-def render_summary_matrix(data: dict, jpss: dict, dsh_micro: dict) -> str:
-    """Render 3x2 orthogonal performance matrix across 5 harnesses in scientific notation."""
+def fmt_mib(v: float, prefix: str = "") -> str:
+    if v >= 100:
+        return f"{prefix}{v:.0f} MiB"
+    if v >= 1:
+        return f"{prefix}{v:.1f} MiB"
+    return f"{prefix}{v:.2f} MiB"
+
+
+def fmt_ms_plain(v: float, prefix: str = "") -> str:
+    if v >= 100:
+        return f"{prefix}{v:.0f} ms"
+    if v >= 1:
+        return f"{prefix}{v:.1f} ms"
+    return f"{prefix}{v:.2f} ms"
+
+
+def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict) -> str:
+    """Render 3x2 orthogonal performance matrix across 5 harnesses.
+
+    Uses human-readable units for compact ranges and scientific notation for
+    multi-order-of-magnitude panels (10^6 cold disk open and fork disk delta).
+    """
     w, h = 880, 368
     card_w, card_h = 268, 148
     gap_x, gap_y = 18, 16
     x0_start, y0_start = 20, 40
 
-    # Extract verified metrics dynamically from evidence files.
     t_data = data["targets"]
+    r_data = rhead["targets"]["relay"]
+
     install_mib = {
-        "relay": float(t_data["relay"]["footprint"]["total_with_runtime_bytes"]) / (1024 * 1024),
+        "relay": float(r_data["footprint"]["total_with_runtime_bytes"]) / (1024 * 1024),
         "jcode": float(jpss["jcode"]["binary_bytes"]) / (1024 * 1024),
         "fx": float(t_data["fx"]["footprint"]["total_with_runtime_bytes"]) / (1024 * 1024),
         "dsh": float(t_data["dsh"]["footprint"]["total_with_runtime_bytes"]) / (1024 * 1024),
         "pi": float(t_data["pi"]["footprint"]["total_with_runtime_bytes"]) / (1024 * 1024),
     }
     cli_ms = {
-        "relay": float(t_data["relay"]["cli_startup"]["version"]["latency"]["p50"]),
+        "relay": float(r_data["cli_startup"]["version"]["latency"]["p50"]),
         "jcode": float(jpss["jcode"]["cli_version"]["p50"]),
         "fx": float(t_data["fx"]["cli_startup"]["version"]["latency"]["p50"]),
         "dsh": float(t_data["dsh"]["cli_startup"]["version"]["latency"]["p50"]),
@@ -93,7 +115,7 @@ def render_summary_matrix(data: dict, jpss: dict, dsh_micro: dict) -> str:
         "pi": ram_1_mib["pi"],
     }
     open_1m_ms = {
-        "relay": float(t_data["relay"]["session_scaling"]["scales"]["1000000"]["cold_open_fadvise_evicted"]["p50"]),
+        "relay": float(r_data["session_scaling"]["scales"]["1000000"]["cold_open_fadvise_evicted"]["p50"]),
         "fx": float(t_data["fx"]["session_scaling"]["scales"]["1000000"]["cli_sessions_list"]["latency"]["p50"]),
         "dsh": float(t_data["dsh"]["session_scaling"]["scales"]["1000000"]["cold_open_fadvise_evicted"]["p50"]),
         "jcode": float(jpss["jcode"]["scaling_and_fork"]["1000000"]["cold_open_ms"]),
@@ -106,7 +128,7 @@ def render_summary_matrix(data: dict, jpss: dict, dsh_micro: dict) -> str:
         if row["compression"] == "none" and row["n"] == 100000
     )
     fork_100k_b = {
-        "relay": float(t_data["relay"]["session_scaling"]["scales"]["100000"]["branch_zero_copy"]["delta_bytes"]),
+        "relay": float(r_data["session_scaling"]["scales"]["100000"]["branch_zero_copy"]["delta_bytes"]),
         "fx": 18893989.0,  # REPORT.md Section 7 native `fx session fork` at N=10^5
         "jcode": float(jpss["jcode"]["scaling_and_fork"]["100000"]["fork_delta_bytes"]),
         "dsh": dsh_fork_100k,
@@ -122,16 +144,15 @@ def render_summary_matrix(data: dict, jpss: dict, dsh_micro: dict) -> str:
     ]
 
     panels = [
-        # (title, values_dict, unit, lo_log, hi_log, timeout_ids)
-        ("Install size (MiB, log)", install_mib, "MiB", math.log10(1.0), math.log10(2000.0), set()),
-        ("CLI --version (ms, log)", cli_ms, "ms", math.log10(0.1), math.log10(2000.0), set()),
-        ("1-session RAM (MiB, log)", ram_1_mib, "MiB", math.log10(1.0), math.log10(500.0), set()),
-        ("RAM / extra session (MiB, log)", ram_extra_mib, "MiB", math.log10(0.1), math.log10(500.0), set()),
-        ("10⁶ cold disk open (ms, log)", open_1m_ms, "ms", math.log10(0.1), math.log10(100000.0), {"pi"}),
-        ("Fork disk delta @ 10⁵ (B, log)", fork_100k_b, "B", math.log10(100.0), math.log10(100000000.0), set()),
+        # (title, values_dict, formatter, lo_log, hi_log, timeout_ids)
+        ("Install size (MiB, log)", install_mib, fmt_mib, math.log10(1.0), math.log10(2000.0), set()),
+        ("CLI --version (ms, log)", cli_ms, fmt_ms_plain, math.log10(0.1), math.log10(2000.0), set()),
+        ("1-session RAM (MiB, log)", ram_1_mib, fmt_mib, math.log10(1.0), math.log10(500.0), set()),
+        ("RAM / extra session (MiB, log)", ram_extra_mib, fmt_mib, math.log10(0.1), math.log10(500.0), set()),
+        ("10⁶ cold disk open (ms, log)", open_1m_ms, lambda v, p="": fmt_sci(v, "ms", p), math.log10(0.1), math.log10(100000.0), {"pi"}),
+        ("Fork disk delta @ 10⁵ (B, log)", fork_100k_b, lambda v, p="": fmt_sci(v, "B", p), math.log10(100.0), math.log10(100000000.0), set()),
     ]
 
-    # Pixel-notched Redstone frame path matching repo assets
     frame_d = (
         f"M7 1H{w-7}V3H{w-3}V5H{w-1}V{h-5}H{w-3}V{h-3}H{w-7}V{h-1}"
         f"H7V{h-3}H3V{h-5}H1V5H3V3H7Z"
@@ -141,10 +162,10 @@ def render_summary_matrix(data: dict, jpss: dict, dsh_micro: dict) -> str:
         f'  <g font-family="{SANS}">',
         f'  <path d="{frame_d}" fill="{C_FRAME_BG}" stroke="{C_FRAME_STROKE}" stroke-width="2" stroke-linejoin="miter"/>',
         f'  <text x="20" y="26" font-size="13" font-weight="800" fill="{C_TEXT}">relay vs. jcode · fx · dsh · pi</text>',
-        f'  <text x="{w-20}" y="25" text-anchor="end" font-family="{MONO}" font-size="10" fill="{C_MUTED}">3×2 matrix · scientific notation · lower is better</text>',
+        f'  <text x="{w-20}" y="25" text-anchor="end" font-family="{MONO}" font-size="10" fill="{C_MUTED}">3×2 matrix · log scale · lower is better</text>',
     ]
 
-    for idx, (title, vals, unit, lo, hi, timeout_ids) in enumerate(panels):
+    for idx, (title, vals, formatter, lo, hi, timeout_ids) in enumerate(panels):
         row = idx // 3
         col = idx % 3
         cx = x0_start + col * (card_w + gap_x)
@@ -169,7 +190,7 @@ def render_summary_matrix(data: dict, jpss: dict, dsh_micro: dict) -> str:
             is_relay = tid == "relay"
             lbl_fill = C_RED if is_relay else C_SUBTEXT
             lbl_weight = "700" if is_relay else "600"
-            val_str = fmt_sci(val, unit, prefix=">" if is_to else "")
+            val_str = formatter(val, ">" if is_to else "")
 
             lines.append(f'  <text x="{cx+44}" y="{by+9.5:.1f}" text-anchor="end" font-family="{MONO}" font-size="10.5" font-weight="{lbl_weight}" fill="{lbl_fill}">{escape(tlabel)}</text>')
             lines.append(f'  <rect x="{track_x}" y="{by}" width="{track_w:.1f}" height="{bh}" rx="0" fill="{C_TRACK}"/>')
@@ -182,7 +203,7 @@ def render_summary_matrix(data: dict, jpss: dict, dsh_micro: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_scaling(data: dict, jpss: dict) -> str:
+def render_scaling(data: dict, rhead: dict, jpss: dict) -> str:
     w, h = 760, 326
     ml, mr, mt, mb = 72, 186, 28, 42
     pw, ph = w - ml - mr, h - mt - mb
@@ -215,9 +236,9 @@ def render_scaling(data: dict, jpss: dict) -> str:
         lines.append(f'  <text x="{xx:.1f}" y="{mt+ph+18}" text-anchor="middle" font-family="{MONO}" font-size="10.5" fill="{C_MUTED}">{label}</text>')
     lines.append(f'  <text x="{ml + pw/2:.1f}" y="{h-10}" text-anchor="middle" font-family="{SANS}" font-size="11" fill="{C_MUTED}">Events (log)</text>')
 
-    def extract(target: str, bucket: str, metric: str) -> list[tuple[int, float]]:
+    def extract(src_root: dict, target: str, bucket: str, metric: str) -> list[tuple[int, float]]:
         pts = []
-        src = data["targets"][target]["session_scaling"].get(bucket, {})
+        src = src_root["targets"][target]["session_scaling"].get(bucket, {})
         for n in scales:
             row = src.get(str(n))
             if row and row.get("status") == "ok" and isinstance(row.get(metric), dict):
@@ -232,12 +253,12 @@ def render_scaling(data: dict, jpss: dict) -> str:
     ]
 
     series = [
-        ("relay (tail=50)", extract("relay", "scales", "cold_open_fadvise_evicted"), C_RED, False, 2.8),
-        ("relay (full)", extract("relay", "uncompacted_scales", "cold_open_fadvise_evicted"), C_RED, True, 1.8),
-        ("fx sessions", extract("fx", "scales", "cli_sessions_list"), C_EMERALD, False, 2.0),
-        ("dsh (zstd)", extract("dsh", "scales", "cold_open_fadvise_evicted"), C_AMBER, False, 2.0),
+        ("relay (tail=50)", extract(rhead, "relay", "scales", "cold_open_fadvise_evicted"), C_RED, False, 2.8),
+        ("relay (full)", extract(rhead, "relay", "uncompacted_scales", "cold_open_fadvise_evicted"), C_RED, True, 1.8),
+        ("fx sessions", extract(data, "fx", "scales", "cli_sessions_list"), C_EMERALD, False, 2.0),
+        ("dsh (zstd)", extract(data, "dsh", "scales", "cold_open_fadvise_evicted"), C_AMBER, False, 2.0),
         ("jcode (full)", jcode_pts, C_PURPLE, False, 2.0),
-        ("pi (tail=50)", extract("pi", "scales", "cold_open_fadvise_evicted"), C_LAPIS, False, 2.0),
+        ("pi (tail=50)", extract(data, "pi", "scales", "cold_open_fadvise_evicted"), C_LAPIS, False, 2.0),
     ]
 
     for _, pts, color, dashed, sw in series:
@@ -256,7 +277,6 @@ def render_scaling(data: dict, jpss: dict) -> str:
         lines.append(f'  <line x1="{px(100000):.1f}" y1="{py(p5):.1f}" x2="{px(1000000):.1f}" y2="{py(40000):.1f}" stroke="{C_LAPIS}" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.7"/>')
         lines.append(f'  <text x="{px(1000000)-8:.1f}" y="{py(40000)+10:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.5" font-weight="700" fill="{C_LAPIS}">&gt;6.0×10⁴ ms (TO)</text>')
 
-    # Compact legend with scientific notation endpoints
     lx, ly = ml + pw + 18, mt + 20
     for label, pts, color, dashed, sw in series:
         if not pts:
@@ -275,11 +295,12 @@ def render_scaling(data: dict, jpss: dict) -> str:
 
 def main() -> None:
     data = json.loads(EVIDENCE.read_text(encoding="utf-8"))
+    rhead = json.loads(RELAY_HEAD_EVIDENCE.read_text(encoding="utf-8"))
     jpss = json.loads(JCODE_PSS_EVIDENCE.read_text(encoding="utf-8"))
     dsh_micro = json.loads(DSH_MICRO_EVIDENCE.read_text(encoding="utf-8"))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "bench-summary.svg").write_text(render_summary_matrix(data, jpss, dsh_micro), encoding="utf-8")
-    (OUT_DIR / "bench-scaling.svg").write_text(render_scaling(data, jpss), encoding="utf-8")
+    (OUT_DIR / "bench-summary.svg").write_text(render_summary_matrix(data, rhead, jpss, dsh_micro), encoding="utf-8")
+    (OUT_DIR / "bench-scaling.svg").write_text(render_scaling(data, rhead, jpss), encoding="utf-8")
     print(f"[plot_svg] wrote {OUT_DIR / 'bench-summary.svg'}")
     print(f"[plot_svg] wrote {OUT_DIR / 'bench-scaling.svg'}")
 

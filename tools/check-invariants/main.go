@@ -254,7 +254,7 @@ func checkSVGAssets() error {
 		f.Close()
 	}
 
-	for _, evPath := range []string{"benchmarks/evidence/latest.json", "benchmarks/evidence/jcode-and-pss-latest.json"} {
+	for _, evPath := range []string{"benchmarks/evidence/latest.json", "benchmarks/evidence/relay-head-latest.json", "benchmarks/evidence/jcode-and-pss-latest.json"} {
 		evInfo, err := os.Stat(evPath)
 		if err != nil {
 			continue
