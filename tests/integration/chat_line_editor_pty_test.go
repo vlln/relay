@@ -583,7 +583,7 @@ func TestChatLineEditorApprovalAndWrappedCJKLine(t *testing.T) {
 
 func TestChatStaticBrandTitleOnTTY(t *testing.T) {
 	h := startPTYChat(t)
-	const wantSeq = "\x1b]2;⚡ Relay — repo\x1b\\"
+	const wantSeq = "\x1b]2;» relay — repo\x1b\\"
 	h.waitFor(func(s *vtScreen) bool {
 		return strings.Contains(s.raw.String(), wantSeq)
 	}, 5*time.Second)

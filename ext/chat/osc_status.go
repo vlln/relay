@@ -45,7 +45,7 @@ func (s *chatSession) setupWindowTitle() {
 	if os.Getenv("TERM") == "dumb" || !isTTYWriter(s.cfg.Out) {
 		return
 	}
-	title := "\u26a1 Relay"
+	title := "» relay"
 	if dir := s.projectDirName(); dir != "" {
 		title += " — " + dir
 	}
