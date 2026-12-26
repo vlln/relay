@@ -36,30 +36,20 @@ func emitOSCStatus(out io.Writer, state, kind, msg string) {
 
 func (s *chatSession) reportStatus(state, kind, msg string) {
 	emitOSCStatus(s.cfg.Out, state, kind, msg)
-	if s.titleActive {
-		emitWindowTitle(s.cfg.Out, state, s.projectDirName())
-	}
 }
 
-// setupWindowTitle pushes the terminal's title stack before emitting branded
-// tab/window titles so exit restores the exact prior title via XTWINOPS pop.
+// setupWindowTitle sets a single static brand title on interactive TTY entry.
+// No state-dependent glyph changes and no XTWINOPS stack manipulation; the
+// user's shell precmd reclaims its own title when chat exits.
 func (s *chatSession) setupWindowTitle() {
-	if os.Getenv("RELAY_TITLE") == "0" || os.Getenv("TERM") == "dumb" || !isTTYWriter(s.cfg.Out) {
+	if os.Getenv("TERM") == "dumb" || !isTTYWriter(s.cfg.Out) {
 		return
 	}
-	_, _ = io.WriteString(s.cfg.Out, "\x1b[22;2t")
-	s.titleActive = true
-	baseRestore := s.restoreTTYFn
-	s.restoreTTYFn = func() {
-		if baseRestore != nil {
-			baseRestore()
-		}
-		if s.titleActive {
-			_, _ = io.WriteString(s.cfg.Out, "\x1b[23;2t")
-			s.titleActive = false
-		}
+	title := "\u26a1 Relay"
+	if dir := s.projectDirName(); dir != "" {
+		title += " — " + dir
 	}
-	emitWindowTitle(s.cfg.Out, "idle", s.projectDirName())
+	_, _ = io.WriteString(s.cfg.Out, "\x1b]2;"+title+"\x1b\\")
 }
 
 func (s *chatSession) projectDirName() string {
@@ -76,23 +66,6 @@ func (s *chatSession) projectDirName() string {
 		return ""
 	}
 	return sanitizeWindowTitleText(base)
-}
-
-func emitWindowTitle(out io.Writer, state, dirName string) {
-	icon := "⚡"
-	switch state {
-	case "working":
-		icon = "⠋"
-	case "blocked":
-		icon = "⏸"
-	case "error":
-		icon = "✗"
-	}
-	title := icon + " Relay"
-	if dirName = sanitizeWindowTitleText(dirName); dirName != "" {
-		title += " — " + dirName
-	}
-	_, _ = io.WriteString(out, "\x1b]2;"+title+"\x1b\\")
 }
 
 func sanitizeWindowTitleText(s string) string {

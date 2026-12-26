@@ -52,7 +52,6 @@ type ChatConfig struct {
 
 type chatSession struct {
 	isTTY        bool
-	titleActive  bool
 	lineEd       *lineEditor
 	cfg          ChatConfig
 	keepLast     int

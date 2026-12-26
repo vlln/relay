@@ -581,40 +581,30 @@ func TestChatLineEditorApprovalAndWrappedCJKLine(t *testing.T) {
 	h.t.Fatalf("timed out waiting for post-approval model request")
 }
 
-func TestChatWindowTitleIconSetAndRestored(t *testing.T) {
+func TestChatStaticBrandTitleOnTTY(t *testing.T) {
 	h := startPTYChat(t)
+	const wantSeq = "\x1b]2;⚡ Relay — repo\x1b\\"
 	h.waitFor(func(s *vtScreen) bool {
-		return strings.Contains(s.raw.String(), "\x1b[22;2t") &&
-			strings.Contains(s.raw.String(), "\x1b]2;⚡ Relay — repo\x1b\\")
+		return strings.Contains(s.raw.String(), wantSeq)
 	}, 5*time.Second)
 
 	h.send("hi\r")
 	if got := h.nextUserText(10 * time.Second); got != "hi" {
-		t.Fatalf("model received %q, want hi", got)
+		h.t.Fatalf("model received %q, want hi", got)
 	}
 	h.waitFor(func(s *vtScreen) bool {
-		return strings.Contains(s.raw.String(), "\x1b]2;⠋ Relay — repo\x1b\\")
+		return strings.Contains(s.snapshot(), "ok")
 	}, 5*time.Second)
-
 	h.quitCleanly()
+
 	h.mu.Lock()
 	raw := h.screen.raw.String()
 	h.mu.Unlock()
-	popIdx := strings.LastIndex(raw, "\x1b[23;2t")
-	lastTitleIdx := strings.LastIndex(raw, "\x1b]2;")
-	if popIdx < 0 || popIdx < lastTitleIdx {
-		t.Fatalf("expected XTWINOPS title pop after last title set on exit (pop=%d, lastTitle=%d)", popIdx, lastTitleIdx)
+	if n := strings.Count(raw, wantSeq); n != 1 {
+		h.t.Fatalf("expected static brand title emitted exactly once, got %d", n)
 	}
-}
-
-func TestChatWindowTitleDisabledByEnv(t *testing.T) {
-	h := startPTYChatWithEnv(t, nil, []string{"RELAY_TITLE=0"})
-	h.quitCleanly()
-	h.mu.Lock()
-	raw := h.screen.raw.String()
-	h.mu.Unlock()
-	if strings.Contains(raw, "\x1b]2;") || strings.Contains(raw, "\x1b[22;2t") {
-		t.Fatalf("RELAY_TITLE=0 must suppress window title sequences, got raw containing title escapes")
+	if n := strings.Count(raw, "\x1b]2;"); n != 1 {
+		h.t.Fatalf("expected no state-dependent title rewrites, found %d OSC 2 sequences", n)
 	}
 }
 
