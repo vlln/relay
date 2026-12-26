@@ -36,6 +36,7 @@ type Registry struct {
 	mu       sync.RWMutex
 	handlers map[string]Handler
 	procs    []*residentProcess
+	daemonSocket string
 }
 
 func NewRegistry() *Registry {
@@ -112,6 +113,15 @@ func profileUsesPiToolset(profileDir string) bool {
 
 // RegisterDefaults registers all standard Layer 1 extension tools (shell, fs, pty, subagent, skills),
 // or relay-tool-pi when the profile declares the minimalist pi toolset (read, bash, edit, write).
+
+// SetDaemonSocket configures an optional relay serve Unix socket path forwarded
+// to child subagent processes so they share the daemon's HTTP/2 connection pool.
+func (r *Registry) SetDaemonSocket(sock string) {
+	r.mu.Lock()
+	r.daemonSocket = strings.TrimSpace(sock)
+	r.mu.Unlock()
+}
+
 func (r *Registry) RegisterDefaults(defaultTimeout time.Duration, profileDir, workDir, relayBin string) {
 	if profileUsesPiToolset(profileDir) {
 		r.RegisterDefaultPi(defaultTimeout, workDir)
@@ -208,6 +218,12 @@ func (r *Registry) RegisterDefaultSubagent(defaultTimeout time.Duration, profile
 	}
 	if relayBin != "" {
 		args = append(args, "--relay", relayBin)
+	}
+	r.mu.RLock()
+	dsock := r.daemonSocket
+	r.mu.RUnlock()
+	if dsock != "" {
+		args = append(args, "--daemon", dsock)
 	}
 	r.registerToolBinary("subagent", "RELAY_TOOL_SUBAGENT", "relay-tool-subagent", defaultTimeout, 120*time.Second, args...)
 }

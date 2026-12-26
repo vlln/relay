@@ -132,6 +132,8 @@ func Subagent() []Declaration {
 			"prompt", p("string", "Self-contained task prompt for the subagent"),
 			"profile", p("string", "Optional frozen EffectiveProfile directory (defaults to parent profile)"),
 			"work_dir", p("string", "Optional working directory (defaults to parent work_dir)"),
+			"model", p("string", "Optional model or <provider>/<model> override for lightweight or specialized sub-tasks"),
+			"thinking", p("string", "Optional reasoning level override: off, low, medium, or high"),
 		)},
 	}
 }

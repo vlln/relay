@@ -440,6 +440,7 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		hookRunner = nil
 	}
 	reg := runtime.NewRegistry()
+	reg.SetDaemonSocket(s.daemonSocket)
 	reg.RegisterDefaults(s.toolTimeout, baseProfileDir, cwd, s.relayBin)
 
 	// Reference to the session created below so client-FS handlers can record exact diffs.

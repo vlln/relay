@@ -151,6 +151,7 @@ func RunChat(cfg ChatConfig) error {
 		toolTimeout = 60 * time.Second
 	}
 	reg := runtime.NewRegistry()
+	reg.SetDaemonSocket(cfg.DaemonSocket)
 	reg.RegisterDefaults(toolTimeout, cfg.ProfileDir, cfg.WorkDir, cfg.BinaryPath)
 	if cfg.ToolsConfigPath != "" {
 		if err := reg.LoadExternalFile(cfg.ToolsConfigPath); err != nil {

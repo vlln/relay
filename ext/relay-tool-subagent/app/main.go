@@ -1,7 +1,8 @@
 // Command relay-tool-subagent provides isolated subagent delegation (`subagent` tool)
 // over Relay v3's Layer 1 `resident-jsonl` protocol.
-// It spawns an isolated `relay chat -p` child session with bounded recursion depth
-// and zero internal relay imports.
+// It spawns an isolated `relay chat -p` child session with bounded recursion depth,
+// real-time progress streaming, optional daemon pool reuse, optional model/thinking
+// overrides, and zero internal relay imports.
 package app
 
 import (
@@ -20,10 +21,24 @@ import (
 	"relay/ext/toolschema"
 )
 
+type progressWriter struct {
+	buf        bytes.Buffer
+	onProgress func(string)
+}
+
+func (w *progressWriter) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	if n > 0 && w.onProgress != nil {
+		w.onProgress(string(p[:n]))
+	}
+	return n, err
+}
+
 func Main() {
 	relayBin := flag.String("relay", "", "path to relay binary")
 	defaultProfile := flag.String("profile", "", "default frozen EffectiveProfile directory")
 	defaultWorkDir := flag.String("work-dir", ".", "default working directory")
+	daemonSock := flag.String("daemon", os.Getenv("RELAY_DAEMON"), "optional relay serve Unix socket path")
 	timeoutMs := flag.Int("timeout-ms", 120000, "default subagent timeout in milliseconds")
 	maxDepth := flag.Int("max-depth", 2, "maximum subagent nesting depth")
 	listTools := flag.Bool("list-tools", false, "print ToolDeclaration JSON array and exit")
@@ -39,17 +54,26 @@ func Main() {
 		timeout = 120 * time.Second
 	}
 
-	toolhost.Serve(true, func(ctx context.Context, name string, input map[string]any, _ func(string)) (string, bool) {
+	toolhost.Serve(true, func(ctx context.Context, name string, input map[string]any, onProgress func(string)) (string, bool) {
 		if name != "subagent" {
 			return fmt.Sprintf("unknown tool %q", name), true
 		}
 		cctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		return runSubagent(cctx, *relayBin, *defaultProfile, *defaultWorkDir, *maxDepth, input)
+		return runSubagent(cctx, *relayBin, *defaultProfile, *defaultWorkDir, strings.TrimSpace(*daemonSock), *maxDepth, input, onProgress)
 	})
 }
 
-func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir string, maxDepth int, input map[string]any) (string, bool) {
+func isValidThinkingLevel(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "off", "low", "medium", "high":
+		return true
+	default:
+		return false
+	}
+}
+
+func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir, daemonSock string, maxDepth int, input map[string]any, onProgress func(string)) (string, bool) {
 	depth := 0
 	if raw := strings.TrimSpace(os.Getenv("RELAY_SUBAGENT_DEPTH")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
@@ -64,13 +88,27 @@ func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir s
 	if prompt == "" {
 		return "prompt is required", true
 	}
-	prof := defaultProfile
-	if p, _ := input["profile"].(string); strings.TrimSpace(p) != "" {
-		prof = strings.TrimSpace(p)
+
+	explicitProfile, _ := input["profile"].(string)
+	explicitProfile = strings.TrimSpace(explicitProfile)
+	modelOverride, _ := input["model"].(string)
+	modelOverride = strings.TrimSpace(modelOverride)
+	thinkingOverride, _ := input["thinking"].(string)
+	thinkingOverride = strings.TrimSpace(thinkingOverride)
+
+	if thinkingOverride != "" && !isValidThinkingLevel(thinkingOverride) {
+		return fmt.Sprintf("invalid thinking level %q (must be off, low, medium, or high)", thinkingOverride), true
 	}
-	if prof == "" {
+
+	useZeroConfig := explicitProfile == "" && (modelOverride != "" || thinkingOverride != "")
+	prof := defaultProfile
+	if explicitProfile != "" {
+		prof = explicitProfile
+	}
+	if !useZeroConfig && prof == "" {
 		return "profile is required for subagent", true
 	}
+
 	wd := defaultWorkDir
 	if w, _ := input["work_dir"].(string); strings.TrimSpace(w) != "" {
 		wd = strings.TrimSpace(w)
@@ -90,12 +128,29 @@ func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir s
 	}
 	defer os.RemoveAll(sessDir)
 
-	cmd := exec.Command(bin, "chat", "--profile", prof, "--session", sessDir, "--cwd", wd, "-p", prompt)
+	args := []string{"chat", "--session", sessDir, "--cwd", wd}
+	if daemonSock != "" {
+		args = append(args, "--daemon", daemonSock)
+	}
+	if useZeroConfig {
+		if modelOverride != "" {
+			args = append(args, "--model", modelOverride)
+		}
+		if thinkingOverride != "" {
+			args = append(args, "--thinking", strings.ToLower(thinkingOverride))
+		}
+	} else {
+		args = append(args, "--profile", prof)
+	}
+	args = append(args, "-p", prompt)
+
+	cmd := exec.Command(bin, args...)
 	procutil.SetGroup(cmd)
 	cmd.Env = append(os.Environ(), fmt.Sprintf("RELAY_SUBAGENT_DEPTH=%d", depth+1))
 
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	stdout := &progressWriter{onProgress: onProgress}
+	var stderr bytes.Buffer
+	cmd.Stdout = stdout
 	cmd.Stderr = &stderr
 
 	if err := cmd.Start(); err != nil {
@@ -113,7 +168,7 @@ func runSubagent(ctx context.Context, relayBin, defaultProfile, defaultWorkDir s
 		return fmt.Sprintf("subagent cancelled/timed out: %v", ctx.Err()), true
 	}
 
-	outStr := strings.TrimSpace(stdout.String())
+	outStr := strings.TrimSpace(stdout.buf.String())
 	if waitErr != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg == "" {
