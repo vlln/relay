@@ -1,0 +1,77 @@
+{
+  "captured_at_utc": "2026-12-26T17:54:40Z",
+  "relay": {
+    "binary_bytes": 13147703,
+    "cli_version": {
+      "n": 12,
+      "unit": "ms",
+      "min": 2.329,
+      "p50": 2.546,
+      "p95": 3.496,
+      "max": 4.239
+    },
+    "daemon_acp_pss": {
+      "trials": 3,
+      "pss_1_session_mib": 10.102,
+      "pss_10_sessions_mib": 13.863,
+      "pss_per_extra_session_mib": 0.418
+    }
+  },
+  "jcode": {
+    "version": "1.11.7",
+    "git_ref": "632b29e76",
+    "binary_bytes": 170495144,
+    "cli_version": {
+      "n": 12,
+      "unit": "ms",
+      "min": 3.996,
+      "p50": 4.045,
+      "p95": 4.227,
+      "max": 4.44
+    },
+    "daemon_acp_pss": {
+      "trials": 3,
+      "pss_1_session_mib": 73.387,
+      "pss_10_sessions_mib": 77.723,
+      "pss_per_extra_session_mib": 0.482
+    },
+    "scaling_and_fork": {
+      "100": {
+        "status": "ok",
+        "event_count": 100,
+        "fixture_bytes": 19540,
+        "cold_open_ms": 59.554,
+        "fork_ok": true,
+        "fork_ms": 9.559,
+        "fork_delta_bytes": 61611
+      },
+      "10000": {
+        "status": "ok",
+        "event_count": 10000,
+        "fixture_bytes": 1954096,
+        "cold_open_ms": 86.81,
+        "fork_ok": true,
+        "fork_ms": 74.633,
+        "fork_delta_bytes": 1956214
+      },
+      "100000": {
+        "status": "ok",
+        "event_count": 100000,
+        "fixture_bytes": 19639099,
+        "cold_open_ms": 963.595,
+        "fork_ok": true,
+        "fork_ms": 1131.792,
+        "fork_delta_bytes": 19641220
+      },
+      "1000000": {
+        "status": "ok",
+        "event_count": 1000000,
+        "fixture_bytes": 197389102,
+        "cold_open_ms": 9405.442,
+        "fork_ok": true,
+        "fork_ms": 13971.548,
+        "fork_delta_bytes": 197391223
+      }
+    }
+  }
+}

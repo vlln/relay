@@ -19,6 +19,20 @@
       "cli_help_args": ["--help"],
       "session_engine": "ext/store (append-only JSONL branch log + O(tail) compaction tail reader)"
     },
+    "jcode": {
+      "name": "jcode",
+      "language": "Rust",
+      "repo_url": "https://github.com/1jehuang/jcode",
+      "pinned_version": "1.11.7",
+      "pinned_ref": "632b29e76",
+      "download_url": "https://github.com/1jehuang/jcode/releases/download/v1.11.7/jcode-linux-x86_64.tar.gz",
+      "runtime": "none",
+      "env_subdir": "jcode",
+      "binary_relpath": "jcode/jcode-linux-x86_64.bin",
+      "cli_version_args": ["--version"],
+      "cli_help_args": ["--help"],
+      "session_engine": "monolithic JSON session snapshot (<JCODE_HOME>/sessions/<id>.json) + shared jcode serve daemon"
+    },
     "fx": {
       "name": "Vercel fx",
       "language": "Zig",

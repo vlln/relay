@@ -8,7 +8,7 @@
 **relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Embed the **1.2k-line** WASM-ready Go core, or ship a single **~7.7 MiB** static binary (use `-tags no_ext` for a core-only build).
 
 <p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/bench-summary.svg" alt="relay vs fx, dsh, and pi: install size, 10^6 cold disk open, and branch fork bytes" width="100%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/bench-summary.svg" alt="relay vs jcode, fx, dsh, and pi: 3x2 orthogonal performance matrix (install size, CLI startup, 1-session and per-extra-session RAM, 10^6 cold disk open, and fork disk delta)" width="100%" />
 </p>
 
 ## How it works
@@ -128,23 +128,20 @@ _, _, _ = drv.Checkout(earlierEntryID)
 ## Benchmarks
 
 <p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/bench-startup-footprint.svg" alt="CLI startup and total installed footprint" width="100%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/bench-scaling.svg" alt="Session open scaling from 10^2 to 10^6 events across relay, jcode, fx, dsh, and pi" width="100%" />
 </p>
-<p align="center"><em>CLI <code>--version</code> latency and total install size including runtime. Lower is better.</em></p>
+<p align="center"><em>Cold disk open latency after page-cache eviction (log-log, scientific notation). <code>relay (tail=50)</code> stops at the latest summary snapshot; <code>relay (full)</code> and <code>jcode (full)</code> read all events.</em></p>
 
-<p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/bench-scaling.svg" alt="Session open scaling from 10^2 to 10^6 events" width="100%" />
-</p>
-<p align="center"><em>Cold disk open latency after page-cache eviction (log-log). <code>relay (tail=50)</code> stops at the latest summary snapshot; <code>relay (full)</code> reads all events.</em></p>
-
-| Metric | `relay` | [`fx`](https://github.com/vercel-labs/fx) | [`dsh`](https://github.com/deepseek-ai/deepseek-harness) | [`pi`](https://github.com/earendil-works/pi) |
-| --- | ---: | ---: | ---: | ---: |
-| Packaging | Static binary, `0` deps | Static binary, `0` deps | Node + `737` pkgs | Node + `196` pkgs |
-| Install size (w/ runtime) | **7.7 MiB** (`1` file) | 17.6 MiB (`1` file) | 827 MiB (`43k` files) | 263 MiB (`20k` files) |
-| CLI `--version` | 1.9 ms | **0.3 ms** | 105 ms | 613 ms |
-| `10⁶` cold disk open | **0.3 ms** (summary) | 0.5 ms (`fx sessions`) | 4.9 s (`zstd` full) | timeout (`> 60 s`) |
-| `10⁶` branch / fork | **9.4 ms** / `335 B` | `10⁵`: 592 ms / `18 MiB` | `10⁵`: 754 ms / `19 MiB` | `10⁵`: 1.0 s / `42 MiB` |
-| `10k` crash-cut repair | **auto-repaired** | auto-repaired (copy) | auto-repaired | lost append |
+| Metric | `relay` | [`jcode`](https://github.com/1jehuang/jcode) (`v1.11.7`) | [`fx`](https://github.com/vercel-labs/fx) | [`dsh`](https://github.com/deepseek-ai/deepseek-harness) | [`pi`](https://github.com/earendil-works/pi) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Packaging | Static Go, `0` deps | Rust binary (`7` `.so`) | Static Zig, `0` deps | Node + `737` pkgs | Node + `196` pkgs |
+| Install size (w/ runtime) | **7.7 MiB** (`1` file) | 163 MiB (`1` file) | 17.6 MiB (`1` file) | 827 MiB (`43k` files) | 263 MiB (`20k` files) |
+| CLI `--version` | 1.9 ms | 4.0 ms | **0.3 ms** | 105 ms | 613 ms |
+| 1-session RAM | 10.1 MiB *(PSS)* | 73.4 MiB *(PSS)* | **9.6 MiB** *(RSS)* | 62.1 MiB *(RSS)* | 149 MiB *(RSS)* |
+| RAM / extra session | **0.42 MiB** *(daemon)* | 0.48 MiB *(daemon)* | 9.6 MiB *(per-proc)* | 62.1 MiB *(per-proc)* | 149 MiB *(per-proc)* |
+| `10⁶` cold disk open | **0.29 ms** *(tail=50)* | 9.4 s *(full JSON)* | 0.53 ms *(`fx sessions`)* | 4.9 s *(`zstd` full)* | timeout (`> 60 s`) |
+| Fork disk delta (`10⁵` / `10⁶`) | **`335 B`** (`9.4 ms` @ `10⁶`) | `19 MiB` (`1.1 s`) / `188 MiB` (`14.0 s`) | `18 MiB` (`592 ms` @ `10⁵`) | `19 MiB` (`754 ms` @ `10⁵`) | `42 MiB` (`1.0 s` @ `10⁵`) |
+| `10k` crash-cut repair | **auto-repaired** | atomic snapshot | auto-repaired (copy) | auto-repaired | lost append |
 
 <details>
 <summary>Micro-benchmarks (concurrency, append, MCTS forks, deep tree)</summary>
@@ -157,7 +154,7 @@ _, _, _ = drv.Checkout(earlierEntryID)
 | Deep tree (`20` levels) | `0.4 ms` open · **10 µs** walk | `223 KiB` · `1.1 ms` | `206 KiB` · `2.4 ms` | `0.4 ms` open · `10 µs` walk |
 </details>
 
-*Full methodology, exact decimals, and raw JSON: [`REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json) · [`deep-tree-latest.json`](benchmarks/evidence/deep-tree-latest.json) · [`live-api-latest.json`](benchmarks/evidence/live-api-latest.json) · [`fx`](benchmarks/evidence/fx-micro-latest.json) · [`dsh`](benchmarks/evidence/dsh-micro-latest.json) · [`pi`](benchmarks/evidence/pi-micro-latest.json).*
+*Full methodology, exact decimals, and raw JSON: [`REPORT.md`](benchmarks/evidence/REPORT.md) · [`latest.json`](benchmarks/evidence/latest.json) · [`jcode-and-pss-latest.json`](benchmarks/evidence/jcode-and-pss-latest.json) · [`micro-latest.json`](benchmarks/evidence/micro-latest.json) · [`deep-tree-latest.json`](benchmarks/evidence/deep-tree-latest.json) · [`live-api-latest.json`](benchmarks/evidence/live-api-latest.json) · [`fx`](benchmarks/evidence/fx-micro-latest.json) · [`dsh`](benchmarks/evidence/dsh-micro-latest.json) · [`pi`](benchmarks/evidence/pi-micro-latest.json).*
 
 ## Why relay
 

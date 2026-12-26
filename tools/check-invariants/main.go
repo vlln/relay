@@ -254,15 +254,18 @@ func checkSVGAssets() error {
 		f.Close()
 	}
 
-	evInfo, err := os.Stat("benchmarks/evidence/latest.json")
-	if err == nil {
-		for _, svg := range []string{"docs/assets/bench-scaling.svg", "docs/assets/bench-startup-footprint.svg"} {
+	for _, evPath := range []string{"benchmarks/evidence/latest.json", "benchmarks/evidence/jcode-and-pss-latest.json"} {
+		evInfo, err := os.Stat(evPath)
+		if err != nil {
+			continue
+		}
+		for _, svg := range []string{"docs/assets/bench-summary.svg", "docs/assets/bench-scaling.svg"} {
 			svgInfo, serr := os.Stat(svg)
 			if serr != nil {
 				return fmt.Errorf("missing generated chart %s", svg)
 			}
 			if svgInfo.ModTime().Before(evInfo.ModTime()) {
-				return fmt.Errorf("stale chart %s (older than benchmarks/evidence/latest.json); rerun benchmarks/plot_svg.py", svg)
+				return fmt.Errorf("stale chart %s (older than %s); rerun benchmarks/plot_svg.py", svg, evPath)
 			}
 		}
 	}
