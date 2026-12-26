@@ -618,3 +618,69 @@ func LatestSession(sessionsRoot string) (string, error) {
 	}
 	return items[0].Path, nil
 }
+
+// ModelOption describes an available model/provider choice for ACP configOptions.
+type ModelOption struct {
+	Value       string
+	Name        string
+	Description string
+}
+
+// ListModelChoices returns deduplicated model candidates configured in ~/.relay/config.json
+// and built-in provider presets whose API key environment variable is currently set.
+func ListModelChoices(homeDir string) []ModelOption {
+	var out []ModelOption
+	seen := make(map[string]bool)
+	add := func(value, name, desc string) {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			return
+		}
+		seen[value] = true
+		if name == "" {
+			name = value
+		}
+		out = append(out, ModelOption{Value: value, Name: name, Description: desc})
+	}
+
+	if uc, _, err := loadUserConfigFile(homeDir); err == nil {
+		if uc.Provider != nil && strings.TrimSpace(uc.Provider.Model) != "" {
+			val := strings.TrimSpace(uc.Provider.Model)
+			if p := strings.TrimSpace(uc.Provider.Protocol); p != "" && !strings.Contains(val, "/") {
+				val = p + "/" + val
+			}
+			add(val, uc.Provider.Model, "Default configured provider")
+		}
+		if len(uc.Providers) > 0 {
+			names := make([]string, 0, len(uc.Providers))
+			for k := range uc.Providers {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			for _, k := range names {
+				pc := uc.Providers[k]
+				desc := pc.Protocol
+				if pc.Model != "" {
+					desc = pc.Model
+					if pc.Protocol != "" {
+						desc = pc.Protocol + " · " + pc.Model
+					}
+				}
+				add(k, k, desc)
+			}
+		}
+	}
+
+	for i := range providerPresets {
+		p := providerPresets[i]
+		if p.apiKeyEnv != "" && strings.TrimSpace(os.Getenv(p.apiKeyEnv)) != "" {
+			alias := p.protocol
+			if len(p.aliases) > 0 {
+				alias = p.aliases[0]
+			}
+			val := alias + "/" + p.model
+			add(val, p.model, alias+" preset")
+		}
+	}
+	return out
+}

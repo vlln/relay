@@ -21,6 +21,7 @@ import (
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
 	"relay/ext/toolhost"
+	"relay/internal/profile"
 	"relay/internal/trace"
 )
 
@@ -94,6 +95,13 @@ type acpSession struct {
 	allowMu      sync.Mutex
 	diffMu       sync.Mutex
 	toolDiffs    map[string]map[string]any
+	cfgMu        sync.Mutex
+	mode         string
+	profileDir   string
+	modelID      string
+	thinking     string
+	contextSize  int64
+	extraTools   []profile.ToolDeclaration
 }
 
 func (sess *acpSession) abort() {
@@ -243,7 +251,7 @@ func (s *acpServer) callClient(ctx context.Context, method string, params any) (
 }
 
 func (s *acpServer) requestPermission(ctx context.Context, sess *acpSession, call trace.Block, diffBlock map[string]any) (bool, string) {
-	if s.autoApprove || call.Name == "read_file" || call.Name == "read" {
+	if sess.isAutoApprove() || call.Name == "read_file" || call.Name == "read" {
 		return true, ""
 	}
 	sess.allowMu.Lock()
@@ -314,6 +322,9 @@ func (s *acpServer) handleInitialize(id, params json.RawMessage) {
 		"agentInfo":       map[string]any{"name": "relay", "version": toolhost.Version},
 		"agentCapabilities": map[string]any{
 			"loadSession": true,
+			"sessionCapabilities": map[string]any{
+				"close": map[string]any{},
+			},
 			"promptCapabilities": map[string]any{
 				"embeddedContext": true,
 				"image":           true,
@@ -446,6 +457,12 @@ func Run(args []string) error {
 			}(msg.ID, msg.Params)
 		case "session/cancel":
 			srv.handleSessionCancel(msg.Params)
+		case "session/set_mode":
+			srv.handleSessionSetMode(msg.ID, msg.Params)
+		case "session/set_config_option":
+			srv.handleSessionSetConfigOption(msg.ID, msg.Params)
+		case "session/close":
+			srv.handleSessionClose(msg.ID, msg.Params)
 		default:
 			if len(msg.ID) > 0 {
 				srv.sendError(msg.ID, -32601, fmt.Sprintf("method not found: %s", msg.Method))

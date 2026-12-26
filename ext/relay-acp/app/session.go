@@ -13,7 +13,6 @@ import (
 	"relay/ext/compiler"
 	"relay/ext/hooks"
 	piapp "relay/ext/relay-tool-pi/app"
-	"relay/ext/rpcclient"
 	"relay/ext/runtime"
 	"relay/ext/session"
 	"relay/ext/store"
@@ -288,24 +287,16 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		prev.rpc.Stop()
 	}
 
-	rpc, err := rpcclient.Start(rpcclient.Config{
-		BinaryPath:   s.relayBin,
-		DaemonSocket: s.daemonSocket,
-		ProfileDir:   effectiveProfileDir,
-		SessionDir:   sessDir,
-		OnDelta: func(blockType, text string) {
-			switch blockType {
-			case "text":
-				s.sendChunk(sessID, "agent_message_chunk", text)
-			case "thinking":
-				s.sendChunk(sessID, "agent_thought_chunk", text)
-			}
-		},
-	})
+	rpc, err := s.startSessionRPC(sessID, effectiveProfileDir, sessDir)
 	if err != nil {
 		reg.Close()
 		return nil, fmt.Errorf("start relay rpc: %w", err)
 	}
+	initMode := modeAsk
+	if s.autoApprove {
+		initMode = modeAuto
+	}
+	modelID, thinking, ctxSize := inferSessionProfileMeta(effectiveProfileDir, s.modelSpec, s.thinking)
 	sess := &acpSession{
 		id:           sessID,
 		dir:          sessDir,
@@ -316,6 +307,12 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		nestedAgents: compiler.NewNestedAgentsTracker(cwd),
 		allowAlways:  make(map[string]bool),
 		toolDiffs:    make(map[string]map[string]any),
+		mode:         initMode,
+		profileDir:   effectiveProfileDir,
+		modelID:      modelID,
+		thinking:     thinking,
+		contextSize:  ctxSize,
+		extraTools:   discoveredTools,
 	}
 	sessRef = sess
 	s.sessMu.Lock()
@@ -346,12 +343,17 @@ func (s *acpServer) handleSessionNew(id, params json.RawMessage) {
 		s.sendError(id, -32000, fmt.Sprintf("create session dir: %v", err))
 		return
 	}
-	if _, err := s.setupSession(sessID, sessDir, cwd, p.MCPServers); err != nil {
+	sess, err := s.setupSession(sessID, sessDir, cwd, p.MCPServers)
+	if err != nil {
 		_ = os.RemoveAll(sessDir)
 		s.sendError(id, -32000, err.Error())
 		return
 	}
-	s.sendResult(id, map[string]any{"sessionId": sessID})
+	s.sendResult(id, map[string]any{
+		"sessionId":     sessID,
+		"modes":         s.buildModesState(sess),
+		"configOptions": s.buildConfigOptions(sess),
+	})
 	s.sendAvailableCommands(sessID, cwd)
 }
 
@@ -451,7 +453,8 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 	req := log.Project(replayProf)
 	_ = log.Close()
 
-	if _, err := s.setupSession(p.SessionID, sessDir, cwd, p.MCPServers); err != nil {
+	sess, err := s.setupSession(p.SessionID, sessDir, cwd, p.MCPServers)
+	if err != nil {
 		s.sendError(id, -32000, err.Error())
 		return
 	}
@@ -486,7 +489,10 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 	for callID := range pendingCalls {
 		s.sendToolUpdate(p.SessionID, callID, "failed", "interrupted", nil)
 	}
-	s.sendResult(id, map[string]any{})
+	s.sendResult(id, map[string]any{
+		"modes":         s.buildModesState(sess),
+		"configOptions": s.buildConfigOptions(sess),
+	})
 	s.sendAvailableCommands(p.SessionID, cwd)
 }
 
@@ -629,6 +635,9 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		msg, data := formatProviderError(res.Err.Message, res.Err.Code, res.Err.Retryable, res.Err.RetryAfterMs)
 		s.sendErrorData(id, -32000, msg, data)
 		return
+	}
+	if used := int64(res.InTokens + res.OutTokens + res.CacheReadTokens + res.CacheWriteTokens); used > 0 {
+		s.sendUsageUpdate(sess.id, used, sess.contextSize)
 	}
 	stopReason := "end_turn"
 	if res.Status == "aborted" {
