@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"relay/ext/toolhost"
 	"relay/ext/toolschema"
@@ -157,6 +158,7 @@ func (s *ptySession) close() {
 
 func (s *ptySession) waitAndDrain(ctx context.Context, idleWait, maxWait time.Duration, expect string, onChunk func(string)) ptyResult {
 	var accRaw []byte
+	var pendingUTF8 []byte
 	accDropped := 0
 	matched := false
 
@@ -185,8 +187,12 @@ func (s *ptySession) waitAndDrain(ctx context.Context, idleWait, maxWait time.Du
 		accRaw, excess = appendBounded(accRaw, chunk, s.maxBuf)
 		accDropped += excess
 		if onChunk != nil {
-			if cleaned := cleanANSI(string(chunk)); cleaned != "" {
-				onChunk(cleaned)
+			var emit []byte
+			emit, pendingUTF8 = splitCompleteUTF8(pendingUTF8, chunk, dropped > 0)
+			if len(emit) > 0 {
+				if cleaned := cleanANSI(string(emit)); cleaned != "" {
+					onChunk(cleaned)
+				}
 			}
 		}
 		if expect != "" && strings.Contains(cleanANSI(string(accRaw)), expect) {
@@ -235,6 +241,11 @@ func (s *ptySession) waitAndDrain(ctx context.Context, idleWait, maxWait time.Du
 	}
 
 done:
+	if onChunk != nil && len(pendingUTF8) > 0 {
+		if cleaned := cleanANSI(string(pendingUTF8)); cleaned != "" {
+			onChunk(cleaned)
+		}
+	}
 	running, exitCode, echoOff := s.status()
 	res := ptyResult{
 		PTYID:          s.id,
@@ -317,6 +328,12 @@ func (m *ptyManager) open(command string, args []string, cwd string, envMap map[
 	sess := newPTYSession(id, command, p, m.maxBuffer)
 
 	m.mu.Lock()
+	m.reapLocked()
+	if len(m.sessions) >= m.maxSessions {
+		m.mu.Unlock()
+		sess.close()
+		return nil, fmt.Errorf("max concurrent PTY sessions (%d) reached; close an existing pty_id first", m.maxSessions)
+	}
 	m.sessions[id] = sess
 	m.mu.Unlock()
 	return sess, nil
@@ -461,13 +478,86 @@ func Main() {
 	})
 }
 
-func appendBounded(buf, chunk []byte, maxBuf int) ([]byte, int) {
-	buf = append(buf, chunk...)
-	if len(buf) <= maxBuf {
-		return buf, 0
+// alignUTF8Start advances idx past up to 3 orphaned UTF-8 continuation bytes (10xxxxxx)
+// so ring-buffer truncation never leaves a half-decoded multi-byte rune at index 0.
+func alignUTF8Start(b []byte, idx int) int {
+	limit := idx + 3
+	if limit > len(b) {
+		limit = len(b)
 	}
-	excess := len(buf) - maxBuf
-	return append([]byte(nil), buf[excess:]...), excess
+	for idx < limit && (b[idx]&0xC0) == 0x80 {
+		idx++
+	}
+	return idx
+}
+
+// appendBounded appends chunk into buf capped at maxBuf bytes, shifting in-place on steady-state
+// overflow and aligning the kept head to a valid UTF-8 rune boundary.
+func appendBounded(buf, chunk []byte, maxBuf int) ([]byte, int) {
+	if maxBuf <= 0 {
+		return nil, len(buf) + len(chunk)
+	}
+	if len(chunk) >= maxBuf {
+		start := alignUTF8Start(chunk, len(chunk)-maxBuf)
+		dropped := len(buf) + start
+		keep := chunk[start:]
+		if cap(buf) >= len(keep) && cap(buf) <= maxBuf*2 {
+			buf = buf[:len(keep)]
+			copy(buf, keep)
+			return buf, dropped
+		}
+		out := make([]byte, len(keep))
+		copy(out, keep)
+		return out, dropped
+	}
+	total := len(buf) + len(chunk)
+	if total <= maxBuf {
+		return append(buf, chunk...), 0
+	}
+	excess := total - maxBuf
+	buf = append(buf, chunk...)
+	start := alignUTF8Start(buf, excess)
+	keepLen := len(buf) - start
+	if cap(buf) > maxBuf*2 {
+		out := make([]byte, keepLen)
+		copy(out, buf[start:])
+		return out, start
+	}
+	copy(buf, buf[start:])
+	return buf[:keepLen], start
+}
+
+// splitCompleteUTF8 stitches pending trailing rune bytes with the new chunk (discarding stale
+// pending bytes if the ring buffer dropped bytes in between) and holds back any incomplete
+// trailing UTF-8 sequence (1..3 bytes) for the next chunk.
+func splitCompleteUTF8(pending, chunk []byte, hadDrop bool) (emit, nextPending []byte) {
+	if hadDrop {
+		pending = nil
+	}
+	data := chunk
+	if len(pending) > 0 {
+		data = make([]byte, len(pending)+len(chunk))
+		copy(data, pending)
+		copy(data[len(pending):], chunk)
+	}
+	n := len(data)
+	// Walk back at most 3 bytes to see if data ends with an incomplete UTF-8 lead sequence.
+	cut := n
+	for back := 1; back <= 3 && back <= n; back++ {
+		tail := data[n-back:]
+		if utf8.RuneStart(tail[0]) {
+			if !utf8.FullRune(tail) {
+				cut = n - back
+			}
+			break
+		}
+	}
+	if cut == n {
+		return data, nil
+	}
+	rem := make([]byte, n-cut)
+	copy(rem, data[cut:])
+	return data[:cut], rem
 }
 
 func dispatch(ctx context.Context, mgr *ptyManager, name string, input map[string]any, onChunk func(string)) (string, bool) {

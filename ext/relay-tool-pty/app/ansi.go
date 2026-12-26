@@ -6,8 +6,8 @@ import (
 	"unicode/utf8"
 )
 
-// cleanANSI strips terminal escape sequences (CSI, OSC, 2-byte ESC), normalizes CRLF,
-// applies carriage-return line overwrites (e.g. progress bars), and processes backspaces.
+// cleanANSI strips terminal escape sequences (CSI, OSC, DCS/APC/PM/SOS, 2/3-byte ESC),
+// normalizes CRLF, applies carriage-return line overwrites (e.g. progress bars), and processes backspaces.
 func cleanANSI(raw string) string {
 	var b []byte
 	n := len(raw)
@@ -28,7 +28,7 @@ func cleanANSI(raw string) string {
 					i++
 				}
 				continue
-			case ']': // OSC: ESC ] ... (BEL or ST = ESC \)
+			case ']', 'P', '_', '^', 'X': // OSC / DCS / APC / PM / SOS: terminated by BEL or ST (ESC \)
 				i += 2
 				for i < n {
 					if raw[i] == 0x07 {
