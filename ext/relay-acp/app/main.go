@@ -666,7 +666,14 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		s.sendError(id, -32000, fmt.Sprintf("session %q already has an active prompt turn", p.SessionID))
 		return
 	}
-	defer sess.promptMu.Unlock()
+	promptUnlocked := false
+	unlockPrompt := func() {
+		if !promptUnlocked {
+			promptUnlocked = true
+			sess.promptMu.Unlock()
+		}
+	}
+	defer unlockPrompt()
 
 	var parts []string
 	for _, blk := range p.Prompt {
@@ -699,6 +706,7 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 			return
 		}
 		s.sendChunk(sess.id, "agent_message_chunk", reply)
+		unlockPrompt()
 		s.sendResult(id, map[string]any{"stopReason": "end_turn"})
 		return
 	}
@@ -762,6 +770,7 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 			break
 		}
 	}
+	unlockPrompt()
 	s.sendResult(id, map[string]any{"stopReason": stopReason})
 }
 
