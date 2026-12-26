@@ -16,12 +16,12 @@ import (
 	"testing"
 )
 
-// TestPhiR2ACPClientFSUnsavedBufferEditConsistency verifies that when an ACP client
+// TestACPClientFSUnsavedBufferEditConsistency verifies that when an ACP client
 // advertises fs.readTextFile=true and fs.writeTextFile=true and holds an unsaved editor
 // buffer differing from disk, `pi`'s read and edit tools operate on a consistent view
 // of the file (editing text just returned by `read` succeeds and writes back through
 // fs/write_text_file rather than failing against stale disk content).
-func TestPhiR2ACPClientFSUnsavedBufferEditConsistency(t *testing.T) {
+func TestACPClientFSUnsavedBufferEditConsistency(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
@@ -189,10 +189,10 @@ func TestPhiR2ACPClientFSUnsavedBufferEditConsistency(t *testing.T) {
 	}
 }
 
-// TestPhiR2ACPSessionLoadErrorAtomicityNoGhostHistory verifies that if session/load fails
+// TestACPSessionLoadErrorAtomicityNoGhostHistory verifies that if session/load fails
 // during setupSession, ZERO session/update history notifications are leaked before the
 // JSON-RPC error response.
-func TestPhiR2ACPSessionLoadErrorAtomicityNoGhostHistory(t *testing.T) {
+func TestACPSessionLoadErrorAtomicityNoGhostHistory(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")

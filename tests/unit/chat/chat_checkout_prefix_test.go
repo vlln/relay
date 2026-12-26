@@ -18,9 +18,9 @@ import (
 	"relay/tests/testutil"
 )
 
-// TestPhiR2ChatCheckoutShortPrefixAndAmbiguity verifies the end-to-end /tree -> /checkout
+// TestChatCheckoutShortPrefixAndAmbiguity verifies the end-to-end /tree -> /checkout
 // short-ID contract in `relay chat`, plus explicit ambiguity rejection without corrupting HEAD.
-func TestPhiR2ChatCheckoutShortPrefixAndAmbiguity(t *testing.T) {
+func TestChatCheckoutShortPrefixAndAmbiguity(t *testing.T) {
 	bin := testutil.BuildRelay(t)
 	var step atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

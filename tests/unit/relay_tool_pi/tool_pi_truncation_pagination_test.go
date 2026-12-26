@@ -12,13 +12,13 @@ import (
 	"relay/ext/relay-tool-pi/app"
 )
 
-// TestPhiR3PiLargeOutputTruncationAndReadPaginationRoundTrip verifies:
+// TestPiLargeOutputTruncationAndReadPaginationRoundTrip verifies:
 //  1. `bash` output exceeding 2000 lines / 50KB is tail-truncated within budget, preserves the
 //     final line, and writes the complete untruncated output to a readable temp file.
 //  2. Paginating that temp file via `read` following its own `Use offset=N to continue.` hints
 //     reconstructs all 2500 lines with zero gaps or duplicates (metamorphic round-trip).
 //  3. A single line exceeding 50KB (no newlines) does NOT produce empty/corrupted bash output.
-func TestPhiR3PiLargeOutputTruncationAndReadPaginationRoundTrip(t *testing.T) {
+func TestPiLargeOutputTruncationAndReadPaginationRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	h := app.NewHandler(dir)
 	ctx := context.Background()

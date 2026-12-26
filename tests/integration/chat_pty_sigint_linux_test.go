@@ -19,12 +19,12 @@ import (
 	"time"
 )
 
-// TestPhiR3RealPTYSIGINTAbortVsExitAndRecovery verifies real-PTY SIGINT semantics:
+// TestRealPTYSIGINTAbortVsExitAndRecovery verifies real-PTY SIGINT semantics:
 //  1. SIGINT during an active tool-running turn aborts ONLY the turn (emitting [aborted]
 //     and OSC 7501 state=idle), keeps the REPL alive, and allows a subsequent turn to succeed.
 //  2. SIGINT while idle (after the 1s recentAbort debounce window) exits cleanly with code 0
 //     and emits OSC 7501 state=clear.
-func TestPhiR3RealPTYSIGINTAbortVsExitAndRecovery(t *testing.T) {
+func TestRealPTYSIGINTAbortVsExitAndRecovery(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")

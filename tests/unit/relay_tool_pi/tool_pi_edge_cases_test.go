@@ -12,10 +12,10 @@ import (
 	"relay/ext/relay-tool-pi/app"
 )
 
-// TestPhiR2PiBashProcessGroupCleanupOnCancel verifies that canceling a running `bash`
+// TestPiBashProcessGroupCleanupOnCancel verifies that canceling a running `bash`
 // tool call whose command spawns a background grandchild holding stdout open returns
 // promptly (within 2s) rather than blocking until the grandchild exits.
-func TestPhiR2PiBashProcessGroupCleanupOnCancel(t *testing.T) {
+func TestPiBashProcessGroupCleanupOnCancel(t *testing.T) {
 	dir := t.TempDir()
 	h := app.NewHandler(dir)
 
@@ -65,11 +65,11 @@ func TestPhiR2PiBashProcessGroupCleanupOnCancel(t *testing.T) {
 	}
 }
 
-// TestPhiR2PiEditAdversarialPreservesModeAndHandlesEdgeCases verifies that `edit`:
+// TestPiEditPreservesModeAndHandlesEdgeCases verifies that `edit`:
 // 1. Preserves executable file permissions (0755) instead of clobbering to 0644.
 // 2. Preserves UTF-8 BOM + CRLF line endings verbatim.
 // 3. Rejects ambiguous non-unique oldText without modifying the file.
-func TestPhiR2PiEditAdversarialPreservesModeAndHandlesEdgeCases(t *testing.T) {
+func TestPiEditPreservesModeAndHandlesEdgeCases(t *testing.T) {
 	dir := t.TempDir()
 	h := app.NewHandler(dir)
 	ctx := context.Background()
@@ -140,9 +140,9 @@ func TestPhiR2PiEditAdversarialPreservesModeAndHandlesEdgeCases(t *testing.T) {
 	}
 }
 
-// TestPhiR2PiReadBinaryImageSpec verifies that `read` does not dump raw binary PNG bytes
+// TestPiReadBinaryImage verifies that `read` does not dump raw binary PNG bytes
 // as garbled UTF-8 text when reading an image file declared supported by toolschema.Pi().
-func TestPhiR2PiReadBinaryImageSpec(t *testing.T) {
+func TestPiReadBinaryImage(t *testing.T) {
 	dir := t.TempDir()
 	h := app.NewHandler(dir)
 	ctx := context.Background()

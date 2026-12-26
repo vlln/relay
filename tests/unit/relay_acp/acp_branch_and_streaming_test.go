@@ -17,9 +17,9 @@ import (
 	"time"
 )
 
-// TestPhiACPPiBashStreamingProgressTemporal verifies that `relay-tool-pi`'s bash tool
+// TestACPPiBashStreamingProgressTemporal verifies that `relay-tool-pi`'s bash tool
 // streams live `in_progress` tool_call_update chunks strictly BEFORE command completion.
-func TestPhiACPPiBashStreamingProgressTemporal(t *testing.T) {
+func TestACPPiBashStreamingProgressTemporal(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
@@ -122,10 +122,10 @@ func TestPhiACPPiBashStreamingProgressTemporal(t *testing.T) {
 	}
 }
 
-// TestPhiACPMetamorphicBranchCheckoutAndCrossProcessReload verifies that branching via
+// TestACPBranchCheckoutAndCrossProcessReload verifies that branching via
 // /checkout in one `relay acp` process persists on disk and replays ONLY the active branch
 // (Turn 1 + Turn 3, excluding abandoned Turn 2) when loaded by a brand-new `relay acp` process.
-func TestPhiACPMetamorphicBranchCheckoutAndCrossProcessReload(t *testing.T) {
+func TestACPBranchCheckoutAndCrossProcessReload(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
@@ -269,11 +269,11 @@ func TestPhiACPMetamorphicBranchCheckoutAndCrossProcessReload(t *testing.T) {
 	}
 }
 
-// TestPhiACPAdversarialInputsAndPiImageReadSpec checks:
+// TestACPAdversarialInputsAndPiImageRead checks:
 //  1. Path traversal / unknown session/load returns error with zero ghost history chunks.
 //  2. Spec check: toolschema.Pi() specifies `read` supports images (png/jpg/gif/webp) as attachments;
 //     when ACP client advertises fs.readTextFile=true, reading a .png MUST NOT call text-only fs/read_text_file.
-func TestPhiACPAdversarialInputsAndPiImageReadSpec(t *testing.T) {
+func TestACPAdversarialInputsAndPiImageRead(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")

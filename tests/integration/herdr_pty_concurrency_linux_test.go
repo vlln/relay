@@ -46,10 +46,10 @@ func openLinuxPTY(t *testing.T) (master, slave *os.File) {
 	return m, s
 }
 
-// TestPhiHerdrMultiWindowSameSecondBurst verifies that launching N=5 concurrent
+// TestHerdrMultiWindowSameSecondBurst verifies that launching N=5 concurrent
 // `relay chat --tool-sets pi` processes in the same repo at the same instant
 // produces 5 distinct session dirs with zero lock collisions.
-func TestPhiHerdrMultiWindowSameSecondBurst(t *testing.T) {
+func TestHerdrMultiWindowSameSecondBurst(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
@@ -110,13 +110,13 @@ func TestPhiHerdrMultiWindowSameSecondBurst(t *testing.T) {
 	}
 }
 
-// TestPhiRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival runs `relay chat --tool-sets pi --approve ask`
+// TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival runs `relay chat --tool-sets pi --approve ask`
 // in a real Linux PTY with a slow (250ms) Herdr Unix socket server, verifying:
 // 1. Instant "y\n" on [approve] is NOT misrouted as [steered] or denied.
 // 2. Raw PTY bytes emit OSC 7501 idle/working/blocked/done/error/clear without RELAY_OSC_STATUS=1.
 // 3. Streamed text before tool call does not glue onto [call:bash].
 // 4. Interactive TTY survives HTTP 400 error, redraws prompt, and completes a follow-up turn.
-func TestPhiRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
+func TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")

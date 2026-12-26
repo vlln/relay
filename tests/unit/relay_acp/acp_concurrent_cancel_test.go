@@ -17,11 +17,11 @@ import (
 	"time"
 )
 
-// TestPhiR3ACPConcurrentTwoSessionCancelIsolation launches two concurrent sessions in one
+// TestACPConcurrentTwoSessionCancelIsolation launches two concurrent sessions in one
 // `relay acp` server, starts overlapping tool turns on both, and sends `session/cancel` ONLY
 // for session A. Verifies session A cancels promptly while session B completes cleanly with
 // zero cross-session cancellation or stream contamination.
-func TestPhiR3ACPConcurrentTwoSessionCancelIsolation(t *testing.T) {
+func TestACPConcurrentTwoSessionCancelIsolation(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")

@@ -21,14 +21,14 @@ import (
 	"time"
 )
 
-// TestPhiR2ChatSIGKILLMidToolAndSessionRecovery injects a hard SIGKILL while `relay chat`
+// TestChatSIGKILLMidToolAndSessionRecovery injects a hard SIGKILL while `relay chat`
 // is paused mid-turn waiting for tool approval (after an assistant tool_use entry has been
 // persisted to the session trace), then reopens the same session and verifies:
 //  1. Stale session lock does not block reopening.
 //  2. Unresolved tool_use is reported on reopen.
 //  3. Sending a subsequent user prompt produces a valid provider request without an orphaned
 //     tool_use block (which real Anthropic/OpenAI APIs reject with HTTP 400) and succeeds.
-func TestPhiR2ChatSIGKILLMidToolAndSessionRecovery(t *testing.T) {
+func TestChatSIGKILLMidToolAndSessionRecovery(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
