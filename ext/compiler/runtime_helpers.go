@@ -239,3 +239,17 @@ func (t *NestedAgentsTracker) DiscoverForToolCall(toolName string, input map[str
 	}
 	return strings.Join(blocks, "\n\n")
 }
+
+// MarkSeen marks pre-loaded context files so they are never re-injected on tool access.
+func (t *NestedAgentsTracker) MarkSeen(paths ...string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, p := range paths {
+		if abs, err := filepath.Abs(p); err == nil {
+			t.seen[filepath.Clean(abs)] = true
+		}
+	}
+}

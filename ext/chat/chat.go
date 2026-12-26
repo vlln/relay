@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +28,7 @@ import (
 	"relay/ext/provider"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
+	"relay/ext/session"
 	"relay/ext/store"
 	"relay/internal/trace"
 )
@@ -63,8 +63,7 @@ type chatSession struct {
 	compOp       *compactOperator
 	approveFn    runtime.ApprovalFunc
 	hookRunner   *hooks.Runner
-	seenAgentsMu sync.Mutex
-	seenAgentsMD map[string]bool
+	nestedAgents *compiler.NestedAgentsTracker
 	runCtx       context.Context
 	cancelRun    context.CancelFunc
 
@@ -173,16 +172,12 @@ func RunChat(cfg ChatConfig) error {
 	if err != nil {
 		return err
 	}
-	seenAgents := make(map[string]bool)
+	nestedAgents := compiler.NewNestedAgentsTracker(cfg.WorkDir)
 	initCtxFiles, _ := compiler.DiscoverContextAndSkills(cfg.WorkDir, "")
-	for _, cf := range initCtxFiles {
-		if abs, aerr := filepath.Abs(cf); aerr == nil {
-			seenAgents[abs] = true
-		}
-	}
+	nestedAgents.MarkSeen(initCtxFiles...)
 	s := &chatSession{
 		cfg: cfg, keepLast: keepLast, reg: reg, compOp: compOp,
-		hookRunner: hookRunner, seenAgentsMD: seenAgents,
+		hookRunner: hookRunner, nestedAgents: nestedAgents,
 		runCtx: runCtx, cancelRun: cancelRun,
 	}
 	s.startHerdrWorker()
@@ -207,7 +202,7 @@ func RunChat(cfg ChatConfig) error {
 	if cfg.Prompt != "" {
 		promptText := cfg.Prompt
 		if strings.HasPrefix(strings.TrimSpace(promptText), "/skill:") {
-			expanded, err := s.expandSkillCommand(strings.TrimSpace(promptText))
+			expanded, err := compiler.ExpandSkillCommand(s.cfg.WorkDir, "", strings.TrimSpace(promptText))
 			if err != nil {
 				return err
 			}
@@ -316,46 +311,85 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 	s.turnCancel = tcancel
 	s.turnMu.Unlock()
 
-	maxRetries, retryBase, retryMax := (driver.RetryPolicy{
+	retry := driver.RetryPolicy{
 		MaxRetries: s.cfg.MaxRetries,
 		BaseDelay:  s.cfg.RetryBaseDelay,
-	}).Normalized()
+	}
+	var progMu sync.Mutex
+	lastCallID, endsWithNL := "", true
 
-	var turnErr error
-	wasAborted := false
-	retries := 0
-	for {
-		p.ClearLastError()
-		if err := p.Run(); err != nil {
-			turnErr = err
-			break
-		}
-		end := p.WaitTurnEnd()
-		if end.Status == "closed" {
-			turnErr = fmt.Errorf("relay rpc exited unexpectedly")
-			break
-		}
-		if end.Status == "error" {
-			code, retryable, retryAfterMs := p.LastError()
-			if retryable && retries < maxRetries {
-				delay := driver.RetryDelay(retryBase, retryMax, retries, retryAfterMs)
-				if retryAfterMs <= 0 {
-					delay += time.Duration(time.Now().UnixNano() % int64(delay/4+1))
+	host := &session.Host{
+		SessionDir:   s.cfg.SessionDir,
+		WorkDir:      s.cfg.WorkDir,
+		RPC:          p,
+		Registry:     s.reg,
+		Hooks:        s.hookRunner,
+		NestedAgents: s.nestedAgents,
+	}
+	res := host.RunTurn(tctx, nil, &retry, session.TurnCallbacks{
+		OnRetry: func(attempt, maxRetries int, code string, wait time.Duration) {
+			fmt.Fprintf(s.cfg.ErrOut, "[retry] code=%s attempt=%d/%d wait=%s\n", code, attempt, maxRetries, wait.Round(time.Millisecond))
+			s.resetStreamState()
+		},
+		OnToolsStart: func(calls []trace.Block) {
+			progMu.Lock()
+			lastCallID, endsWithNL = calls[0].ID, true
+			progMu.Unlock()
+			if len(calls) == 1 {
+				fmt.Fprintf(s.cfg.ErrOut, "[tool:%s]\n", formatToolCallSummary(calls[0]))
+			} else {
+				names := make([]string, len(calls))
+				for i, c := range calls {
+					names[i] = formatToolCallSummary(c)
 				}
-				retries++
-				fmt.Fprintf(s.cfg.ErrOut, "[retry] code=%s attempt=%d/%d wait=%s\n", code, retries, maxRetries, delay.Round(time.Millisecond))
-				if driver.SleepContext(tctx, delay) {
-					s.resetStreamState()
-					continue
+				fmt.Fprintf(s.cfg.ErrOut, "[tools: %s]\n", strings.Join(names, ", "))
+			}
+			s.toolWG.Add(1)
+		},
+		RequestApproval: s.approveFn,
+		OnToolProgress: func(callID, name, chunk string) {
+			if chunk == "" {
+				return
+			}
+			progMu.Lock()
+			defer progMu.Unlock()
+			if callID != lastCallID {
+				if !endsWithNL {
+					fmt.Fprintln(s.cfg.ErrOut)
+				}
+				fmt.Fprintf(s.cfg.ErrOut, "[tool:%s]\n", name)
+				lastCallID = callID
+			}
+			fmt.Fprint(s.cfg.ErrOut, chunk)
+			endsWithNL = strings.HasSuffix(chunk, "\n")
+		},
+		OnToolsDone: func(calls []trace.Block, results []trace.Block, aborted bool) {
+			s.toolWG.Done()
+			progMu.Lock()
+			if !endsWithNL {
+				fmt.Fprintln(s.cfg.ErrOut)
+				endsWithNL = true
+			}
+			progMu.Unlock()
+			if aborted {
+				fmt.Fprintln(s.cfg.ErrOut, "[aborted]")
+				return
+			}
+			byID := make(map[string]trace.Block, len(calls))
+			for _, c := range calls {
+				byID[c.ID] = c
+			}
+			for _, r := range results {
+				if r.IsError {
+					fmt.Fprintf(s.cfg.ErrOut, "[tool:%s] error: %s\n", byID[r.ToolUseID].Name, summarizeToolError(r.Content))
 				}
 			}
-			if end.Error != nil && *end.Error != "" {
-				turnErr = fmt.Errorf("%s", *end.Error)
-			}
-			break
-		}
-		retries = 0
-		if end.Status != "awaiting_tool" {
+		},
+		OnAfterTools: func() {
+			s.applyCompactions(p, 200*time.Millisecond)
+			s.resetStreamState()
+		},
+		OnBeforeEnd: func(end rpcclient.TurnEnd) {
 			s.streamMu.Lock()
 			hadText := s.printedText
 			s.streamMu.Unlock()
@@ -363,63 +397,44 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 				fmt.Fprintln(s.cfg.Out)
 			}
 			if end.Status == "aborted" {
-				wasAborted = true
 				fmt.Fprintln(s.cfg.ErrOut, "[aborted]")
-			}
-		}
-		if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
-			if end.Status == "completed" {
+			} else if end.Status == "completed" {
 				s.applyCompactions(p, 200*time.Millisecond)
 			}
-			break
-		}
-		aborted, err := s.executeTools(tctx, p, end.PendingToolUses)
-		if err != nil || s.runCtx.Err() != nil {
-			break
-		}
-		if aborted {
-			wasAborted = true
-			fmt.Fprintln(s.cfg.ErrOut, "[aborted]")
-			break
-		}
-		s.applyCompactions(p, 200*time.Millisecond)
-		s.resetStreamState()
-	}
+		},
+		OnHookWarning: func(w string) {
+			fmt.Fprintf(s.cfg.ErrOut, "[hook] %s\n", w)
+		},
+	})
 
 	s.turnMu.Lock()
 	s.turnCancel = nil
 	s.turnMu.Unlock()
 	tcancel()
-	inTok, outTok := p.TakeUsage()
-	if inTok > 0 || outTok > 0 {
-		fmt.Fprintf(s.cfg.ErrOut, "[usage] in=%d out=%d\n", inTok, outTok)
+
+	if res.InTokens > 0 || res.OutTokens > 0 {
+		fmt.Fprintf(s.cfg.ErrOut, "[usage] in=%d out=%d\n", res.InTokens, res.OutTokens)
 	}
 	if beforeDone != nil {
 		beforeDone()
 	}
-	turnStatus := "completed"
-	switch {
-	case turnErr != nil:
-		turnStatus = "error"
+	var turnErr error
+	switch res.Status {
+	case "error":
+		if res.Err != nil {
+			turnErr = fmt.Errorf("%s", res.Err.Message)
+		} else {
+			turnErr = fmt.Errorf("provider error")
+		}
 		firstLine, _, _ := strings.Cut(strings.TrimSpace(turnErr.Error()), "\n")
 		s.reportStatus("error", "idle", "", firstLine)
-		s.reportHerdrError(firstLine, inTok, outTok)
-	case wasAborted:
-		turnStatus = "aborted"
+		s.reportHerdrError(firstLine, res.InTokens, res.OutTokens)
+	case "aborted":
 		s.reportStatus("idle", "idle", "", "")
-		s.reportHerdrMetadata("", inTok, outTok)
+		s.reportHerdrMetadata("", res.InTokens, res.OutTokens)
 	default:
 		s.reportStatus("done", "idle", "", "")
-		s.reportHerdrMetadata("", inTok, outTok)
-	}
-	_, leaf := p.Status()
-	for _, w := range s.hookRunner.RunTurnEnd(s.runCtx, hooks.Event{
-		SessionDir:   s.cfg.SessionDir,
-		Cwd:          s.workDirAbs(),
-		Status:       turnStatus,
-		ActiveLeafID: leaf,
-	}) {
-		fmt.Fprintf(s.cfg.ErrOut, "[hook] %s\n", w)
+		s.reportHerdrMetadata("", res.InTokens, res.OutTokens)
 	}
 	return turnErr
 }
@@ -434,76 +449,6 @@ func (s *chatSession) applyCompactions(p *rpcclient.Client, wait time.Duration) 
 		}
 	}
 }
-
-func (s *chatSession) executeTools(tctx context.Context, p *rpcclient.Client, calls []trace.Block) (bool, error) {
-	var progMu sync.Mutex
-	lastCallID, endsWithNL := calls[0].ID, true
-	if len(calls) == 1 {
-		fmt.Fprintf(s.cfg.ErrOut, "[tool:%s]\n", formatToolCallSummary(calls[0]))
-	} else {
-		names := make([]string, len(calls))
-		for i, c := range calls {
-			names[i] = formatToolCallSummary(c)
-		}
-		fmt.Fprintf(s.cfg.ErrOut, "[tools: %s]\n", strings.Join(names, ", "))
-	}
-	onProgress := func(callID, name, chunk string) {
-		if chunk == "" {
-			return
-		}
-		progMu.Lock()
-		defer progMu.Unlock()
-		if callID != lastCallID {
-			if !endsWithNL {
-				fmt.Fprintln(s.cfg.ErrOut)
-			}
-			fmt.Fprintf(s.cfg.ErrOut, "[tool:%s]\n", name)
-			lastCallID = callID
-		}
-		fmt.Fprint(s.cfg.ErrOut, chunk)
-		endsWithNL = strings.HasSuffix(chunk, "\n")
-	}
-	s.toolWG.Add(1)
-	results, aborted := s.reg.Execute(tctx, calls, s.effectiveApprover(), onProgress)
-	s.toolWG.Done()
-	progMu.Lock()
-	if !endsWithNL {
-		fmt.Fprintln(s.cfg.ErrOut)
-	}
-	progMu.Unlock()
-	if !aborted {
-		byID := make(map[string]trace.Block, len(calls))
-		for _, c := range calls {
-			byID[c.ID] = c
-		}
-		cwdAbs := s.workDirAbs()
-		for i := range results {
-			r := &results[i]
-			call := byID[r.ToolUseID]
-			if r.IsError {
-				fmt.Fprintf(s.cfg.ErrOut, "[tool:%s] error: %s\n", call.Name, summarizeToolError(r.Content))
-			}
-			if extra := s.discoverNestedAgentsMD(call); extra != "" {
-				r.Content = strings.TrimRight(r.Content, "\n") + "\n\n" + extra
-			}
-			for _, w := range s.hookRunner.RunPostToolUse(tctx, hooks.Event{
-				SessionDir: s.cfg.SessionDir,
-				Cwd:        cwdAbs,
-				ToolName:   call.Name,
-				ToolInput:  call.Input,
-				IsError:    r.IsError,
-				Output:     clipText(r.Content, 4096),
-			}) {
-				fmt.Fprintf(s.cfg.ErrOut, "[hook] %s\n", w)
-			}
-		}
-	}
-	if s.runCtx.Err() != nil {
-		return aborted, nil
-	}
-	return aborted, p.AppendTool(results)
-}
-
 func (s *chatSession) runREPL(isTTY bool) error {
 	scanner := bufio.NewScanner(s.cfg.In)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
@@ -623,7 +568,7 @@ func (s *chatSession) runREPL(isTTY bool) error {
 			continue
 		}
 		if strings.HasPrefix(line, "/skill:") {
-			expanded, err := s.expandSkillCommand(line)
+			expanded, err := compiler.ExpandSkillCommand(s.cfg.WorkDir, "", line)
 			if err != nil {
 				fmt.Fprintf(s.cfg.ErrOut, "[skill] %v\n", err)
 				continue
@@ -1597,91 +1542,8 @@ func printSessionTree(out io.Writer, sessionDir string) {
 }
 
 func printSessionTreeStyled(out io.Writer, sessionDir string, color bool) {
-	l, err := store.Open(sessionDir)
-	if err != nil {
-		fmt.Fprintf(out, "[tree] error: %v\n", err)
-		return
-	}
-	defer l.Close()
-	hdr := l.Header()
-	activeBranch, activeLeaf := l.ActiveBranch(), l.ActiveLeafID()
-	shortActive := fallbackStr(activeLeaf, "root")
-	if len(shortActive) > 6 {
-		shortActive = shortActive[:6]
-	}
-	fmt.Fprintf(out, "[tree] session=%s  %s@%s\n", hdr.ID, activeBranch, shortActive)
-
-	branches := make([]string, 0, len(hdr.Branches))
-	for b := range hdr.Branches {
-		branches = append(branches, b)
-	}
-	sort.Strings(branches)
-	for _, b := range branches {
-		meta := hdr.Branches[b]
-		mark := " "
-		if b == activeBranch {
-			mark = styleANSI(color, "31", "*")
-		}
-		parent := "root"
-		if meta.ParentBranch != nil {
-			parent = *meta.ParentBranch
-			if meta.ParentRecordID != nil {
-				parent += "@" + *meta.ParentRecordID
-			}
-		}
-		fmt.Fprintf(out, "  %s %s  (from %s)\n", mark, b, parent)
-	}
-
-	path := l.PathToRoot(activeLeaf)
-	start := 0
-	if len(path) > 12 {
-		start = len(path) - 12
-		fmt.Fprintf(out, "  ... (%d earlier entries)\n", start)
-	}
-	for _, e := range path[start:] {
-		head := ""
-		if e.ID == activeLeaf {
-			head = styleANSI(color, "31", " <- HEAD")
-		}
-		preview := ""
-		if e.Type == trace.TypeCompaction {
-			preview = strings.ReplaceAll(strings.TrimSpace(e.Summary), "\n", " ")
-		} else {
-			for _, blk := range e.Content {
-				if blk.Type == trace.BlockText && strings.TrimSpace(blk.Text) != "" {
-					preview = strings.ReplaceAll(strings.TrimSpace(blk.Text), "\n", " ")
-					break
-				}
-				if blk.Type == trace.BlockToolUse {
-					preview = fmt.Sprintf("tool_use(%s)", blk.Name)
-					break
-				}
-			}
-		}
-		preview = clipText(preview, 60)
-		shortID := e.ID
-		if len(shortID) > 6 {
-			shortID = shortID[:6]
-		}
-		role := "asst"
-		switch {
-		case e.Type == trace.TypeCompaction:
-			role = "comp"
-		case e.Source == "user":
-			role = "user"
-		case e.Source == "tool":
-			role = "tool"
-			if preview == "" {
-				preview = "(result)"
-			}
-		case strings.HasPrefix(preview, "tool_use(") && strings.HasSuffix(preview, ")"):
-			role = "call"
-			preview = strings.TrimSuffix(strings.TrimPrefix(preview, "tool_use("), ")")
-		}
-		fmt.Fprintf(out, "  %s  %-4s  %s%s\n", styleANSI(color, "2", shortID), styleANSI(color, "2", role), preview, head)
-	}
+	fmt.Fprint(out, session.FormatTree(sessionDir, session.TreeOptions{Color: color}))
 }
-
 var imageMIMEByExt = map[string]string{
 	".png":  "image/png",
 	".jpg":  "image/jpeg",
@@ -1838,164 +1700,3 @@ func (s *chatSession) workDirAbs() string {
 	return wd
 }
 
-func (s *chatSession) effectiveApprover() runtime.ApprovalFunc {
-	hasHook := s.hookRunner != nil && s.hookRunner.HasPreToolUse()
-	if !hasHook {
-		return s.approveFn
-	}
-	return func(ctx context.Context, call trace.Block) (bool, string) {
-		ok, reason := s.hookRunner.RunPreToolUse(ctx, hooks.Event{
-			SessionDir: s.cfg.SessionDir,
-			Cwd:        s.workDirAbs(),
-			ToolName:   call.Name,
-			ToolInput:  call.Input,
-		})
-		if !ok {
-			return false, reason
-		}
-		if s.approveFn != nil {
-			return s.approveFn(ctx, call)
-		}
-		return true, ""
-	}
-}
-
-func (s *chatSession) expandSkillCommand(line string) (string, error) {
-	rest := strings.TrimPrefix(strings.TrimSpace(line), "/skill:")
-	name, args, _ := strings.Cut(rest, " ")
-	name = strings.TrimSpace(name)
-	args = strings.TrimSpace(args)
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return "", fmt.Errorf("invalid skill name %q (usage: /skill:<name> [message])", name)
-	}
-	_, dirs := compiler.DiscoverContextAndSkills(s.cfg.WorkDir, "")
-
-	// dirs is ordered lowest-to-highest priority (global -> project); scan in reverse so project overrides global.
-	for i := len(dirs) - 1; i >= 0; i-- {
-		skillPath := filepath.Join(dirs[i], name, "SKILL.md")
-		b, err := os.ReadFile(skillPath)
-		if err != nil {
-			continue
-		}
-		out := fmt.Sprintf("<skill name=%q>\n%s\n</skill>", name, strings.TrimSpace(string(b)))
-		if args != "" {
-			out += "\n\n" + args
-		}
-		return out, nil
-	}
-	avail := listAvailableSkills(dirs)
-	if len(avail) > 0 {
-		return "", fmt.Errorf("skill %q not found (available: %s)", name, strings.Join(avail, ", "))
-	}
-	return "", fmt.Errorf("skill %q not found (no skills found in .agents/skills or .relay/skills)", name)
-}
-
-func isSkillDirEntry(parent string, ent os.DirEntry) bool {
-	if ent.IsDir() {
-		return true
-	}
-	if ent.Type()&os.ModeSymlink != 0 {
-		if info, err := os.Stat(filepath.Join(parent, ent.Name())); err == nil && info.IsDir() {
-			return true
-		}
-	}
-	return false
-}
-
-func listAvailableSkills(dirs []string) []string {
-	seen := make(map[string]bool)
-	var names []string
-	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, ent := range entries {
-			if !isSkillDirEntry(dir, ent) || seen[ent.Name()] {
-				continue
-			}
-			if _, err := os.Stat(filepath.Join(dir, ent.Name(), "SKILL.md")); err == nil {
-				seen[ent.Name()] = true
-				names = append(names, ent.Name())
-			}
-		}
-	}
-	sort.Strings(names)
-	return names
-}
-
-func (s *chatSession) discoverNestedAgentsMD(call trace.Block) string {
-	switch call.Name {
-	case "read", "read_file", "edit", "edit_file", "write", "write_file":
-	default:
-		return ""
-	}
-	var rawPath string
-	for _, k := range []string{"path", "file_path"} {
-		if v, ok := call.Input[k].(string); ok && strings.TrimSpace(v) != "" {
-			rawPath = strings.TrimSpace(v)
-			break
-		}
-	}
-	if rawPath == "" {
-		return ""
-	}
-	rootAbs := s.workDirAbs()
-	target := rawPath
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(rootAbs, target)
-	}
-	target = filepath.Clean(target)
-	dir := filepath.Dir(target)
-	relDir, err := filepath.Rel(rootAbs, dir)
-	if err != nil || relDir == "." || relDir == ".." || strings.HasPrefix(relDir, ".."+string(filepath.Separator)) {
-		return ""
-	}
-
-	var chain []string
-	for cur := dir; ; {
-		if cur == rootAbs {
-			break
-		}
-		chain = append(chain, cur)
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
-	}
-	var blocks []string
-	for i := len(chain) - 1; i >= 0; i-- {
-		cand := filepath.Join(chain[i], "AGENTS.md")
-		s.seenAgentsMu.Lock()
-		already := s.seenAgentsMD[cand]
-		s.seenAgentsMu.Unlock()
-		if already {
-			continue
-		}
-		info, err := os.Stat(cand)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		b, err := os.ReadFile(cand)
-		if err != nil {
-			continue
-		}
-		s.seenAgentsMu.Lock()
-		s.seenAgentsMD[cand] = true
-		s.seenAgentsMu.Unlock()
-		text := strings.TrimSpace(string(b))
-		if text == "" {
-			continue
-		}
-		if len(text) > 32*1024 {
-			text = text[:32*1024] + "\n... (truncated)"
-		}
-		relFile, err := filepath.Rel(rootAbs, cand)
-		if err != nil {
-			relFile = cand
-		}
-		blocks = append(blocks, fmt.Sprintf("<nested-context file=%q>\n%s\n</nested-context>", filepath.ToSlash(relFile), text))
-	}
-	return strings.Join(blocks, "\n\n")
-}

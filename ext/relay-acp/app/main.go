@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 	piapp "relay/ext/relay-tool-pi/app"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
+	"relay/ext/session"
 	"relay/ext/store"
 	"relay/ext/toolhost"
 	"relay/internal/profile"
@@ -856,90 +856,30 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		}
 	}
 
-	if len(blocks) == 1 && blocks[0].Type == trace.BlockText {
-		if err := sess.rpc.AppendUser(blocks[0].Text); err != nil {
-			s.sendError(id, -32000, err.Error())
-			return
-		}
-	} else {
-		if err := sess.rpc.AppendBlocks(blocks); err != nil {
-			s.sendError(id, -32000, err.Error())
-			return
-		}
+	var progMu sync.Mutex
+	progBufs := make(map[string]*strings.Builder)
+	host := &session.Host{
+		SessionDir:   sess.dir,
+		WorkDir:      sess.cwd,
+		RPC:          sess.rpc,
+		Registry:     sess.reg,
+		Hooks:        sess.hookRunner,
+		NestedAgents: sess.nestedAgents,
 	}
-
-	stopReason := "end_turn"
-	turnStatus := "completed"
-	defer func() {
-		if sess.hookRunner == nil {
-			return
-		}
-		_, leaf := sess.rpc.Status()
-		for _, w := range sess.hookRunner.RunTurnEnd(s.ctx, hooks.Event{
-			SessionDir:   sess.dir,
-			Cwd:          sess.cwd,
-			Status:       turnStatus,
-			ActiveLeafID: leaf,
-		}) {
-			fmt.Fprintf(os.Stderr, "relay-acp: [hook] %s\n", w)
-		}
-	}()
-
-	for {
-		sess.rpc.ClearLastError()
-		if err := sess.rpc.Run(); err != nil {
-			turnStatus = "error"
-			s.sendError(id, -32000, err.Error())
-			return
-		}
-		end := sess.rpc.WaitTurnEnd()
-		if end.Status == "aborted" || tctx.Err() != nil {
-			stopReason = "cancelled"
-			turnStatus = "aborted"
-			break
-		}
-		if end.Status == "closed" {
-			turnStatus = "error"
-			s.sendError(id, -32000, "relay rpc closed unexpectedly")
-			return
-		}
-		if end.Status == "error" {
-			turnStatus = "error"
-			rawErr := ""
-			if end.Error != nil {
-				rawErr = *end.Error
-			}
-			errCode, retryable, retryAfterMs := sess.rpc.LastError()
-			msg, data := formatProviderError(rawErr, errCode, retryable, retryAfterMs)
-			s.sendErrorData(id, -32000, msg, data)
-			return
-		}
-		if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
-			break
-		}
-
-		byID := make(map[string]trace.Block, len(end.PendingToolUses))
-		for _, tc := range end.PendingToolUses {
-			byID[tc.ID] = tc
-			diffBlock := previewToolDiff(sess.cwd, tc)
-			if diffBlock != nil {
-				sess.setToolDiff(tc.ID, diffBlock)
-			}
-			s.sendToolCall(sess.id, tc, sess.cwd, "pending", diffBlock)
-		}
-
-		approve := func(ctx context.Context, call trace.Block) (bool, string) {
-			if sess.hookRunner != nil && sess.hookRunner.HasPreToolUse() {
-				ok, reason := sess.hookRunner.RunPreToolUse(ctx, hooks.Event{
-					SessionDir: sess.dir,
-					Cwd:        sess.cwd,
-					ToolName:   call.Name,
-					ToolInput:  call.Input,
-				})
-				if !ok {
-					return false, reason
+	res := host.RunTurn(tctx, blocks, nil, session.TurnCallbacks{
+		OnToolsStart: func(calls []trace.Block) {
+			progMu.Lock()
+			progBufs = make(map[string]*strings.Builder)
+			progMu.Unlock()
+			for _, tc := range calls {
+				diffBlock := previewToolDiff(sess.cwd, tc)
+				if diffBlock != nil {
+					sess.setToolDiff(tc.ID, diffBlock)
 				}
+				s.sendToolCall(sess.id, tc, sess.cwd, "pending", diffBlock)
 			}
+		},
+		RequestApproval: func(ctx context.Context, call trace.Block) (bool, string) {
 			sess.diffMu.Lock()
 			diffPreview := sess.toolDiffs[call.ID]
 			sess.diffMu.Unlock()
@@ -948,11 +888,8 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 				s.sendUpdate(sess.id, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": call.ID, "status": "in_progress"})
 			}
 			return allowed, reason
-		}
-
-		var progMu sync.Mutex
-		progBufs := make(map[string]*strings.Builder)
-		onProgress := func(callID, _, chunk string) {
+		},
+		OnToolProgress: func(callID, _, chunk string) {
 			if chunk == "" {
 				return
 			}
@@ -966,46 +903,29 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 			accum := b.String()
 			progMu.Unlock()
 			s.sendToolUpdate(sess.id, callID, "in_progress", accum, nil)
-		}
-
-		results, aborted := sess.reg.Execute(tctx, end.PendingToolUses, approve, onProgress)
-		for i := range results {
-			r := &results[i]
-			call := byID[r.ToolUseID]
-			diffBlock := sess.takeToolDiff(r.ToolUseID)
-			if r.IsError {
-				diffBlock = nil
-			}
-			s.sendToolUpdate(sess.id, r.ToolUseID, toolStatus(r.IsError), r.Content, diffBlock)
-
-			if !aborted {
-				if extra := sess.nestedAgents.DiscoverForToolCall(call.Name, call.Input); extra != "" {
-					r.Content = strings.TrimRight(r.Content, "\n") + "\n\n" + extra
+		},
+		OnToolsDone: func(_ []trace.Block, results []trace.Block, _ bool) {
+			for i := range results {
+				r := &results[i]
+				diffBlock := sess.takeToolDiff(r.ToolUseID)
+				if r.IsError {
+					diffBlock = nil
 				}
-				if sess.hookRunner != nil {
-					for _, w := range sess.hookRunner.RunPostToolUse(tctx, hooks.Event{
-						SessionDir: sess.dir,
-						Cwd:        sess.cwd,
-						ToolName:   call.Name,
-						ToolInput:  call.Input,
-						IsError:    r.IsError,
-						Output:     clipRunes(r.Content, 4096),
-					}) {
-						fmt.Fprintf(os.Stderr, "relay-acp: [hook] %s\n", w)
-					}
-				}
+				s.sendToolUpdate(sess.id, r.ToolUseID, toolStatus(r.IsError), r.Content, diffBlock)
 			}
-		}
-		if err := sess.rpc.AppendTool(results); err != nil {
-			turnStatus = "error"
-			s.sendError(id, -32000, err.Error())
-			return
-		}
-		if aborted || tctx.Err() != nil {
-			stopReason = "cancelled"
-			turnStatus = "aborted"
-			break
-		}
+		},
+		OnHookWarning: func(w string) {
+			fmt.Fprintf(os.Stderr, "relay-acp: [hook] %s\n", w)
+		},
+	})
+	if res.Status == "error" && res.Err != nil {
+		msg, data := formatProviderError(res.Err.Message, res.Err.Code, res.Err.Retryable, res.Err.RetryAfterMs)
+		s.sendErrorData(id, -32000, msg, data)
+		return
+	}
+	stopReason := "end_turn"
+	if res.Status == "aborted" {
+		stopReason = "cancelled"
 	}
 	unlockPrompt()
 	s.sendResult(id, map[string]any{"stopReason": stopReason})
@@ -1064,14 +984,14 @@ func handleSessionSlash(sess *acpSession, line string) (bool, string, error) {
 	arg = strings.TrimSpace(arg)
 	switch cmd {
 	case "/tree":
-		return true, formatSessionTree(sess.dir), nil
+		return true, session.FormatTree(sess.dir, session.TreeOptions{}), nil
 	case "/checkout":
 		if arg == "" {
 			return true, "[checkout] usage: /checkout <id|root>\n", nil
 		}
 		var target *string
 		if arg != "root" {
-			resolved, err := resolveSessionEntryID(sess.dir, arg)
+			resolved, err := session.ResolveEntryID(sess.dir, arg)
 			if err != nil {
 				return true, "", err
 			}
@@ -1092,95 +1012,6 @@ func handleSessionSlash(sess *acpSession, line string) (bool, string, error) {
 	default:
 		return false, "", nil
 	}
-}
-
-func formatSessionTree(sessDir string) string {
-	l, err := store.Open(sessDir)
-	if err != nil {
-		return fmt.Sprintf("[tree] error: %v\n", err)
-	}
-	defer l.Close()
-	hdr := l.Header()
-	activeBranch, activeLeaf := l.ActiveBranch(), l.ActiveLeafID()
-	shortActive := activeLeaf
-	if shortActive == "" {
-		shortActive = "root"
-	} else if len(shortActive) > 6 {
-		shortActive = shortActive[:6]
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "[tree] session=%s  %s@%s\n", hdr.ID, activeBranch, shortActive)
-	branches := make([]string, 0, len(hdr.Branches))
-	for name := range hdr.Branches {
-		branches = append(branches, name)
-	}
-	sort.Strings(branches)
-	for _, name := range branches {
-		meta := hdr.Branches[name]
-		mark := " "
-		if name == activeBranch {
-			mark = "*"
-		}
-		parent := "root"
-		if meta.ParentBranch != nil {
-			parent = *meta.ParentBranch
-			if meta.ParentRecordID != nil {
-				parent += "@" + *meta.ParentRecordID
-			}
-		}
-		fmt.Fprintf(&b, "  %s %s  (from %s)\n", mark, name, parent)
-	}
-	path := l.PathToRoot(activeLeaf)
-	start := 0
-	if len(path) > 12 {
-		start = len(path) - 12
-		fmt.Fprintf(&b, "  ... (%d earlier entries)\n", start)
-	}
-	for _, e := range path[start:] {
-		head := ""
-		if e.ID == activeLeaf {
-			head = " <- HEAD"
-		}
-		shortID := e.ID
-		if len(shortID) > 6 {
-			shortID = shortID[:6]
-		}
-		preview := ""
-		if e.Type == trace.TypeCompaction {
-			preview = strings.ReplaceAll(strings.TrimSpace(e.Summary), "\n", " ")
-		} else {
-			for _, blk := range e.Content {
-				if blk.Type == trace.BlockText && strings.TrimSpace(blk.Text) != "" {
-					preview = strings.ReplaceAll(strings.TrimSpace(blk.Text), "\n", " ")
-					break
-				}
-				if blk.Type == trace.BlockToolUse {
-					preview = "tool_use(" + blk.Name + ")"
-					break
-				}
-			}
-		}
-		role := "asst"
-		switch {
-		case e.Type == trace.TypeCompaction:
-			role = "comp"
-		case e.Source == "user":
-			role = "user"
-		case e.Source == "tool":
-			role = "tool"
-			if preview == "" {
-				preview = "(result)"
-			}
-		case strings.HasPrefix(preview, "tool_use(") && strings.HasSuffix(preview, ")"):
-			role = "call"
-			preview = strings.TrimSuffix(strings.TrimPrefix(preview, "tool_use("), ")")
-		}
-		if len(preview) > 60 {
-			preview = preview[:60] + "..."
-		}
-		fmt.Fprintf(&b, "  %s  %-4s  %s%s\n", shortID, role, preview, head)
-	}
-	return b.String()
 }
 
 func defaultRelayBin() string {
@@ -1308,15 +1139,6 @@ func isImageExt(path string) bool {
 	default:
 		return false
 	}
-}
-
-func resolveSessionEntryID(sessDir, arg string) (string, error) {
-	l, err := store.Open(sessDir)
-	if err != nil {
-		return "", err
-	}
-	defer l.Close()
-	return l.ResolveEntryID(arg)
 }
 
 type multiFlag []string
