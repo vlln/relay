@@ -18,6 +18,8 @@ type CompatConfig struct {
 	SupportsCacheControlOnTools *bool  `json:"supports_cache_control_on_tools,omitempty"` // default true (false for Fireworks etc.)
 	PromptCaching               *bool  `json:"prompt_caching,omitempty"`                 // default true
 	PromptCacheKey              string `json:"prompt_cache_key,omitempty"`               // optional explicit OpenAI prompt_cache_key
+	MaxImageEdge                int    `json:"max_image_edge,omitempty"`                 // max longest image edge in px (<0 disables resizing)
+	MaxImageBytes               int    `json:"max_image_bytes,omitempty"`                // max single media payload bytes (<0 disables cap)
 }
 
 // Merge overlays non-empty fields from ov onto c, returning a new CompatConfig.
@@ -53,6 +55,12 @@ func (c *CompatConfig) Merge(ov *CompatConfig) *CompatConfig {
 	if v := strings.TrimSpace(ov.PromptCacheKey); v != "" {
 		out.PromptCacheKey = v
 	}
+	if ov.MaxImageEdge != 0 {
+		out.MaxImageEdge = ov.MaxImageEdge
+	}
+	if ov.MaxImageBytes != 0 {
+		out.MaxImageBytes = ov.MaxImageBytes
+	}
 	return &out
 }
 
@@ -67,6 +75,8 @@ type ResolvedCompat struct {
 	PromptCaching               bool
 	PromptCacheKey              string
 	IsOpenAIOfficial            bool
+	MaxImageEdge                int
+	MaxImageBytes               int
 }
 
 func isOpenAIReasoningModel(model string) bool {
@@ -109,6 +119,16 @@ func ResolveCompat(protocol, baseURL, model string, ov *CompatConfig) ResolvedCo
 		SupportsCacheControlOnTools: !strings.Contains(lowerURL, "fireworks.ai"),
 		PromptCaching:               true,
 		IsOpenAIOfficial:            isOpenAI,
+		MaxImageEdge:                defaultOpenAIMaxImageEdge,
+		MaxImageBytes:               defaultOpenAIMaxImageBytes,
+	}
+	switch protocol {
+	case ProtocolAnthropic:
+		rc.MaxImageEdge = defaultAnthropicMaxImageEdge
+		rc.MaxImageBytes = defaultAnthropicMaxImageBytes
+	case ProtocolGoogleGenAI:
+		rc.MaxImageEdge = defaultGeminiMaxImageEdge
+		rc.MaxImageBytes = defaultGeminiMaxImageBytes
 	}
 	if isReasoning {
 		rc.MaxTokensField = "max_completion_tokens"
@@ -135,6 +155,12 @@ func ResolveCompat(protocol, baseURL, model string, ov *CompatConfig) ResolvedCo
 	rc.SupportsCacheControlOnTools = boolOr(ov.SupportsCacheControlOnTools, rc.SupportsCacheControlOnTools)
 	rc.PromptCaching = boolOr(ov.PromptCaching, rc.PromptCaching)
 	rc.PromptCacheKey = strOr(ov.PromptCacheKey, rc.PromptCacheKey)
+	if ov.MaxImageEdge != 0 {
+		rc.MaxImageEdge = ov.MaxImageEdge
+	}
+	if ov.MaxImageBytes != 0 {
+		rc.MaxImageBytes = ov.MaxImageBytes
+	}
 	return rc
 }
 

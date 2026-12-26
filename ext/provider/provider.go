@@ -256,6 +256,7 @@ func (c *Client) Stream(ctx context.Context, req trace.ModelRequest, onDelta fun
 	if err := validateHTTPConfig(c.cfg); err != nil {
 		return ActionResult{}, err
 	}
+	req = PrepareRequestMedia(req, c.cfg.Protocol, ResolveCompat(c.cfg.Protocol, c.cfg.BaseURL, req.Model, c.cfg.Compat))
 	switch c.cfg.Protocol {
 	case ProtocolAnthropic:
 		return c.streamAnthropic(ctx, req, onDelta)
