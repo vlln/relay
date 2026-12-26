@@ -9,5 +9,4 @@ coverage.out
 
 __pycache__/
 *.pyc
-relay
 experiments/treegrpo-harness-ab/.session/

@@ -52,10 +52,10 @@ func parseOSC7501States(raw string) (states []string, msgs [][]byte) {
 	return states, msgs
 }
 
-// TestHerdrPTYCtrlCDuringApprovalDoesNotSwallowNextInputOrFlashWorking reproduces
+// TestOSCStatusPTYCtrlCDuringApprovalDoesNotSwallowNextInputOrFlashWorking reproduces
 // the real TTY Ctrl-C-during-approval bug: pressing Ctrl-C at [approve] must NOT
 // flash a spurious "working" OSC 7501 state and must NOT swallow the next /quit line.
-func TestHerdrPTYCtrlCDuringApprovalDoesNotSwallowNextInputOrFlashWorking(t *testing.T) {
+func TestOSCStatusPTYCtrlCDuringApprovalDoesNotSwallowNextInputOrFlashWorking(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
@@ -169,9 +169,9 @@ func TestHerdrPTYCtrlCDuringApprovalDoesNotSwallowNextInputOrFlashWorking(t *tes
 	}
 }
 
-// TestHerdrPTYOSC7501ChineseErrorValidUTF8 verifies that long multi-byte UTF-8 error
+// TestOSCStatusPTYChineseErrorValidUTF8 verifies that long multi-byte UTF-8 error
 // messages clipped for OSC 7501 msg= remain strictly valid UTF-8 after base64 decode.
-func TestHerdrPTYOSC7501ChineseErrorValidUTF8(t *testing.T) {
+func TestOSCStatusPTYChineseErrorValidUTF8(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")

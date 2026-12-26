@@ -26,7 +26,6 @@ func printHelp(out io.Writer, color bool) {
 		{"/verify", "check active session branch and entry counts"},
 		{"/checkout <id|root>", "move HEAD without copying history"},
 		{"/fork <prof> <sess>", "fork trace to a new profile and session"},
-		{"/split [sess]", "fork session and open in a new split pane (Herdr terminal)"},
 		{"/model [proto/]model", "show or switch model on a forked session"},
 		{"/skill:<name> [msg]", "explicitly invoke a skill (.agents/skills or .relay/skills)"},
 		{"/compact [summary]", "append a manual summary snapshot"},
@@ -171,13 +170,6 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		fmt.Fprintf(s.cfg.Out, "[forked] session=%s fingerprint=%s boundary=%s\n",
 			forkRes.SessionID, forkRes.ProfileFingerprint, forkRes.ForkBoundary)
-	case "/split":
-		newSess, paneID, err := s.splitInHerdr(arg)
-		if err != nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[split] error: %v\n", err)
-			return true, nil
-		}
-		fmt.Fprintf(s.cfg.Out, "[split] pane=%s session=%s\n", paneID, newSess)
 	default:
 		fmt.Fprintf(s.cfg.ErrOut, "[chat] unknown command %q (type /help)\n", line)
 	}

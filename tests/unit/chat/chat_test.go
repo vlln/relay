@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +12,6 @@ import (
 	"path/filepath"
 	"relay/tests/testutil"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"unicode/utf8"
@@ -224,43 +222,11 @@ func TestChatAtFileMediaSessionsAndModelSwitch(t *testing.T) {
 	}
 }
 
-// TestCoverageChatSlashCommandsAndHerdr exercises /help, /status, /tree, /compact,
-// /checkout, invalid /fork recovery, and HERDR_SOCKET_PATH unix IPC in RunChat.
-func TestCoverageChatSlashCommandsAndHerdr(t *testing.T) {
+// TestCoverageChatSlashCommands exercises /help, /status, /tree, /compact,
+// /checkout, invalid /fork recovery, and confirms removed /split is unknown.
+func TestCoverageChatSlashCommands(t *testing.T) {
 	bin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
-
-	// Start a mock Herdr unix socket server to verify pane.report_agent & pane.release_agent.
-	// macOS limits sockaddr_un sun_path to 104 bytes; t.TempDir() embeds the
-	// long test name and overflows it. Keep the socket in a short-lived,
-	// short-named directory while tmp continues to hold session fixtures.
-	sockDir, err := os.MkdirTemp("", "h")
-	if err != nil {
-		t.Fatalf("socket dir: %v", err)
-	}
-	defer os.RemoveAll(sockDir)
-	sockPath := filepath.Join(sockDir, "s")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen unix: %v", err)
-	}
-	defer ln.Close()
-	var herdrHits atomic.Int32
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			herdrHits.Add(1)
-			var buf [512]byte
-			_, _ = conn.Read(buf[:])
-			_, _ = conn.Write([]byte("{}\n"))
-			_ = conn.Close()
-		}
-	}()
-	t.Setenv("HERDR_SOCKET_PATH", sockPath)
-	t.Setenv("HERDR_PANE_ID", "pane-1")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -282,10 +248,11 @@ func TestCoverageChatSlashCommandsAndHerdr(t *testing.T) {
 		"/compact manual summary",
 		"/checkout root",
 		"/fork only-one-arg",
+		"/split",
 		"/quit",
 	}, "\n") + "\n")
 
-	err = cli.RunChat(cli.ChatConfig{
+	err := cli.RunChat(cli.ChatConfig{
 		BinaryPath: bin,
 		ProfileDir: profDir,
 		SessionDir: sessDir,
@@ -303,11 +270,11 @@ func TestCoverageChatSlashCommandsAndHerdr(t *testing.T) {
 			t.Fatalf("missing %q in chat output:\n%s", want, gotOut)
 		}
 	}
-	if !strings.Contains(errOut.String(), "[compact] first_kept_id=") {
-		t.Fatalf("expected [compact] ack on stderr, got %q", errOut.String())
+	if strings.Contains(gotOut, "/split") {
+		t.Fatalf("removed /split must not appear in /help output:\n%s", gotOut)
 	}
-	if herdrHits.Load() < 2 {
-		t.Fatalf("expected herdr unix RPC calls, got %d", herdrHits.Load())
+	if !strings.Contains(errOut.String(), "[compact] first_kept_id=") || !strings.Contains(errOut.String(), `unknown command "/split"`) {
+		t.Fatalf("expected compact ack and unknown /split on stderr, got %q", errOut.String())
 	}
 }
 
@@ -534,138 +501,5 @@ func TestCLI_ContinueWithDifferentModelAutoForks(t *testing.T) {
 	}
 	if !strings.Contains(string(out2), "oa-ok") || !strings.Contains(string(out2), "forked session=") {
 		t.Fatalf("expected auto-fork and oa-ok output, got:\n%s", out2)
-	}
-}
-
-func TestHerdrBlockedStateSeqAndResumeArgv(t *testing.T) {
-	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
-	bin := testutil.BuildRelay(t)
-	tmp := t.TempDir()
-
-	sockDir, err := os.MkdirTemp("", "hb")
-	if err != nil {
-		t.Fatalf("socket dir: %v", err)
-	}
-	defer os.RemoveAll(sockDir)
-	sockPath := filepath.Join(sockDir, "s")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen unix: %v", err)
-	}
-	defer ln.Close()
-
-	type herdrMsg struct {
-		Method string         `json:"method"`
-		Params map[string]any `json:"params"`
-	}
-	var mu sync.Mutex
-	var msgs []herdrMsg
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			var buf [2048]byte
-			n, _ := conn.Read(buf[:])
-			if n > 0 {
-				var m herdrMsg
-				if json.Unmarshal(bytes.TrimSpace(buf[:n]), &m) == nil {
-					mu.Lock()
-					msgs = append(msgs, m)
-					mu.Unlock()
-				}
-			}
-			_, _ = conn.Write([]byte("{}\n"))
-			_ = conn.Close()
-		}
-	}()
-	t.Setenv("HERDR_SOCKET_PATH", sockPath)
-	t.Setenv("HERDR_PANE_ID", "pane-42")
-
-	var step atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := step.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		if n == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": "c1",
-				"choices": []any{map[string]any{
-					"finish_reason": "tool_calls",
-					"message": map[string]any{
-						"role": "assistant",
-						"tool_calls": []any{map[string]any{
-							"id":       "tc_1",
-							"type":     "function",
-							"function": map[string]any{"name": "bash", "arguments": `{"command":"echo herdr-ok"}`},
-						}},
-					},
-				}},
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":      "c2",
-			"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "all-done"}}},
-		})
-	}))
-	defer srv.Close()
-
-	profDir := testutil.WriteCLITestProfile(t, srv.URL)
-	sessDir := filepath.Join(tmp, "sess-herdr")
-	var out, errOut bytes.Buffer
-	in := strings.NewReader("run bash\ny\n/quit\n")
-
-	err = cli.RunChat(cli.ChatConfig{
-		BinaryPath:  bin,
-		ProfileDir:  profDir,
-		SessionDir:  sessDir,
-		WorkDir:     tmp,
-		ApproveMode: "ask",
-		In:          in,
-		Out:         &out,
-		ErrOut:      &errOut,
-	})
-	if err != nil {
-		t.Fatalf("RunChat failed: %v\nstderr=%s", err, errOut.String())
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(msgs) < 5 {
-		t.Fatalf("expected >= 5 Herdr RPC messages, got %d: %#v", len(msgs), msgs)
-	}
-	var prevSeq int64
-	sawBlocked, sawResume, sawRelease := false, false, false
-	for _, m := range msgs {
-		seqF, ok := m.Params["seq"].(float64)
-		if !ok || int64(seqF) <= prevSeq {
-			t.Fatalf("expected strictly increasing seq, prev=%d got=%v in %#v", prevSeq, m.Params["seq"], m)
-		}
-		prevSeq = int64(seqF)
-		if m.Method == "pane.report_agent" {
-			if m.Params["state"] == "blocked" {
-				if msg, _ := m.Params["message"].(string); strings.Contains(msg, "bash") {
-					sawBlocked = true
-				}
-			}
-			if argv, ok := m.Params["resume_argv"].([]any); ok && len(argv) >= 4 && argv[0] == "relay" && argv[1] == "chat" {
-				if m.Params["agent_session_id"] == "sess-herdr" {
-					sawResume = true
-				}
-			}
-		}
-		if m.Method == "pane.release_agent" {
-			sawRelease = true
-		}
-	}
-	if !sawBlocked {
-		t.Fatalf("expected blocked state with bash message in Herdr RPCs: %#v", msgs)
-	}
-	if !sawResume {
-		t.Fatalf("expected agent_session_id and resume_argv in Herdr RPCs: %#v", msgs)
-	}
-	if !sawRelease {
-		t.Fatalf("expected pane.release_agent on exit: %#v", msgs)
 	}
 }

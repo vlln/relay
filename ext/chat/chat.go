@@ -79,13 +79,6 @@ type chatSession struct {
 	inThinking      bool
 	seenToolCalls   map[string]bool
 
-	herdrMu      sync.Mutex
-	herdrWake    chan struct{}
-	herdrDone    chan struct{}
-	herdrQueue   []herdrEvent
-	herdrRelease bool
-	herdrClosed  bool
-
 	restoreTTYOnce sync.Once
 	restoreTTYFn   func()
 }
@@ -186,7 +179,6 @@ func RunChat(cfg ChatConfig) error {
 		runCtx: runCtx, cancelRun: cancelRun,
 	}
 	defer s.restoreTerminal()
-	s.startHerdrWorker()
 	proc, err := s.startSessionRPC()
 	if err != nil {
 		return err
@@ -196,9 +188,9 @@ func RunChat(cfg ChatConfig) error {
 		if p := s.getProc(); p != nil {
 			p.Stop()
 		}
-		s.releaseHerdr()
+		s.clearStatus()
 	}()
-	s.reportStatus("idle", "idle", "", "")
+	s.reportStatus("idle", "", "")
 
 	if isStdin || cfg.Prompt != "" {
 		stopSig := s.watchSignals()
@@ -258,7 +250,7 @@ func (s *chatSession) watchSignals() func() {
 			if p := s.getProc(); p != nil {
 				p.Stop()
 			}
-			s.releaseHerdr()
+			s.clearStatus()
 			s.restoreTerminal()
 			os.Exit(0)
 		}
@@ -288,8 +280,7 @@ func (s *chatSession) forkAndRestart(newProfile, newSession, newModelSpec string
 		return store.ForkResult{}, err
 	}
 	s.setProc(nextProc)
-	s.reportStatus("idle", "idle", "", "")
-	s.reportHerdrMetadata("", 0, 0, 0)
+	s.reportStatus("idle", "", "")
 	return forkRes, nil
 }
 
@@ -315,7 +306,7 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 	if err := s.appendUserPrompt(p, line); err != nil {
 		return err
 	}
-	s.reportStatus("working", "working", "", "")
+	s.reportStatus("working", "", "")
 	tctx, tcancel := context.WithCancel(s.runCtx)
 	s.turnMu.Lock()
 	s.turnCancel = tcancel
@@ -449,14 +440,11 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 			turnErr = fmt.Errorf("provider error")
 		}
 		firstLine, _, _ := strings.Cut(strings.TrimSpace(turnErr.Error()), "\n")
-		s.reportStatus("error", "idle", "", firstLine)
-		s.reportHerdrError(firstLine, res.InTokens, res.OutTokens, res.CacheReadTokens)
+		s.reportStatus("error", "", firstLine)
 	case "aborted":
-		s.reportStatus("idle", "idle", "", "")
-		s.reportHerdrMetadata("", res.InTokens, res.OutTokens, res.CacheReadTokens)
+		s.reportStatus("idle", "", "")
 	default:
-		s.reportStatus("done", "idle", "", "")
-		s.reportHerdrMetadata("", res.InTokens, res.OutTokens, res.CacheReadTokens)
+		s.reportTurnDone()
 	}
 	return turnErr
 }
@@ -729,7 +717,7 @@ func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, slot *app
 		} else {
 			fmt.Fprintf(s.cfg.ErrOut, "[approve] allow %s? [y/n/always]: ", call.Name)
 		}
-		s.reportStatus("blocked", "blocked", "permission", blockMsg)
+		s.reportStatus("blocked", "permission", blockMsg)
 		var ans string
 		if isTTY && replyCh != nil {
 			select {
@@ -743,7 +731,7 @@ func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, slot *app
 			}
 			ans = scanner.Text()
 		}
-		s.reportStatus("working", "working", "", "")
+		s.reportStatus("working", "", "")
 		switch strings.ToLower(strings.TrimSpace(ans)) {
 		case "y", "yes":
 			return true, ""

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,10 +45,10 @@ func openLinuxPTY(t *testing.T) (master, slave *os.File) {
 	return m, s
 }
 
-// TestHerdrMultiWindowSameSecondBurst verifies that launching N=5 concurrent
+// TestChatConcurrentSameSecondBurst verifies that launching N=5 concurrent
 // `relay chat --tool-sets pi` processes in the same repo at the same instant
 // produces 5 distinct session dirs with zero lock collisions.
-func TestHerdrMultiWindowSameSecondBurst(t *testing.T) {
+func TestChatConcurrentSameSecondBurst(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
@@ -110,47 +109,19 @@ func TestHerdrMultiWindowSameSecondBurst(t *testing.T) {
 	}
 }
 
-// TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival runs `relay chat --tool-sets pi --approve ask`
-// in a real Linux PTY with a slow (250ms) Herdr Unix socket server, verifying:
+// TestRealPTYApprovalRaceOSC7501AndErrorSurvival runs `relay chat --tool-sets pi --approve ask`
+// in a real Linux PTY without any Herdr environment variables, verifying:
 // 1. Instant "y\n" on [approve] is NOT misrouted as [steered] or denied.
-// 2. Raw PTY bytes emit OSC 7501 idle/working/blocked/done/error/clear without RELAY_OSC_STATUS=1.
+// 2. Raw PTY bytes emit OSC 7501 idle/working/blocked/done(+token usage msg)/error/clear without Herdr env.
 // 3. Streamed text before tool call does not glue onto [call:bash].
 // 4. Interactive TTY survives HTTP 400 error, redraws prompt, and completes a follow-up turn.
-func TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
+func TestRealPTYApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
 	workDir := filepath.Join(tmp, "repo")
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	// Slow Herdr Unix socket server (250ms delay) to maximize the approval race window.
-	sockDir, err := os.MkdirTemp("", "hp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(sockDir)
-	sockPath := filepath.Join(sockDir, "s")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func(c net.Conn) {
-				defer c.Close()
-				var buf [2048]byte
-				_, _ = c.Read(buf[:])
-				time.Sleep(250 * time.Millisecond)
-				_, _ = c.Write([]byte("{}\n"))
-			}(conn)
-		}
-	}()
 
 	var step atomic.Int32
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +136,7 @@ func TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
 			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Checking...\"}}\n\n")
 			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
 			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"bash\",\"input\":{}}}\n\n")
-			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"echo HERDR_PTY_OK\\\"}\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"echo PTY_BASH_OK\\\"}\"}}\n\n")
 			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n")
 			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":8}}\n\n")
 			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
@@ -211,8 +182,6 @@ func TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
 		"ANTHROPIC_API_KEY=test-key",
 		"ANTHROPIC_BASE_URL="+stub.URL,
 		"RELAY_HOME="+filepath.Join(tmp, "home"),
-		"HERDR_SOCKET_PATH="+sockPath,
-		"HERDR_PANE_ID=pane-pty",
 	)
 	if err := cmd.Start(); err != nil {
 		_ = slave.Close()
@@ -262,7 +231,7 @@ func TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
 
 	waitFor("[main@root]", 5*time.Second)
 	_, _ = io.WriteString(master, "run bash\n")
-	// Immediately send "y\n" the moment [approve] appears (while slow Herdr socket is still pending).
+	// Immediately send "y\n" the moment [approve] appears.
 	waitFor("[approve] allow bash", 5*time.Second)
 	_, _ = io.WriteString(master, "y\n")
 	waitFor("TURN1_DONE", 5*time.Second)
@@ -288,8 +257,8 @@ func TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
 	if strings.Contains(all, "[steered]") || strings.Contains(all, "denied by user") {
 		t.Fatalf("approval race regression detected in PTY output:\n%q", all)
 	}
-	if !strings.Contains(all, "HERDR_PTY_OK") {
-		t.Fatalf("expected bash tool output HERDR_PTY_OK in PTY:\n%q", all)
+	if !strings.Contains(all, "PTY_BASH_OK") {
+		t.Fatalf("expected bash tool output PTY_BASH_OK in PTY:\n%q", all)
 	}
 	if strings.Contains(all, "Checking...[call:bash]") {
 		t.Fatalf("streamed text glued to [call:bash] without newline:\n%q", all)
@@ -298,12 +267,22 @@ func TestRealPTYHerdrApprovalRaceOSC7501AndErrorSurvival(t *testing.T) {
 		"\x1b]7501;state=idle:app=relay\x1b\\",
 		"\x1b]7501;state=working:app=relay\x1b\\",
 		"\x1b]7501;state=blocked:app=relay:kind=permission",
-		"\x1b]7501;state=done:app=relay\x1b\\",
+		"\x1b]7501;state=done:app=relay:msg=",
 		"\x1b]7501;state=error:app=relay",
 		"\x1b]7501;state=clear:app=relay\x1b\\",
 	} {
 		if !strings.Contains(all, osc) {
 			t.Fatalf("missing OSC 7501 sequence %q in PTY output:\n%q", osc, all)
 		}
+	}
+	_, msgs := parseOSC7501States(all)
+	sawUsageMsg := false
+	for _, m := range msgs {
+		if strings.Contains(string(m), "in=") && strings.Contains(string(m), "out=") {
+			sawUsageMsg = true
+		}
+	}
+	if !sawUsageMsg {
+		t.Fatalf("expected base64 token usage in done OSC 7501 msg, decoded msgs=%q", msgs)
 	}
 }
