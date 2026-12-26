@@ -5,10 +5,10 @@
 
 ## 1. Layered Package DAG
 
-`relay` ships as a **single static, zero-dependency core binary** (`./relay`) plus 8 optional outer-kit binaries (`make build-ext` → `./bin/relay-*`). Internally, packages enforce a strict one-way layered DAG with zero global mutable state:
+`relay` ships as a **single static, zero-dependency multicall binary** (`./relay`, embedding all built-in extensions by default; build with `-tags no_ext` for a core-only binary) plus 9 optional outer-kit applets (`make build-ext` → `./bin/relay-*`). Internally, packages enforce a strict one-way layered DAG with zero global mutable state:
 
 ```
-cmd/relay (CLI dispatcher: rpc | chat | build | fork | project | verify | version)
+cmd/relay (CLI dispatcher: rpc | chat | acp | serve | build | fork | project | verify | version)
   ├── Layer 0 Core (PURE — zero os/exec, zero net/http, zero callbacks, Pareto-ratcheted)
   │     ├── pkg/relay           # Embeddable Go narrow waist (Engine, Open, Fork, StreamProvider, ProviderError, ErrBusy, ErrProfileMismatch)
   │     └── internal/kernel     # Effect-yielding state machine: Mailbox, 4 verbs, awaiting_tool yield, StreamProvider seam
@@ -19,10 +19,12 @@ cmd/relay (CLI dispatcher: rpc | chat | build | fork | project | verify | versio
         ├── ext/driver          # Embedded Go turn loop: retries/Retry-After, CompactFunc, Reset fence, AbortPendingTools
         ├── ext/runtime         # Tool registry: resident-jsonl + soft cancel, ApprovalFunc, <runtime> envelope
         ├── ext/toolhost        # Canonical resident-jsonl server loop (Serve, PrintTools, FormatControlEventAttrs)
-        ├── ext/toolschema      # Unified tool JSON schemas (FS, Shell, PTY, Subagent, Web)
+        ├── ext/toolschema      # Unified tool JSON schemas (FS, Shell, PTY, Subagent, Web, Pi)
         ├── ext/compiler        # Build-time only: extends, SYSTEM.d, skills -> frozen v3 EffectiveProfile
         ├── ext/rpcclient       # Full-duplex JSONL RPC client for `relay rpc`
         ├── ext/chat            # Minimal reference CLI (`relay chat`)
+        ├── ext/daemon          # Optional multi-session Unix-socket daemon (`relay serve`)
+        ├── ext/hooks           # Optional Layer 2 shell hooks (`pre_tool_use`, `post_tool_use`, `turn_end`)
         └── ext/procutil        # Cross-platform process-group & stdin-EOF lifecycle helpers
 ```
 
@@ -47,6 +49,7 @@ All companion binaries under `ext/relay-*` interact solely via public contracts 
 | `relay-tool-pty` | `resident-jsonl` | Stateful pseudo-terminal tool with ring-buffered output and LSP-style soft cancel preserving PTY state. |
 | `relay-tool-subagent` | `resident-jsonl` ↔ `relay rpc` | Isolated child-agent delegation tool. |
 | `relay-tool-web` | `resident-jsonl` | Web fetch/search tool process. |
+| `relay-tool-pi` | `resident-jsonl` | 4-tool `pi` parity preset (`read`, `bash`, `edit`, `write`) with streaming `bash`, binary image support, and SHA-256 stale-file guard. |
 | `relay-compact` | RPC JSONL / trace | External compaction operator watching usage and appending `compaction` entries. |
 | `relay-mcp` | MCP stdio ↔ `resident-jsonl` | Bridge exposing standard stdio MCP servers as stateful `resident-jsonl` tools (with `notifications/cancelled` soft cancel and `--list-tools`). |
 | `relay-acp` | ACP v1 JSON-RPC 2.0 ↔ `relay rpc` | Editor adapter (Zed, JetBrains) with streaming updates, `session/load` CAS blob hydration, and interactive `session/request_permission`. |
@@ -64,7 +67,7 @@ Relay forbids internal mock unit tests (`cmd/`, `ext/`, `internal/`, `pkg/` cont
   - `FuzzProviderAllProtocolsSSE`, `FuzzProviderRetryAfterHeader` (`tests/unit/provider`)
   - `FuzzDriverRetryDelay`, `FuzzDriverEventQueueCoalescing` (`tests/unit/driver`)
   - `FuzzRelayForkOnArbitrarySessionJSONL` (`tests/unit/pkg_relay`)
-- **Cross-Platform Compilation (`make cross-check`)**: Verifies `CGO_ENABLED=0` builds for all 9 binaries across `linux/amd64`, `darwin/arm64`, and `windows/amd64` (27 binaries total).
+- **Cross-Platform Compilation (`make cross-check`)**: Verifies `CGO_ENABLED=0` builds for all 10 binaries across `linux/amd64`, `darwin/arm64`, and `windows/amd64` (30 binaries total) plus `js/wasm` and `wasip1/wasm` L0/driver builds.
 - **Formal Model Checking (`make tlc`)**: Checks `docs/spec/kernel.tla` + `docs/spec/kernel.cfg` with TLC (0 invariant violations).
 - **Multi-Scale Pareto Benchmarks (`make pareto` / `make bench`)**: Measures `L` (`tools/pareto-l`), `T` (`ns/op`), and `S` (`B/op`, disk I/O) at $N = 10^2, 10^4, 10^6$ under immutable test lock (`make test-lock`).
 - **Downstream Host Gate (`make downstream-check`)**: Runs downstream host adapter & real-binary black-box `-race` regression tests against the live local `relay` tree.

@@ -22,7 +22,7 @@ Reuse these existing primitives instead of re-implementing local helpers (enforc
 | --- | --- |
 | Resident-jsonl tool server loop (`--list-tools`, cancel, progress) | `ext/toolhost.Serve` / `toolhost.PrintTools` |
 | Runtime control-plane XML envelope (`<runtime event=...>`) | `ext/toolhost.FormatControlEventAttrs` (or `runtime.FormatControlEvent`) |
-| Tool JSON schemas & parameter names | `ext/toolschema` (`FS`, `Shell`, `PTY`, `Subagent`, `Web`) |
+| Tool JSON schemas & parameter names | `ext/toolschema` (`FS`, `Shell`, `PTY`, `Subagent`, `Web`, `Pi`) |
 | Compaction cut, ephemeral filtering, CAS blob hydration & replay | `trace.Log.Project` / `trace.ProjectWithBlobStrings` |
 | Atomic file write (`tmp -> Sync -> Close -> Rename`) in `trace` | `internal/trace.writeAtomicFile` |
 | Short random hex IDs | `trace.NewID()` |
@@ -70,11 +70,11 @@ make vet     # go vet ./...
 3. Long-tail & multi-scale benchmarks: `make bench` and `make pareto`
 4. **TLA+ Formal Verification**: Whenever changing worker state transitions, mailbox draining, `HEAD`/branch minting, compaction cuts, or crash recovery, update `docs/spec/kernel.tla` / `kernel.cfg` and run `make tlc` (0 invariant violations required).
 
-### Layer 1 (`ext/provider/`, `ext/driver/`, `ext/runtime/`, `ext/chat/`, `ext/compiler/`, `cmd/relay/`)
+### Layer 1 (`ext/provider/`, `ext/driver/`, `ext/runtime/`, `ext/chat/`, `ext/compiler/`, `ext/daemon/`, `ext/hooks/`, `cmd/relay/`)
 1. `make guard vet test`
 2. Add or verify end-to-end coverage under `tests/` for provider streaming, tool dispatch, cancellation, or session replay.
 
-### Layer 2 (`ext/relay-*`: `relay-tool-shell`, `relay-tool-fs`, `relay-tool-pty`, `relay-tool-subagent`, `relay-tool-web`, `relay-compact`, `relay-mcp`, `relay-acp`)
+### Layer 2 (`ext/relay-*`: `relay-tool-shell`, `relay-tool-fs`, `relay-tool-pty`, `relay-tool-subagent`, `relay-tool-web`, `relay-tool-pi`, `relay-compact`, `relay-mcp`, `relay-acp`)
 1. `make guard vet test`
 2. Build all binaries (`make build build-ext`) and verify cross-compilation (`make cross-check` for `linux/amd64`, `darwin/arm64`, `windows/amd64`) so OS-specific files (`*_linux.go`, `*_darwin.go`, `*_other.go`) never drift.
 3. Run subprocess end-to-end tests covering the modified extension (e.g. `session/load` + large `BlobRef` hydration for `relay-acp`, 20 KB ANSI flood for `relay-tool-pty`).

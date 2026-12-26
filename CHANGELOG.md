@@ -2,6 +2,18 @@
 
 All notable changes to **relay** are documented here.
 
+## v3.1.0 — 2026-12-25
+
+### Coding Agent, Herdr & ACP Integration
+- **Multi-Session Unix-Socket Daemon (`relay serve` / `--daemon`)**: Optional Layer 2 daemon (`ext/daemon`) sharing a pooled HTTP/2 client across concurrent sessions (~110 KiB marginal PSS/session), supporting exclusive `rw` writer / live `ro` observer attach and `--idle-ttl` hibernation with transparent cold reopen and `.lock` release.
+- **First-Class ACP & `pi` Parity (`relay acp`, `relay-tool-pi`)**: Built-in `relay acp` subcommand with zero-config auto-profile, repeatable `--tool-sets`, `/tree` and `/checkout`, `session/request_permission`, `session/cancel`, and `session/load`; bundled 4-tool `pi` preset (`read`, `bash`, `edit`, `write`) with streaming `bash`, binary image support, and SHA-256 stale-file guard.
+- **Herdr Protocol & `/split` (`ext/chat`)**: Native OSC 7501 6-state status emission (UTF-8 rune-safe clipping), bounded drop-oldest Herdr Unix Socket worker with guaranteed `pane.release_agent` on exit, `pane.report_metadata`, error `notification.show`, full-flag `resume_argv`, cancellation-safe `Ctrl-C` approval handling, and `/split` session fork + right-pane spawn with orphan cleanup on failure.
+- **Zero-Copy Skills, `--thinking`, Shell Hooks & Nested `AGENTS.md`**:
+  - Zero-copy skill discovery from `~/.agents/skills/`, `.agents/skills/`, and `.relay/skills/` (project overrides global, symlink support, `<available_skills>` indexed by `location` + `sha256` without copying into cached profiles, explicit `/skill:<name>` invocation, zero disk writes on cache hit, and removal of `read_skill` auto-injection).
+  - Reasoning control via `--thinking off|low|medium|high` (and `config.json` `thinking` default) wired to Anthropic `thinking.budget_tokens` and OpenAI `reasoning_effort`.
+  - Lightweight Layer 2 shell hooks (`ext/hooks`: `pre_tool_use`, `post_tool_use`, `turn_end`) loaded from global and project `.relay/config.json`.
+  - On-demand nested subdirectory `AGENTS.md` injection (`<nested-context>`) on first file access without mutating `profile_fingerprint`.
+
 ## v3.0.1 — 2026-12-20
 
 ### Packaging & Archival

@@ -29,25 +29,77 @@
 
 **Prerequisites:** Go `1.26.1+` (matching `go.mod`; zero third-party module dependencies). Optional: Java and `tla2tools.jar` for `make tlc`.
 
+### 1. Zero-config coding agent (`relay chat`)
+
 ```bash
-make build build-ext
-./relay build --src examples/profiles/coding --out ./my-agent.profile --context ./AGENTS.md # or freehand, pty, readonly
-./relay chat --profile ./my-agent.profile --session ./sess -p "Summarize README.md"
+make build                                  # single static binary (all built-in tools included)
+export ANTHROPIC_API_KEY="sk-ant-..."       # or OPENAI_API_KEY / DEEPSEEK_API_KEY
+./relay chat                                # interactive session (auto-loads AGENTS.md & skills)
+./relay chat -p "Fix the failing tests"     # one-shot prompt
+./relay chat -c                             # continue most recent session in .relay/sessions
+./relay chat --tool-sets pi --thinking medium       # 4-tool pi preset + reasoning level (off|low|medium|high)
 ```
+
+Auto-discovers `AGENTS.md` (including nested subdirectory `AGENTS.md` on first file access) and zero-copy skills from `~/.agents/skills/`, `.agents/skills/`, or `.relay/skills/` (project overrides global; symlinks supported; indexed by path + SHA-256 without copying into cached profiles; invoke explicitly with `/skill:<name>`). Composable `--tool-sets`: `fs,shell,pty,subagent,web,pi` (default mounts 13 tools; `--tool-sets pi` mounts the 4-tool preset).
+
+Supported environment variables: `ANTHROPIC_API_KEY` (`ANTHROPIC_BASE_URL`), `OPENAI_API_KEY` (`OPENAI_BASE_URL`), `DEEPSEEK_API_KEY` (`DEEPSEEK_BASE_URL`), `RELAY_HOME` (default `~/.relay`, optional `~/.relay/config.json`), and `RELAY_DAEMON` (default Unix socket for `--daemon`).
 
 <p align="center">
   <img src="docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
 </p>
 <p align="center"><em>Tool call, <code>/checkout</code>, and fork in <code>relay chat</code> (local SSE mock).</em></p>
 
-<details>
-<summary>More modes (RPC, MCP, ACP, verify)</summary>
+### 2. Editor integration (`relay acp`) & multi-window daemon (`relay serve`)
 
 ```bash
+# ACP v1 over stdio (Zed, JetBrains, toad) — zero-config or with --profile / --model
+./relay acp --tool-sets pi
+
+# Optional multi-session Unix-socket daemon (shared HTTP/2 pool, ~110 KiB/session, idle hibernation)
+./relay serve --socket ~/.relay/relay.sock --idle-ttl 5m
+export RELAY_DAEMON=~/.relay/relay.sock
+./relay chat                                # attaches to daemon automatically
+```
+
+<details>
+<summary>Optional <code>~/.relay/config.json</code> example</summary>
+
+```json
+{
+  "provider": {
+    "protocol": "anthropic",
+    "base_url": "https://api.anthropic.com",
+    "model": "claude-sonnet-4-5",
+    "api_key_env": "ANTHROPIC_API_KEY"
+  },
+  "thinking": "medium",
+  "hooks": {
+    "pre_tool_use": [{"matcher": "bash", "command": "sh -c 'cat >/dev/null'"}],
+    "turn_end": [{"command": "sh -c 'cat >/dev/null'"}]
+  }
+}
+```
+
+Project-level `<workDir>/.relay/config.json` also supports `hooks` (`pre_tool_use` non-zero exit blocks the tool call; `post_tool_use` and `turn_end` log warnings only on non-zero exit). CLI `--thinking` overrides `config.json`.
+</details>
+
+<details>
+<summary>Reproducible profiles & all commands (build, rpc, fork, project, verify, MCP)</summary>
+
+```bash
+# Compile a frozen, fingerprinted EffectiveProfile
+./relay build --src examples/profiles/coding --out ./my-agent.profile --context ./AGENTS.md
+./relay chat --profile ./my-agent.profile --session ./sess -p "Summarize README.md"
+
+# Headless microkernel RPC, trace branching, dataset projection & offline verification
 ./relay rpc --profile ./my-agent.profile --session ./sess
-./bin/relay-mcp --list-tools -- npx -y @modelcontextprotocol/server-filesystem .
-./bin/relay-acp --relay ./relay --profile ./my-agent.profile
+./relay fork --from ./sess --to ./sess-b --profile ./my-agent.profile
+./relay project --profile ./my-agent.profile --session ./sess --mode dataset
 ./relay verify --session ./sess --profile ./my-agent.profile
+
+# MCP bridge (via multicall symlink from `make build-ext`)
+make build-ext
+./bin/relay-mcp --list-tools -- npx -y @modelcontextprotocol/server-filesystem .
 ```
 </details>
 
