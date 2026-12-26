@@ -27,6 +27,10 @@ jobs:
             goarch: arm64
             ext: ""
             archive: tar.gz
+          - goos: darwin
+            goarch: amd64
+            ext: ""
+            archive: tar.gz
           - goos: windows
             goarch: amd64
             ext: ".exe"

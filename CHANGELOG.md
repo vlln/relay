@@ -4,6 +4,11 @@ All notable changes to **relay** are documented here.
 
 ## Unreleased
 
+## v3.2.0 — 2026-12-26
+
+### Release & Cross-Platform Hardening
+- **Release Matrix & Cross-Platform Portability (`.github/workflows/release.yml`, `ext/compiler`, `ext/relay-acp`)**: Added `darwin/amd64` release archive alongside `linux/amd64`, `linux/arm64`, `darwin/arm64` and `windows/amd64`; fixed pi default system prompt dropping `Current date`/`Current working directory` on hosts without `pi` on PATH; `readFileURI` supports Windows `file:///C:/` and `file://C:/` drive URIs; Unix-only mode/signal assumptions excluded from Windows CI.
+
 ### Layer 2 Shared Session Runtime & Compaction
 - **Unified Session Host (`ext/session`)**: Extracted the shared Layer 2 turn/tool execution loop (`session.Host.RunTurn` with `TurnCallbacks` projection hooks, Layer 2 shell hooks, nested `AGENTS.md` injection, and optional `RetryPolicy`) and unified session tree/prefix helpers (`session.FormatTree`, `session.ResolveEntryID`); migrated both `ext/chat` (`-299` lines) and `ext/relay-acp` (`-178` lines) onto `ext/session` and `ext/compiler` runtime helpers while keeping `ext/rpc` strictly Layer 1, and decomposed `ext/chat` (`chat.go`, `commands.go`, `osc_status.go`) and `ext/relay-acp` (`main.go`, `session.go`, `protocol.go`) so no file in `ext/` exceeds 1,000 lines.
 - **Safe Auto-Compaction & Unified `/compact` (`ext/session`, `ext/chat`, `ext/relay-acp`)**: Added `BuildCompactionSummary` and `CompactManual` aligning `first_kept_id` strictly to `trace.SourceUser` boundaries without splitting `tool_use`/`tool_result` pairs; wired single-attempt auto-compaction on `context_overflow` (gated by `!StepSawOutput()`) and unified manual `/compact` across `relay chat` and `relay acp` (advertised in `available_commands_update`).
