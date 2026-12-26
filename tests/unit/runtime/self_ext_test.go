@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -10,12 +11,18 @@ import (
 )
 
 func TestFindExtBinaryIgnoresCWDBinAndSiblingDirs(t *testing.T) {
+	// Windows exec.LookPath only resolves executable extensions from PATHEXT.
+	exeName := "relay-tool-pi"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+
 	workDir := t.TempDir()
 	cwdBinDir := filepath.Join(workDir, "bin")
 	if err := os.MkdirAll(cwdBinDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	decoy := filepath.Join(cwdBinDir, "relay-tool-pi")
+	decoy := filepath.Join(cwdBinDir, exeName)
 	if err := os.WriteFile(decoy, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +38,7 @@ func TestFindExtBinaryIgnoresCWDBinAndSiblingDirs(t *testing.T) {
 
 	// PATH lookup is still honored for external/no_ext fallback mode.
 	pathDir := t.TempDir()
-	pathBin := filepath.Join(pathDir, "relay-tool-pi")
+	pathBin := filepath.Join(pathDir, exeName)
 	if err := os.WriteFile(pathBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
