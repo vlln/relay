@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"relay/tests/testutil"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"unicode/utf8"
@@ -533,5 +534,138 @@ func TestCLI_ContinueWithDifferentModelAutoForks(t *testing.T) {
 	}
 	if !strings.Contains(string(out2), "oa-ok") || !strings.Contains(string(out2), "forked session=") {
 		t.Fatalf("expected auto-fork and oa-ok output, got:\n%s", out2)
+	}
+}
+
+func TestHerdrBlockedStateSeqAndResumeArgv(t *testing.T) {
+	t.Setenv("RELAY_TOOL_SHELL", testutil.BuildShell(t))
+	bin := testutil.BuildRelay(t)
+	tmp := t.TempDir()
+
+	sockDir, err := os.MkdirTemp("", "hb")
+	if err != nil {
+		t.Fatalf("socket dir: %v", err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "s")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer ln.Close()
+
+	type herdrMsg struct {
+		Method string         `json:"method"`
+		Params map[string]any `json:"params"`
+	}
+	var mu sync.Mutex
+	var msgs []herdrMsg
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			var buf [2048]byte
+			n, _ := conn.Read(buf[:])
+			if n > 0 {
+				var m herdrMsg
+				if json.Unmarshal(bytes.TrimSpace(buf[:n]), &m) == nil {
+					mu.Lock()
+					msgs = append(msgs, m)
+					mu.Unlock()
+				}
+			}
+			_, _ = conn.Write([]byte("{}\n"))
+			_ = conn.Close()
+		}
+	}()
+	t.Setenv("HERDR_SOCKET_PATH", sockPath)
+	t.Setenv("HERDR_PANE_ID", "pane-42")
+
+	var step atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := step.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "c1",
+				"choices": []any{map[string]any{
+					"finish_reason": "tool_calls",
+					"message": map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"id":       "tc_1",
+							"type":     "function",
+							"function": map[string]any{"name": "bash", "arguments": `{"command":"echo herdr-ok"}`},
+						}},
+					},
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "c2",
+			"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "all-done"}}},
+		})
+	}))
+	defer srv.Close()
+
+	profDir := testutil.WriteCLITestProfile(t, srv.URL)
+	sessDir := filepath.Join(tmp, "sess-herdr")
+	var out, errOut bytes.Buffer
+	in := strings.NewReader("run bash\ny\n/quit\n")
+
+	err = cli.RunChat(cli.ChatConfig{
+		BinaryPath:  bin,
+		ProfileDir:  profDir,
+		SessionDir:  sessDir,
+		WorkDir:     tmp,
+		ApproveMode: "ask",
+		In:          in,
+		Out:         &out,
+		ErrOut:      &errOut,
+	})
+	if err != nil {
+		t.Fatalf("RunChat failed: %v\nstderr=%s", err, errOut.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(msgs) < 5 {
+		t.Fatalf("expected >= 5 Herdr RPC messages, got %d: %#v", len(msgs), msgs)
+	}
+	var prevSeq int64
+	sawBlocked, sawResume, sawRelease := false, false, false
+	for _, m := range msgs {
+		seqF, ok := m.Params["seq"].(float64)
+		if !ok || int64(seqF) <= prevSeq {
+			t.Fatalf("expected strictly increasing seq, prev=%d got=%v in %#v", prevSeq, m.Params["seq"], m)
+		}
+		prevSeq = int64(seqF)
+		if m.Method == "pane.report_agent" {
+			if m.Params["state"] == "blocked" {
+				if msg, _ := m.Params["message"].(string); strings.Contains(msg, "bash") {
+					sawBlocked = true
+				}
+			}
+			if argv, ok := m.Params["resume_argv"].([]any); ok && len(argv) >= 4 && argv[0] == "relay" && argv[1] == "chat" {
+				if m.Params["agent_session_id"] == "sess-herdr" {
+					sawResume = true
+				}
+			}
+		}
+		if m.Method == "pane.release_agent" {
+			sawRelease = true
+		}
+	}
+	if !sawBlocked {
+		t.Fatalf("expected blocked state with bash message in Herdr RPCs: %#v", msgs)
+	}
+	if !sawResume {
+		t.Fatalf("expected agent_session_id and resume_argv in Herdr RPCs: %#v", msgs)
+	}
+	if !sawRelease {
+		t.Fatalf("expected pane.release_agent on exit: %#v", msgs)
 	}
 }

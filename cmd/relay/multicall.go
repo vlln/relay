@@ -12,6 +12,7 @@ import (
 	compactapp "relay/ext/relay-compact/app"
 	mcpapp "relay/ext/relay-mcp/app"
 	fsapp "relay/ext/relay-tool-fs/app"
+	piapp "relay/ext/relay-tool-pi/app"
 	ptyapp "relay/ext/relay-tool-pty/app"
 	shellapp "relay/ext/relay-tool-shell/app"
 	subagentapp "relay/ext/relay-tool-subagent/app"
@@ -21,6 +22,7 @@ import (
 var multicallApplets = map[string]func(){
 	"relay-tool-shell":    shellapp.Main,
 	"relay-tool-fs":       fsapp.Main,
+	"relay-tool-pi":       piapp.Main,
 	"relay-tool-pty":      ptyapp.Main,
 	"relay-tool-subagent": subagentapp.Main,
 	"relay-tool-web":      webapp.Main,
@@ -52,4 +54,8 @@ func dispatchMulticall() bool {
 		return true
 	}
 	return false
+}
+
+func runACPSubcommand(args []string) error {
+	return acpapp.Run(args)
 }

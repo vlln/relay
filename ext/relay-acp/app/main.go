@@ -17,10 +17,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sort"
+
+	"relay/ext/compiler"
+	piapp "relay/ext/relay-tool-pi/app"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
-	"relay/ext/toolhost"
 	"relay/ext/store"
+	"relay/ext/toolhost"
 	"relay/internal/profile"
 	"relay/internal/trace"
 )
@@ -56,8 +60,12 @@ type acpMCPServer struct {
 type acpServer struct {
 	ctx           context.Context
 	relayBin      string
+	daemonSocket  string
 	mcpBin        string
 	profileDir    string
+	modelSpec     string
+	thinking      string
+	toolSets      []string
 	sessionsDir   string
 	toolsCfg      string
 	autoApprove   bool
@@ -142,6 +150,16 @@ func (s *acpServer) sendToolText(sessionID, callID, status, text string) {
 	})
 }
 
+func (s *acpServer) sendAvailableCommands(sessionID string) {
+	s.sendUpdate(sessionID, map[string]any{
+		"sessionUpdate": "available_commands_update",
+		"availableCommands": []map[string]any{
+			{"name": "tree", "description": "Inspect Relay session branches and active leaf path"},
+			{"name": "checkout", "description": "Switch HEAD to an entry id or root to branch non-destructively"},
+		},
+	})
+}
+
 func (s *acpServer) callClient(ctx context.Context, method string, params any) (jsonRPCMsg, error) {
 	idKey := fmt.Sprintf("agent-%d", s.nextID.Add(1))
 	idRaw, _ := json.Marshal(idKey)
@@ -168,7 +186,7 @@ func (s *acpServer) callClient(ctx context.Context, method string, params any) (
 }
 
 func (s *acpServer) requestPermission(ctx context.Context, sess *acpSession, call trace.Block) (bool, string) {
-	if s.autoApprove || call.Name == "read_file" || call.Name == "read_skill" {
+	if s.autoApprove || call.Name == "read_file" || call.Name == "read" {
 		return true, ""
 	}
 	sess.allowMu.Lock()
@@ -287,10 +305,48 @@ func (s *acpServer) attachMCPServers(reg *runtime.Registry, cwd string, mcpServe
 	return discovered
 }
 
+func (s *acpServer) resolveSessionProfile(sessDir, cwd string) (string, error) {
+	if s.profileDir != "" {
+		return s.profileDir, nil
+	}
+	workDir := strings.TrimSpace(cwd)
+	if workDir == "" {
+		workDir = "."
+	}
+	if log, err := store.Open(sessDir); err == nil {
+		fp := log.Header().ProfileFingerprint
+		_ = log.Close()
+		if fp != "" {
+			sessProf := filepath.Join(sessDir, ".profile")
+			if sp, err := store.LoadProfile(sessProf); err == nil && sp.Fingerprint == fp {
+				return sessProf, nil
+			}
+			if s.modelSpec == "" {
+				cand := filepath.Join(workDir, ".relay", "profiles", compiler.ShortFingerprint(fp))
+				if sp, err := store.LoadProfile(cand); err == nil && sp.Fingerprint == fp {
+					if abs, err := filepath.Abs(cand); err == nil {
+						return abs, nil
+					}
+					return cand, nil
+				}
+			}
+		}
+	}
+	res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, ModelSpec: s.modelSpec, Thinking: s.thinking, ToolSets: s.toolSets})
+	if err != nil {
+		return "", fmt.Errorf("auto-compile profile: %w", err)
+	}
+	return res.OutDir, nil
+}
+
 func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMCPServer) (*acpSession, error) {
 	cwd = strings.TrimSpace(cwd)
+	baseProfileDir, err := s.resolveSessionProfile(sessDir, cwd)
+	if err != nil {
+		return nil, err
+	}
 	reg := runtime.NewRegistry()
-	reg.RegisterDefaults(s.toolTimeout, s.profileDir, cwd, s.relayBin)
+	reg.RegisterDefaults(s.toolTimeout, baseProfileDir, cwd, s.relayBin)
 
 	resolveAbs := func(p string) string {
 		if p == "" {
@@ -305,9 +361,16 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 		return p
 	}
 	if s.clientFSRead {
-		reg.Register("read_file", func(ctx context.Context, _ string, input map[string]any, _ func(string)) (string, bool, error) {
+		clientRead := func(ctx context.Context, _ string, input map[string]any, _ func(string)) (string, bool, error) {
 			path, _ := input["path"].(string)
-			resp, err := s.callClient(ctx, "fs/read_text_file", map[string]any{"sessionId": sessID, "path": resolveAbs(path)})
+			params := map[string]any{"sessionId": sessID, "path": resolveAbs(path)}
+			if off, ok := input["offset"].(float64); ok && off > 0 {
+				params["line"] = int(off)
+			}
+			if lim, ok := input["limit"].(float64); ok && lim > 0 {
+				params["limit"] = int(lim)
+			}
+			resp, err := s.callClient(ctx, "fs/read_text_file", params)
 			if err != nil {
 				return "", true, err
 			}
@@ -322,10 +385,20 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 				return string(raw), false, nil
 			}
 			return out.Content, false, nil
+		}
+		origRead := reg.Handler("read")
+		reg.Register("read_file", clientRead)
+		reg.Register("read", func(ctx context.Context, callID string, input map[string]any, onProgress func(string)) (string, bool, error) {
+			if origRead != nil {
+				if path, _ := input["path"].(string); isImageExt(path) {
+					return origRead(ctx, callID, input, onProgress)
+				}
+			}
+			return clientRead(ctx, callID, input, onProgress)
 		})
 	}
 	if s.clientFSWrite {
-		reg.Register("write_file", func(ctx context.Context, _ string, input map[string]any, _ func(string)) (string, bool, error) {
+		clientWrite := func(ctx context.Context, _ string, input map[string]any, _ func(string)) (string, bool, error) {
 			path, _ := input["path"].(string)
 			content, _ := input["content"].(string)
 			resp, err := s.callClient(ctx, "fs/write_text_file", map[string]any{"sessionId": sessID, "path": resolveAbs(path), "content": content})
@@ -336,7 +409,49 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 				return resp.Error.Message, true, nil
 			}
 			return "ok", false, nil
-		})
+		}
+		reg.Register("write_file", clientWrite)
+		reg.Register("write", clientWrite)
+		if s.clientFSRead {
+			clientEdit := func(ctx context.Context, _ string, input map[string]any, _ func(string)) (string, bool, error) {
+				rawPath, _ := input["path"].(string)
+				if strings.TrimSpace(rawPath) == "" {
+					return "missing required string parameter: path", true, nil
+				}
+				rawEdits, ok := input["edits"].([]any)
+				if !ok || len(rawEdits) == 0 {
+					return "Edit tool input is invalid. edits must contain at least one replacement.", true, nil
+				}
+				absPath := resolveAbs(rawPath)
+				readResp, err := s.callClient(ctx, "fs/read_text_file", map[string]any{"sessionId": sessID, "path": absPath})
+				if err != nil {
+					return "", true, err
+				}
+				if readResp.Error != nil {
+					return readResp.Error.Message, true, nil
+				}
+				rawRes, _ := json.Marshal(readResp.Result)
+				var readOut struct {
+					Content string `json:"content"`
+				}
+				if err := json.Unmarshal(rawRes, &readOut); err != nil {
+					return fmt.Sprintf("Could not decode fs/read_text_file response: %v", err), true, nil
+				}
+				updated, count, errMsg := piapp.ApplyEdits(rawPath, readOut.Content, rawEdits)
+				if errMsg != "" {
+					return errMsg, true, nil
+				}
+				writeResp, err := s.callClient(ctx, "fs/write_text_file", map[string]any{"sessionId": sessID, "path": absPath, "content": updated})
+				if err != nil {
+					return "", true, err
+				}
+				if writeResp.Error != nil {
+					return writeResp.Error.Message, true, nil
+				}
+				return fmt.Sprintf("Successfully replaced %d block(s) in %s.", count, rawPath), false, nil
+			}
+			reg.Register("edit", clientEdit)
+		}
 	}
 	if s.toolsCfg != "" {
 		if err := reg.LoadExternalFile(s.toolsCfg); err != nil {
@@ -346,7 +461,7 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 	}
 
 	discoveredTools := s.attachMCPServers(reg, cwd, mcpServers)
-	effectiveProfileDir, err := prepareSessionProfile(s.profileDir, sessDir, discoveredTools)
+	effectiveProfileDir, err := prepareSessionProfile(baseProfileDir, sessDir, discoveredTools)
 	if err != nil {
 		reg.Close()
 		return nil, fmt.Errorf("prepare session profile: %w", err)
@@ -367,9 +482,10 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 	}
 
 	rpc, err := rpcclient.Start(rpcclient.Config{
-		BinaryPath: s.relayBin,
-		ProfileDir: effectiveProfileDir,
-		SessionDir: sessDir,
+		BinaryPath:   s.relayBin,
+		DaemonSocket: s.daemonSocket,
+		ProfileDir:   effectiveProfileDir,
+		SessionDir:   sessDir,
 		OnDelta: func(blockType, text string) {
 			switch blockType {
 			case "text":
@@ -405,10 +521,12 @@ func (s *acpServer) handleSessionNew(id, params json.RawMessage) {
 		return
 	}
 	if _, err := s.setupSession(sessID, sessDir, p.CWD, p.MCPServers); err != nil {
+		_ = os.RemoveAll(sessDir)
 		s.sendError(id, -32000, err.Error())
 		return
 	}
 	s.sendResult(id, map[string]any{"sessionId": sessID})
+	s.sendAvailableCommands(sessID)
 }
 
 func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.ToolDeclaration) (string, error) {
@@ -494,6 +612,11 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 	}
 	req := log.Project(&profile.EffectiveProfile{})
 	_ = log.Close()
+
+	if _, err := s.setupSession(p.SessionID, sessDir, p.CWD, p.MCPServers); err != nil {
+		s.sendError(id, -32000, err.Error())
+		return
+	}
 	for _, m := range req.Messages {
 		for _, b := range m.Content {
 			switch b.Type {
@@ -512,12 +635,8 @@ func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
 			}
 		}
 	}
-
-	if _, err := s.setupSession(p.SessionID, sessDir, p.CWD, p.MCPServers); err != nil {
-		s.sendError(id, -32000, err.Error())
-		return
-	}
 	s.sendResult(id, map[string]any{})
+	s.sendAvailableCommands(p.SessionID)
 }
 
 func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
@@ -574,6 +693,16 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		tcancel()
 	}()
 
+	if handled, reply, err := handleSessionSlash(sess, strings.TrimSpace(userText)); handled {
+		if err != nil {
+			s.sendError(id, -32000, err.Error())
+			return
+		}
+		s.sendChunk(sess.id, "agent_message_chunk", reply)
+		s.sendResult(id, map[string]any{"stopReason": "end_turn"})
+		return
+	}
+
 	if err := sess.rpc.AppendUser(userText); err != nil {
 		s.sendError(id, -32000, err.Error())
 		return
@@ -592,6 +721,14 @@ func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
 		}
 		if end.Status == "closed" {
 			s.sendError(id, -32000, "relay rpc closed unexpectedly")
+			return
+		}
+		if end.Status == "error" {
+			errMsg := "provider turn failed"
+			if end.Error != nil && strings.TrimSpace(*end.Error) != "" {
+				errMsg = strings.TrimSpace(*end.Error)
+			}
+			s.sendError(id, -32000, errMsg)
 			return
 		}
 		if end.Status != "awaiting_tool" || len(end.PendingToolUses) == 0 {
@@ -676,25 +813,189 @@ func (s *acpServer) closeAll() {
 	}
 }
 
-func Main() {
-	relayBin := flag.String("relay", "relay", "path to relay binary")
-	mcpBin := flag.String("mcp-bin", runtime.FindExtBinary("RELAY_MCP", "relay-mcp"), "optional path to relay-mcp binary for ACP session mcpServers")
-	profileDir := flag.String("profile", "", "frozen EffectiveProfile directory")
-	sessionsDir := flag.String("sessions-dir", filepath.Join(os.TempDir(), "relay-acp-sessions"), "directory to store Relay session traces")
-	toolsCfg := flag.String("tools", "", "optional external resident-jsonl tools JSON config")
-	autoApprove := flag.Bool("auto-approve", false, "skip ACP session/request_permission prompts and auto-approve tools")
-	toolTimeout := flag.Duration("tool-timeout", 60*time.Second, "default timeout for built-in and session MCP tools")
-	cancelGrace := flag.Duration("cancel-grace", 300*time.Millisecond, "soft cancel grace period for session MCP tools")
-	flag.Parse()
+func handleSessionSlash(sess *acpSession, line string) (bool, string, error) {
+	cmd, arg, _ := strings.Cut(line, " ")
+	arg = strings.TrimSpace(arg)
+	switch cmd {
+	case "/tree":
+		return true, formatSessionTree(sess.dir), nil
+	case "/checkout":
+		if arg == "" {
+			return true, "[checkout] usage: /checkout <id|root>\n", nil
+		}
+		var target *string
+		if arg != "root" {
+			resolved, err := resolveSessionEntryID(sess.dir, arg)
+			if err != nil {
+				return true, "", err
+			}
+			target = &resolved
+		}
+		if err := sess.rpc.Checkout(target); err != nil {
+			return true, "", err
+		}
+		branch, leaf := "main", "root"
+		if l, err := store.Open(sess.dir); err == nil {
+			branch = l.ActiveBranch()
+			if lid := l.ActiveLeafID(); lid != "" {
+				leaf = lid
+			}
+			_ = l.Close()
+		}
+		return true, fmt.Sprintf("[checkout] branch=%s leaf=%s\n", branch, leaf), nil
+	default:
+		return false, "", nil
+	}
+}
 
-	if *profileDir == "" {
-		fmt.Fprintln(os.Stderr, "usage: relay-acp --profile <effective-profile-dir> [--relay <bin>] [--mcp-bin <bin>] [--sessions-dir <dir>] [--tools <tools.json>] [--auto-approve]")
+func formatSessionTree(sessDir string) string {
+	l, err := store.Open(sessDir)
+	if err != nil {
+		return fmt.Sprintf("[tree] error: %v\n", err)
+	}
+	defer l.Close()
+	hdr := l.Header()
+	activeBranch, activeLeaf := l.ActiveBranch(), l.ActiveLeafID()
+	shortActive := activeLeaf
+	if shortActive == "" {
+		shortActive = "root"
+	} else if len(shortActive) > 6 {
+		shortActive = shortActive[:6]
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[tree] session=%s  %s@%s\n", hdr.ID, activeBranch, shortActive)
+	branches := make([]string, 0, len(hdr.Branches))
+	for name := range hdr.Branches {
+		branches = append(branches, name)
+	}
+	sort.Strings(branches)
+	for _, name := range branches {
+		meta := hdr.Branches[name]
+		mark := " "
+		if name == activeBranch {
+			mark = "*"
+		}
+		parent := "root"
+		if meta.ParentBranch != nil {
+			parent = *meta.ParentBranch
+			if meta.ParentRecordID != nil {
+				parent += "@" + *meta.ParentRecordID
+			}
+		}
+		fmt.Fprintf(&b, "  %s %s  (from %s)\n", mark, name, parent)
+	}
+	path := l.PathToRoot(activeLeaf)
+	start := 0
+	if len(path) > 12 {
+		start = len(path) - 12
+		fmt.Fprintf(&b, "  ... (%d earlier entries)\n", start)
+	}
+	for _, e := range path[start:] {
+		head := ""
+		if e.ID == activeLeaf {
+			head = " <- HEAD"
+		}
+		shortID := e.ID
+		if len(shortID) > 6 {
+			shortID = shortID[:6]
+		}
+		preview := ""
+		if e.Type == trace.TypeCompaction {
+			preview = strings.ReplaceAll(strings.TrimSpace(e.Summary), "\n", " ")
+		} else {
+			for _, blk := range e.Content {
+				if blk.Type == trace.BlockText && strings.TrimSpace(blk.Text) != "" {
+					preview = strings.ReplaceAll(strings.TrimSpace(blk.Text), "\n", " ")
+					break
+				}
+				if blk.Type == trace.BlockToolUse {
+					preview = "tool_use(" + blk.Name + ")"
+					break
+				}
+			}
+		}
+		role := "asst"
+		switch {
+		case e.Type == trace.TypeCompaction:
+			role = "comp"
+		case e.Source == "user":
+			role = "user"
+		case e.Source == "tool":
+			role = "tool"
+			if preview == "" {
+				preview = "(result)"
+			}
+		case strings.HasPrefix(preview, "tool_use(") && strings.HasSuffix(preview, ")"):
+			role = "call"
+			preview = strings.TrimSuffix(strings.TrimPrefix(preview, "tool_use("), ")")
+		}
+		if len(preview) > 60 {
+			preview = preview[:60] + "..."
+		}
+		fmt.Fprintf(&b, "  %s  %-4s  %s%s\n", shortID, role, preview, head)
+	}
+	return b.String()
+}
+
+func defaultRelayBin() string {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		base := strings.TrimSuffix(filepath.Base(exe), ".exe")
+		if base == "relay" || strings.HasPrefix(base, "relay-") {
+			// When invoked as `relay acp`, exe itself is the relay binary.
+			if base == "relay" {
+				return exe
+			}
+		}
+	}
+	return "relay"
+}
+
+func defaultACPSessionsDir() string {
+	if home := compiler.RelayHome(""); home != "" {
+		return filepath.Join(home, "acp-sessions")
+	}
+	return filepath.Join(os.TempDir(), "relay-acp-sessions")
+}
+
+func Main() {
+	if err := Run(os.Args[1:]); err != nil {
+		if err == flag.ErrHelp {
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "relay-acp: %v\n", err)
 		os.Exit(2)
+	}
+}
+
+func Run(args []string) error {
+	fs := flag.NewFlagSet("acp", flag.ContinueOnError)
+	relayBin := fs.String("relay", defaultRelayBin(), "path to relay binary")
+	mcpBin := fs.String("mcp-bin", runtime.FindExtBinary("RELAY_MCP", "relay-mcp"), "optional path to relay-mcp binary for ACP session mcpServers")
+	profileDir := fs.String("profile", "", "optional frozen EffectiveProfile directory (auto-compiled per session cwd if omitted)")
+	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
+	thinking := fs.String("thinking", "", "optional reasoning/thinking level for zero-config mode (off, low, medium, high)")
+	var toolSets multiFlag
+	fs.Var(&toolSets, "tool-sets", "built-in tool sets for zero-config mode: fs, shell, pty, subagent, web, pi (repeatable or comma-separated)")
+	sessionsDir := fs.String("sessions-dir", defaultACPSessionsDir(), "directory to store Relay session traces")
+	toolsCfg := fs.String("tools", "", "optional external resident-jsonl tools JSON config")
+	autoApprove := fs.Bool("auto-approve", false, "skip ACP session/request_permission prompts and auto-approve tools")
+	daemonSock := fs.String("daemon", os.Getenv("RELAY_DAEMON"), "optional relay serve Unix socket path (defaults to $RELAY_DAEMON)")
+	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for built-in and session MCP tools")
+	cancelGrace := fs.Duration("cancel-grace", 300*time.Millisecond, "soft cancel grace period for session MCP tools")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := compiler.ValidateToolSets(toolSets); err != nil {
+		return err
+	}
+	if _, _, err := compiler.ParseThinking(*thinking); err != nil {
+		return err
 	}
 
 	srvCtx, srvCancel := context.WithCancel(context.Background())
 	srv := &acpServer{
-		ctx: srvCtx, relayBin: *relayBin, mcpBin: *mcpBin, profileDir: *profileDir, sessionsDir: *sessionsDir,
+		ctx: srvCtx, relayBin: *relayBin, daemonSocket: *daemonSock, mcpBin: *mcpBin, profileDir: *profileDir, modelSpec: *modelSpec, thinking: *thinking,
+		toolSets: toolSets, sessionsDir: *sessionsDir,
 		toolsCfg: *toolsCfg, autoApprove: *autoApprove, toolTimeout: *toolTimeout, cancelGrace: *cancelGrace,
 		pending: make(map[string]chan jsonRPCMsg), sessions: make(map[string]*acpSession),
 	}
@@ -749,4 +1050,35 @@ func Main() {
 	srvCancel()
 	srv.cancelAllActive()
 	wg.Wait()
+	return nil
+}
+
+func isImageExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveSessionEntryID(sessDir, arg string) (string, error) {
+	l, err := store.Open(sessDir)
+	if err != nil {
+		return "", err
+	}
+	defer l.Close()
+	return l.ResolveEntryID(arg)
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			*m = append(*m, p)
+		}
+	}
+	return nil
 }

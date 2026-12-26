@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,14 +19,14 @@ import (
 
 	cli "relay/ext/chat"
 	"relay/ext/compiler"
-	"relay/ext/toolhost"
-	"relay/internal/kernel"
+	"relay/ext/daemon"
 	"relay/ext/provider"
 	"relay/ext/rpc"
 	"relay/ext/store"
+	"relay/ext/toolhost"
+	"relay/internal/kernel"
 	"relay/internal/trace"
 )
-
 
 var errUsage = errors.New("usage error")
 
@@ -51,6 +52,8 @@ func main() {
 	switch os.Args[1] {
 	case "rpc":
 		err = cmdRPC(os.Args[2:])
+	case "serve":
+		err = cmdServe(os.Args[2:])
 	case "build":
 		err = cmdBuild(os.Args[2:])
 	case "fork":
@@ -61,6 +64,8 @@ func main() {
 		err = cmdVerify(os.Args[2:])
 	case "chat":
 		err = cmdChat(os.Args[2:])
+	case "acp":
+		err = runACPSubcommand(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Printf("relay %s\n", toolhost.Version)
 		return
@@ -88,7 +93,9 @@ func usage() {
 
 Commands:
   rpc      Run pure Layer 0 Core JSONL RPC microkernel (--profile, --session)
+  serve    Run optional multi-session Unix-socket daemon ([--socket], [--idle-ttl])
   chat     Run coding agent CLI ([--profile], [--model], [--session|-c], [--cwd], [-p/--prompt])
+  acp      Run ACP v1 JSON-RPC server over stdio ([--profile], [--model], [--sessions-dir], [--auto-approve])
   build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills, --tool-sets)
   fork     Fork a session trace to a new profile (--from, --to, --profile, --at)
   project  Project a trace to ModelRequest or dataset JSONL (--profile, --session, --mode)
@@ -101,6 +108,9 @@ func cmdRPC(args []string) error {
 	profileDir := fs.String("profile", "", "frozen EffectiveProfile directory")
 	sessionDir := fs.String("session", "", "session directory")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *profileDir == "" || *sessionDir == "" {
@@ -141,6 +151,26 @@ func cmdRPC(args []string) error {
 	return nil
 }
 
+func cmdServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	sockPath := fs.String("socket", daemon.DefaultSocketPath(), "Unix socket path to listen on")
+	idleTTL := fs.Duration("idle-ttl", daemon.DefaultIdleTTL, "idle session hibernation timeout")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	srv := daemon.NewServer(daemon.Config{
+		SocketPath: *sockPath,
+		IdleTTL:    *idleTTL,
+	})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fmt.Fprintf(os.Stderr, "[relay serve] listening on %s (idle-ttl=%s)\n", srv.SocketPath(), *idleTTL)
+	return srv.ListenAndServe(ctx)
+}
+
 func cmdBuild(args []string) error {
 	fs := flag.NewFlagSet("build", flag.ContinueOnError)
 	src := fs.String("src", "", "source profile directory")
@@ -150,8 +180,11 @@ func cmdBuild(args []string) error {
 	var toolSets stringSliceFlag
 	fs.Var(&contextFiles, "context", "repeatable project context file (e.g. --context AGENTS.md)")
 	fs.Var(&skillsDirs, "skills", "repeatable skills directory containing <name>/SKILL.md")
-	fs.Var(&toolSets, "tool-sets", "repeatable or comma-separated built-in tool sets (fs,shell,pty)")
+	fs.Var(&toolSets, "tool-sets", "repeatable or comma-separated built-in tool sets (fs,shell,pty,subagent,web,pi)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *src == "" || *out == "" {
@@ -176,6 +209,9 @@ func cmdFork(args []string) error {
 	newProfile := fs.String("profile", "", "target frozen EffectiveProfile directory")
 	stripThinking := fs.Bool("strip-thinking-signatures", true, "strip encrypted thinking signatures at fork boundary")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *src == "" || *dst == "" || *newProfile == "" {
@@ -192,6 +228,9 @@ func cmdChat(args []string) error {
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	profileDir := fs.String("profile", "", "optional frozen EffectiveProfile directory (auto-compiled if omitted)")
 	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
+	thinking := fs.String("thinking", "", "optional reasoning/thinking level for zero-config mode (off, low, medium, high)")
+	var toolSets stringSliceFlag
+	fs.Var(&toolSets, "tool-sets", "optional built-in tool sets for zero-config mode (fs,shell,pty,subagent,web,pi)")
 	sessionDir := fs.String("session", "", "session directory")
 	var cont bool
 	fs.BoolVar(&cont, "c", false, "continue most recent session in .relay/sessions")
@@ -203,10 +242,24 @@ func cmdChat(args []string) error {
 	compactAt := fs.Int("compact-at", 0, "input token threshold for relay-compact (0 disables)")
 	keepSteps := fs.Int("keep-steps", 4, "recent assistant steps kept after compaction")
 	approveMode := fs.String("approve", "auto", "tool approval policy: auto | ask")
+	daemonSock := fs.String("daemon", os.Getenv("RELAY_DAEMON"), "optional relay serve Unix socket path (defaults to $RELAY_DAEMON)")
 	var prompt string
 	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit")
 	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	appMode := strings.ToLower(strings.TrimSpace(*approveMode))
+	if appMode != "auto" && appMode != "ask" {
+		return fmt.Errorf("%w: invalid --approve %q (supported: auto, ask)", errUsage, *approveMode)
+	}
+	if err := compiler.ValidateToolSets(toolSets); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if _, _, err := compiler.ParseThinking(*thinking); err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	baseDir := *workDir
@@ -222,7 +275,7 @@ func cmdChat(args []string) error {
 			}
 			*sessionDir = latest
 		} else {
-			*sessionDir = filepath.Join(sessionsRoot, time.Now().Format("20060102-150405"))
+			*sessionDir = filepath.Join(sessionsRoot, fmt.Sprintf("%s-%s", time.Now().Format("20060102-150405"), store.NewID()[:4]))
 		}
 	}
 	var sessFP string
@@ -240,7 +293,7 @@ func cmdChat(args []string) error {
 		}
 	}
 	if *profileDir == "" {
-		res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: baseDir, ModelSpec: *modelSpec})
+		res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: baseDir, ModelSpec: *modelSpec, Thinking: *thinking, ToolSets: toolSets})
 		if err != nil {
 			return err
 		}
@@ -262,15 +315,19 @@ func cmdChat(args []string) error {
 	}
 	return cli.RunChat(cli.ChatConfig{
 		BinaryPath:           exe,
+		DaemonSocket:         *daemonSock,
 		ProfileDir:           *profileDir,
 		SessionDir:           *sessionDir,
 		ToolsConfigPath:      *toolsCfg,
-		WorkDir:              *workDir,
+		WorkDir:              baseDir,
 		ToolTimeout:          *toolTimeout,
 		MaxRetries:           *maxRetries,
 		CompactAtInputTokens: *compactAt,
 		KeepLastSteps:        *keepSteps,
 		ApproveMode:          *approveMode,
+		ModelSpec:            *modelSpec,
+		Thinking:             *thinking,
+		ToolSets:             toolSets,
 		Prompt:               prompt,
 		In:                   os.Stdin,
 		Out:                  os.Stdout,
@@ -285,6 +342,9 @@ func cmdProject(args []string) error {
 	entryID := fs.String("at", "", "optional entry id (defaults to active leaf)")
 	mode := fs.String("mode", "request", "output mode: request | dataset")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *profileDir == "" || *sessionDir == "" {
@@ -356,6 +416,9 @@ func cmdVerify(args []string) error {
 	sessionDir := fs.String("session", "", "session directory")
 	profileDir := fs.String("profile", "", "optional EffectiveProfile directory to verify fingerprint")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return flag.ErrHelp
+		}
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *sessionDir == "" {

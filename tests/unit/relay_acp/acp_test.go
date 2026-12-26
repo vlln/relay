@@ -686,3 +686,424 @@ func TestRelayACP_RapidCancelLoadReentrancyAndSlowMCPBackpressure(t *testing.T) 
 		t.Fatalf("final prompt failed: %v", fResp["error"])
 	}
 }
+
+func TestRelayACPSubcommandZeroConfigAndBranchSlash(t *testing.T) {
+	relayBin := testutil.BuildRelay(t)
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "AGENTS.md"), []byte("Always stay concise."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5}}}\n\n")
+		fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"zero-config-ok\"}}\n\n")
+		fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n")
+		fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		fl.Flush()
+	}))
+	defer stub.Close()
+
+	sessionsDir := filepath.Join(tmp, "acp-sessions")
+	// Invoke first-class `relay acp` WITHOUT --profile and WITHOUT --relay.
+	cmd := exec.Command(relayBin, "acp", "--sessions-dir", sessionsDir, "--auto-approve")
+	cmd.Env = append(os.Environ(),
+		"ANTHROPIC_API_KEY=test-key",
+		"ANTHROPIC_BASE_URL="+stub.URL,
+		"RELAY_HOME="+filepath.Join(tmp, "home"),
+	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = stdin.Write(append(b, '\n'))
+	}
+	readUntilID := func(wantID float64) (map[string]any, string) {
+		var text strings.Builder
+		for sc.Scan() {
+			var m map[string]any
+			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+				t.Fatalf("invalid json: %v", err)
+			}
+			if m["method"] == "session/update" {
+				if p, ok := m["params"].(map[string]any); ok {
+					if u, ok := p["update"].(map[string]any); ok {
+						if u["sessionUpdate"] == "agent_message_chunk" {
+							if c, ok := u["content"].(map[string]any); ok {
+								if s, _ := c["text"].(string); s != "" {
+									text.WriteString(s)
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+			if id, ok := m["id"].(float64); ok && id == wantID {
+				return m, text.String()
+			}
+		}
+		t.Fatalf("EOF waiting for id %v", wantID)
+		return nil, ""
+	}
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
+	initResp, _ := readUntilID(1)
+	if initResp["error"] != nil {
+		t.Fatalf("initialize error: %#v", initResp)
+	}
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": workDir}})
+	sessResp, _ := readUntilID(2)
+	if sessResp["error"] != nil {
+		t.Fatalf("session/new zero-config error: %#v", sessResp)
+	}
+	sessID := sessResp["result"].(map[string]any)["sessionId"].(string)
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": map[string]any{
+		"sessionId": sessID,
+		"prompt":    []any{map[string]any{"type": "text", "text": "hello"}},
+	}})
+	promptResp, reply := readUntilID(3)
+	if promptResp["error"] != nil || !strings.Contains(reply, "zero-config-ok") {
+		t.Fatalf("unexpected prompt resp=%#v reply=%q", promptResp, reply)
+	}
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": map[string]any{
+		"sessionId": sessID,
+		"prompt":    []any{map[string]any{"type": "text", "text": "/tree"}},
+	}})
+	_, treeOut := readUntilID(4)
+	if !strings.Contains(treeOut, "[tree]") || !strings.Contains(treeOut, "<- HEAD") {
+		t.Fatalf("expected /tree output, got %q", treeOut)
+	}
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 5, "method": "session/prompt", "params": map[string]any{
+		"sessionId": sessID,
+		"prompt":    []any{map[string]any{"type": "text", "text": "/checkout root"}},
+	}})
+	_, coOut := readUntilID(5)
+	if !strings.Contains(coOut, "[checkout] branch=") {
+		t.Fatalf("expected /checkout output, got %q", coOut)
+	}
+
+	// Reload the same session in zero-config mode.
+	send(map[string]any{"jsonrpc": "2.0", "id": 6, "method": "session/load", "params": map[string]any{
+		"sessionId": sessID,
+		"cwd":       workDir,
+	}})
+	loadResp, _ := readUntilID(6)
+	if loadResp["error"] != nil {
+		t.Fatalf("session/load zero-config error: %#v", loadResp)
+	}
+
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("relay acp exited with error: %v", err)
+	}
+}
+
+func TestRelayACPPiToolsetEndToEnd(t *testing.T) {
+	relayBin := testutil.BuildRelay(t)
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	targetFile := filepath.Join(workDir, "hello.txt")
+	if err := os.WriteFile(targetFile, []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var step atomic.Int32
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := step.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		switch n {
+		case 1:
+			// Verify only the 4 pi tools (read, bash, edit, write) are declared.
+			var body struct {
+				Tools []struct {
+					Name string `json:"name"`
+				} `json:"tools"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			names := make(map[string]bool)
+			for _, td := range body.Tools {
+				names[td.Name] = true
+			}
+			if len(names) != 4 || !names["read"] || !names["bash"] || !names["edit"] || !names["write"] {
+				t.Errorf("expected exactly 4 pi tools, got %v", names)
+			}
+			// Call pi's `edit` tool (edits[].oldText / newText schema).
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"edit\",\"input\":{}}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"hello.txt\\\",\\\"edits\\\":[{\\\"oldText\\\":\\\"world\\\",\\\"newText\\\":\\\"relay-pi\\\"}]}\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":8}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			fl.Flush()
+		default:
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m2\",\"usage\":{\"input_tokens\":6}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"edited-via-pi\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			fl.Flush()
+		}
+	}))
+	defer stub.Close()
+
+	sessionsDir := filepath.Join(tmp, "acp-pi-sessions")
+	cmd := exec.Command(relayBin, "acp", "--tool-sets", "pi", "--sessions-dir", sessionsDir, "--auto-approve")
+	cmd.Env = append(os.Environ(),
+		"ANTHROPIC_API_KEY=test-key",
+		"ANTHROPIC_BASE_URL="+stub.URL,
+		"RELAY_HOME="+filepath.Join(tmp, "home"),
+	)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = stdin.Write(append(b, '\n'))
+	}
+	readUntilID := func(wantID float64) (map[string]any, string) {
+		var text strings.Builder
+		for sc.Scan() {
+			var m map[string]any
+			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+				t.Fatalf("invalid json: %v", err)
+			}
+			if m["method"] == "session/update" {
+				if p, ok := m["params"].(map[string]any); ok {
+					if u, ok := p["update"].(map[string]any); ok {
+						if u["sessionUpdate"] == "agent_message_chunk" {
+							if c, ok := u["content"].(map[string]any); ok {
+								if s, _ := c["text"].(string); s != "" {
+									text.WriteString(s)
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
+			if id, ok := m["id"].(float64); ok && id == wantID {
+				return m, text.String()
+			}
+		}
+		t.Fatalf("EOF waiting for id %v", wantID)
+		return nil, ""
+	}
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
+	readUntilID(1)
+	send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": workDir}})
+	sessResp, _ := readUntilID(2)
+	sessID := sessResp["result"].(map[string]any)["sessionId"].(string)
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": map[string]any{
+		"sessionId": sessID,
+		"prompt":    []any{map[string]any{"type": "text", "text": "edit hello.txt"}},
+	}})
+	promptResp, reply := readUntilID(3)
+	if promptResp["error"] != nil || !strings.Contains(reply, "edited-via-pi") {
+		t.Fatalf("unexpected resp=%#v reply=%q", promptResp, reply)
+	}
+
+	got, err := os.ReadFile(targetFile)
+	if err != nil || string(got) != "hello relay-pi\n" {
+		t.Fatalf("expected file edited via relay-tool-pi, got %q (err=%v)", string(got), err)
+	}
+
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("relay acp --tool-sets pi exited with error: %v", err)
+	}
+}
+
+func TestRelayACPErrorPropagationClientFSOnPiAndNoOrphanDir(t *testing.T) {
+	relayBin := testutil.BuildRelay(t)
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. P0 #6: missing API key -> session/new returns error and leaves ZERO orphan session dirs.
+	orphanDir := filepath.Join(tmp, "orphan-sessions")
+	cmdNoKey := exec.Command(relayBin, "acp", "--sessions-dir", orphanDir)
+	cmdNoKey.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(tmp, "empty-home"), "RELAY_HOME=" + filepath.Join(tmp, "empty-home")}
+	in1, _ := cmdNoKey.StdinPipe()
+	out1, _ := cmdNoKey.StdoutPipe()
+	if err := cmdNoKey.Start(); err != nil {
+		t.Fatal(err)
+	}
+	sc1 := bufio.NewScanner(out1)
+	_, _ = in1.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}` + "\n"))
+	sc1.Scan()
+	_, _ = in1.Write([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":%q}}`, workDir) + "\n"))
+	sc1.Scan()
+	var errResp map[string]any
+	_ = json.Unmarshal(sc1.Bytes(), &errResp)
+	if errResp["error"] == nil {
+		t.Fatalf("expected error on missing API key, got %#v", errResp)
+	}
+	_ = in1.Close()
+	_ = cmdNoKey.Wait()
+	if entries, _ := os.ReadDir(orphanDir); len(entries) != 0 {
+		t.Fatalf("expected 0 orphan session dirs on failure, got %d", len(entries))
+	}
+
+	// 2. P0 #3 (provider 400 error -> JSON-RPC error) + P0 #5 (client FS read for pi `read`) + P1 #3 (available_commands_update).
+	var step atomic.Int32
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := step.Add(1)
+		if n == 1 {
+			// Call pi `read` tool to verify client fs/read_text_file is invoked.
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl := w.(http.Flusher)
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_r1\",\"name\":\"read\",\"input\":{}}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"unsaved.txt\\\"}\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":8}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			fl.Flush()
+			return
+		}
+		if n == 2 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl := w.(http.Flusher)
+			fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m2\",\"usage\":{\"input_tokens\":5}}}\n\n")
+			fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"read-ok\"}}\n\n")
+			fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			fl.Flush()
+			return
+		}
+		// Step 3: HTTP 400 error must surface as JSON-RPC error, NOT stopReason=end_turn.
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"type":"invalid_request_error","message":"bad request test"}}`))
+	}))
+	defer stub.Close()
+
+	sessionsDir := filepath.Join(tmp, "acp-reg-sessions")
+	cmd := exec.Command(relayBin, "acp", "--tool-sets", "pi", "--sessions-dir", sessionsDir, "--auto-approve")
+	cmd.Env = append(os.Environ(),
+		"ANTHROPIC_API_KEY=test-key",
+		"ANTHROPIC_BASE_URL="+stub.URL,
+		"RELAY_HOME="+filepath.Join(tmp, "home"),
+	)
+	stdin, _ := cmd.StdinPipe()
+	stdout, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		_, _ = stdin.Write(append(b, '\n'))
+	}
+
+	sawAvailCmds := false
+	sawClientFSRead := false
+	readUntil := func(wantID float64) map[string]any {
+		for sc.Scan() {
+			var m map[string]any
+			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+				t.Fatalf("invalid json: %v", err)
+			}
+			if m["method"] == "fs/read_text_file" {
+				sawClientFSRead = true
+				send(map[string]any{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"content": "from-editor-buffer"}})
+				continue
+			}
+			if m["method"] == "session/update" {
+				if p, ok := m["params"].(map[string]any); ok {
+					if u, ok := p["update"].(map[string]any); ok && u["sessionUpdate"] == "available_commands_update" {
+						sawAvailCmds = true
+					}
+				}
+				continue
+			}
+			if id, ok := m["id"].(float64); ok && id == wantID {
+				return m
+			}
+		}
+		t.Fatalf("EOF waiting for id %v", wantID)
+		return nil
+	}
+
+	send(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": true, "writeTextFile": true}}},
+	})
+	readUntil(1)
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": map[string]any{"cwd": workDir}})
+	sessResp := readUntil(2)
+	sessID := sessResp["result"].(map[string]any)["sessionId"].(string)
+
+	send(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": map[string]any{
+		"sessionId": sessID, "prompt": []any{map[string]any{"type": "text", "text": "read unsaved.txt"}},
+	}})
+	r3 := readUntil(3)
+	if r3["error"] != nil {
+		t.Fatalf("unexpected error on read turn: %#v", r3)
+	}
+	if !sawAvailCmds {
+		t.Fatalf("expected available_commands_update notification")
+	}
+	if !sawClientFSRead {
+		t.Fatalf("expected client fs/read_text_file to be invoked for pi read tool")
+	}
+
+	// Trigger HTTP 400 provider error -> must return JSON-RPC error!
+	send(map[string]any{"jsonrpc": "2.0", "id": 4, "method": "session/prompt", "params": map[string]any{
+		"sessionId": sessID, "prompt": []any{map[string]any{"type": "text", "text": "trigger 400"}},
+	}})
+	r4 := readUntil(4)
+	if r4["error"] == nil {
+		t.Fatalf("expected JSON-RPC error on provider HTTP 400, got %#v", r4)
+	}
+
+	_ = stdin.Close()
+	_ = cmd.Wait()
+}

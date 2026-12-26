@@ -60,13 +60,13 @@ build:
 
 build-ext: build
 	@mkdir -p bin
-	@for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
+	@for p in relay-tool-shell relay-tool-fs relay-tool-pi relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
 		ln -sf ../relay "bin/$$p"; \
 	done
 
 build-ext-standalone:
 	@mkdir -p bin
-	@for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
+	@for p in relay-tool-shell relay-tool-fs relay-tool-pi relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
 		go build $(BUILDFLAGS) -ldflags "$(LDFLAGS)" -o "bin/$$p" "./ext/$$p"; \
 	done
 
@@ -76,13 +76,13 @@ cross-check:
 		goos=$${osarch%/*}; goarch=$${osarch#*/}; ext=""; \
 		[ "$$goos" = "windows" ] && ext=".exe"; \
 		CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -o "$$tmp/relay-$$goos$$ext" ./cmd/relay; \
-		for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
+		for p in relay-tool-shell relay-tool-fs relay-tool-pi relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
 			CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -o "$$tmp/$$p-$$goos$$ext" "./ext/$$p"; \
 		done; \
 	done; \
 	GOOS=js GOARCH=wasm go build ./internal/kernel ./internal/trace ./internal/profile ./pkg/relay ./ext/driver; \
 	GOOS=wasip1 GOARCH=wasm go build ./internal/kernel ./internal/trace ./internal/profile ./pkg/relay ./ext/driver; \
-	echo "Cross-check passed (27 binaries across linux/darwin/windows + js/wasm & wasip1/wasm L0/driver build)."
+	echo "Cross-check passed (30 binaries across linux/darwin/windows + js/wasm & wasip1/wasm L0/driver build)."
 
 test-lock:
 	@test -z "$$(git diff --name-only -- tests/)" || (echo "ERROR: tests/ modified during optimization loop (reward-hacking gate)" && git diff --name-only -- tests/ && exit 1)

@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.x"
-      - name: Build release binary (9-in-1 static BusyBox)
+      - name: Build release binary (10-in-1 static BusyBox)
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -50,7 +50,7 @@ jobs:
           go build -trimpath -ldflags="${LDFLAGS}" -o "dist/relay${{ matrix.ext }}" ./cmd/relay
           if [ "${{ matrix.goos }}" != "windows" ]; then
             mkdir -p dist/bin
-            for p in relay-tool-shell relay-tool-fs relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do
+            for p in relay-tool-shell relay-tool-fs relay-tool-pi relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do
               ln -sf ../relay "dist/bin/${p}"
             done
           fi
