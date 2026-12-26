@@ -4,6 +4,7 @@ package integration_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -250,6 +251,10 @@ func startPTYChat(t *testing.T, extraArgs ...string) *ptyChatHarness {
 }
 
 func startPTYChatWithHandler(t *testing.T, handler http.HandlerFunc, extraArgs ...string) *ptyChatHarness {
+	return startPTYChatWithEnv(t, handler, nil, extraArgs...)
+}
+
+func startPTYChatWithEnv(t *testing.T, handler http.HandlerFunc, extraEnv []string, extraArgs ...string) *ptyChatHarness {
 	t.Helper()
 	relayBin := testutil.BuildRelay(t)
 	tmp := t.TempDir()
@@ -288,6 +293,7 @@ func startPTYChatWithHandler(t *testing.T, handler http.HandlerFunc, extraArgs .
 		"TERM=xterm-256color",
 		"NO_COLOR=1",
 	)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
@@ -395,7 +401,13 @@ func (h *ptyChatHarness) nextUserText(timeout time.Duration) string {
 
 func (h *ptyChatHarness) waitProcess() error {
 	h.waitOnce.Do(func() {
-		h.waitErr = <-h.done
+		ch := make(chan error, 1)
+		go func() { ch <- <-h.done }()
+		select {
+		case h.waitErr = <-ch:
+		case <-time.After(8 * time.Second):
+			h.waitErr = context.DeadlineExceeded
+		}
 	})
 	return h.waitErr
 }
@@ -567,4 +579,67 @@ func TestChatLineEditorApprovalAndWrappedCJKLine(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	h.t.Fatalf("timed out waiting for post-approval model request")
+}
+
+func TestChatWindowTitleIconSetAndRestored(t *testing.T) {
+	h := startPTYChat(t)
+	h.waitFor(func(s *vtScreen) bool {
+		return strings.Contains(s.raw.String(), "\x1b[22;2t") &&
+			strings.Contains(s.raw.String(), "\x1b]2;⚡ Relay — repo\x1b\\")
+	}, 5*time.Second)
+
+	h.send("hi\r")
+	if got := h.nextUserText(10 * time.Second); got != "hi" {
+		t.Fatalf("model received %q, want hi", got)
+	}
+	h.waitFor(func(s *vtScreen) bool {
+		return strings.Contains(s.raw.String(), "\x1b]2;⠋ Relay — repo\x1b\\")
+	}, 5*time.Second)
+
+	h.quitCleanly()
+	h.mu.Lock()
+	raw := h.screen.raw.String()
+	h.mu.Unlock()
+	popIdx := strings.LastIndex(raw, "\x1b[23;2t")
+	lastTitleIdx := strings.LastIndex(raw, "\x1b]2;")
+	if popIdx < 0 || popIdx < lastTitleIdx {
+		t.Fatalf("expected XTWINOPS title pop after last title set on exit (pop=%d, lastTitle=%d)", popIdx, lastTitleIdx)
+	}
+}
+
+func TestChatWindowTitleDisabledByEnv(t *testing.T) {
+	h := startPTYChatWithEnv(t, nil, []string{"RELAY_TITLE=0"})
+	h.quitCleanly()
+	h.mu.Lock()
+	raw := h.screen.raw.String()
+	h.mu.Unlock()
+	if strings.Contains(raw, "\x1b]2;") || strings.Contains(raw, "\x1b[22;2t") {
+		t.Fatalf("RELAY_TITLE=0 must suppress window title sequences, got raw containing title escapes")
+	}
+}
+
+func TestChatWindowTitleAbsentOnNonTTYStdout(t *testing.T) {
+	relayBin := testutil.BuildRelay(t)
+	tmp := t.TempDir()
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "c1", "usage": map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+			"choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "ok"}}},
+		})
+	}))
+	defer stub.Close()
+	profDir := testutil.WriteCLITestProfile(t, stub.URL)
+	cmd := exec.Command(relayBin, "chat", "--profile", profDir, "--session", filepath.Join(tmp, "s"), "--cwd", tmp)
+	cmd.Env = append(os.Environ(), "HOME="+tmp, "RELAY_HOME="+filepath.Join(tmp, ".relay"), "TEST_KEY=dummy", "TERM=xterm-256color")
+	cmd.Stdin = strings.NewReader("hi\n/quit\n")
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("non-TTY chat failed: %v (stderr=%s)", err, errBuf.String())
+	}
+	if strings.Contains(outBuf.String(), "\x1b]2;") || strings.Contains(outBuf.String(), "\x1b[22;2t") || strings.Contains(outBuf.String(), "\x1b]7501;") {
+		t.Fatalf("non-TTY stdout must not receive title or OSC 7501 escapes, got: %q", outBuf.String())
+	}
 }

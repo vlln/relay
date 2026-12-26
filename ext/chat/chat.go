@@ -52,6 +52,7 @@ type ChatConfig struct {
 
 type chatSession struct {
 	isTTY        bool
+	titleActive  bool
 	lineEd       *lineEditor
 	cfg          ChatConfig
 	keepLast     int
@@ -227,6 +228,7 @@ func RunChat(cfg ChatConfig) error {
 		} else {
 			s.restoreTTYFn = enableUTF8InputTermios(os.Stdin)
 		}
+		s.setupWindowTitle()
 	}
 	return s.runREPL(isTTY, lineEd)
 }
