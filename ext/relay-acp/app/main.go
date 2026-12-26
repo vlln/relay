@@ -207,6 +207,7 @@ func (s *acpServer) sendAvailableCommands(sessionID, cwd string) {
 	cmds := []map[string]any{
 		{"name": "tree", "description": "Inspect Relay session branches and active leaf path"},
 		{"name": "checkout", "description": "Switch HEAD to an entry id or root to branch non-destructively"},
+		{"name": "compact", "description": "Compact earlier conversation history into a structured summary"},
 	}
 	for _, sk := range compiler.ListAvailableSkills(cwd, "") {
 		cmds = append(cmds, map[string]any{
@@ -992,6 +993,12 @@ func handleSessionSlash(sess *acpSession, line string) (bool, string, error) {
 	switch cmd {
 	case "/tree":
 		return true, session.FormatTree(sess.dir, session.TreeOptions{}), nil
+	case "/compact":
+		kept, err := session.CompactManual(sess.rpc, sess.dir, 2, arg)
+		if err != nil {
+			return true, "", err
+		}
+		return true, fmt.Sprintf("[compact] first_kept_id=%s\n", kept), nil
 	case "/checkout":
 		if arg == "" {
 			return true, "[checkout] usage: /checkout <id|root>\n", nil

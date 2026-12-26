@@ -80,7 +80,20 @@ func fetchURL(ctx context.Context, client *http.Client, input map[string]any) (s
 		return err.Error(), true
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Sprintf("HTTP %d from %s: %s", resp.StatusCode, resp.Request.URL.String(), strings.TrimSpace(string(rawBody))), true
+		errText := string(rawBody)
+		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
+			errText = htmlToText(errText)
+		}
+		errText = strings.TrimSpace(errText)
+		errCap := min(maxChars, 2048)
+		if len(errText) > errCap {
+			cut := errCap
+			for cut > 0 && !utf8.RuneStart(errText[cut]) {
+				cut--
+			}
+			errText = errText[:cut] + " ... [truncated]"
+		}
+		return fmt.Sprintf("HTTP %d from %s: %s", resp.StatusCode, resp.Request.URL.String(), errText), true
 	}
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))

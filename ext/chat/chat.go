@@ -894,15 +894,12 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		fmt.Fprintf(s.cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", arg, forkRes.SessionID, forkRes.ProfileFingerprint)
 	case "/compact":
-		if arg == "" {
-			arg = "Manual compaction requested by user."
-		}
-		_, leaf := s.getProc().Status()
-		if err := s.getProc().AppendCompaction(fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", arg), leaf); err != nil {
+		kept, err := session.CompactManual(s.getProc(), s.cfg.SessionDir, s.keepLast, arg)
+		if err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[compact] error: %v\n", err)
 			return true, nil
 		}
-		fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%s\n", leaf)
+		fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%s\n", kept)
 	case "/checkout":
 		if arg == "" {
 			fmt.Fprintln(s.cfg.Out, "[chat] usage: /checkout <id|root>")

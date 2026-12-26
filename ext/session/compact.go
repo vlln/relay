@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"relay/ext/rpcclient"
 	"relay/ext/store"
 	"relay/internal/trace"
 )
@@ -153,4 +154,27 @@ func formatToolOp(blk trace.Block) string {
 func clipSingleLine(s string, maxRunes int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	return ClipRunes(s, maxRunes)
+}
+
+// CompactManual appends a compaction record to the active session. When
+// customNote is empty, it builds a structured summary from the persisted trace
+// aligned to a safe user-turn boundary; otherwise it records the custom note
+// at the current leaf.
+func CompactManual(rpc *rpcclient.Client, sessionDir string, keepSteps int, customNote string) (string, error) {
+	note := strings.TrimSpace(customNote)
+	if note == "" {
+		if summary, firstKeptID, ok := BuildCompactionSummary(sessionDir, keepSteps); ok {
+			if err := rpc.AppendCompaction(summary, firstKeptID); err != nil {
+				return "", err
+			}
+			return firstKeptID, nil
+		}
+		note = "Manual compaction requested by user."
+	}
+	_, leaf := rpc.Status()
+	summary := fmt.Sprintf("<runtime kind=\"compaction\">\n%s\n</runtime>", note)
+	if err := rpc.AppendCompaction(summary, leaf); err != nil {
+		return "", err
+	}
+	return leaf, nil
 }
