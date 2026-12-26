@@ -2,6 +2,14 @@
 
 All notable changes to **relay** are documented here.
 
+## Unreleased
+
+### Provider Gateway & Protocol Hardening
+- **Prompt Caching & Cache Accounting (`ext/provider`)**: Automatic Anthropic `cache_control: {"type": "ephemeral"}` breakpoints on `system`, last tool (gated by `compat.supports_cache_control_on_tools`), and last user message tail block; OpenAI `prompt_cache_key` session affinity (`WithPromptCacheKey` wired in `ext/daemon` + deterministic fallback on `api.openai.com`); full cache token accounting (`prompt_tokens_details.cached_tokens`, `input_tokens_details.cached_tokens`, `prompt_cache_hit_tokens`, `cache_write_tokens`, and Gemini `cachedContentTokenCount`).
+- **Per-Provider Compatibility Layer & Gateway Routing (`ext/provider/compat.go`, `ext/compiler`)**: Declarative `provider.compat` knobs (`max_tokens_field`, `supports_developer_role`, `supports_usage_in_streaming`, `thinking_format` for `openai`/`deepseek`/`openrouter`/`qwen`, `requires_reasoning_content`, `supports_cache_control_on_tools`, `prompt_caching`, `prompt_cache_key`) with host/model auto-detection; named `providers.<name>` map in `~/.relay/config.json`, built-in `openrouter` and `gemini` presets, and non-destructive slash-delimited model ID routing on custom gateways.
+- **Native Google Gemini Protocol (`ext/provider/gemini.go`)**: Direct `google_genai` SSE/JSON adapter (`streamGenerateContent?alt=sse`, `x-goog-api-key`) with `systemInstruction`, `thinkingConfig`, tool calls/results, and verbatim URL-safe base64 `thoughtSignature` preservation in `Block.Opaque["thought_signature"]`.
+- **Stream Reliability & Retry Safety (`ext/provider`, `ext/daemon`, `ext/driver`)**: Per-chunk SSE idle timeout watchdog (`stream_idle_timeout_ms`, default 120s / 240s for reasoning) returning retryable `upstream_error`, `ResponseHeaderTimeout` on `ext/daemon` shared transport and `WithTransport` clones, non-streaming JSON fallback for Anthropic, deterministic cross-provider `tool_call_id` normalization and `[tool error]` prefixing, HTTP `413` context-overflow classification, and a `sawOutput` guard preventing auto-retry after partial output has already been streamed.
+
 ## v3.1.0 — 2026-12-25
 
 ### Coding Agent, Herdr & ACP Integration

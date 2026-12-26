@@ -12,6 +12,7 @@ import (
 )
 
 func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
+	compat := ResolveCompat(ProtocolAnthropic, c.cfg.BaseURL, req.Model, c.cfg.Compat)
 	maxTokens := req.Options.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 4096
@@ -36,9 +37,9 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 				if inp == nil {
 					inp = map[string]any{}
 				}
-				blocks = append(blocks, map[string]any{"type": "tool_use", "id": b.ID, "name": b.Name, "input": inp})
+				blocks = append(blocks, map[string]any{"type": "tool_use", "id": normalizeAnthropicToolID(b.ID), "name": b.Name, "input": inp})
 			case trace.BlockToolResult:
-				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": b.ToolUseID, "content": b.Content, "is_error": b.IsError})
+				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": normalizeAnthropicToolID(b.ToolUseID), "content": b.Content, "is_error": b.IsError})
 			case trace.BlockMedia:
 				kind := "document"
 				if strings.HasPrefix(b.MediaType, "image/") {
@@ -60,11 +61,35 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 		msgs = append(msgs, map[string]any{"role": m.Role, "content": blocks})
 	}
 
+	if compat.PromptCaching {
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i]["role"] == "user" {
+				if blks, ok := msgs[i]["content"].([]map[string]any); ok && len(blks) > 0 {
+					blks[len(blks)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
+				}
+				break
+			}
+		}
+	}
+
 	payload := map[string]any{"model": req.Model, "max_tokens": maxTokens, "messages": msgs, "stream": true}
 	if req.System != "" {
-		payload["system"] = req.System
+		if compat.PromptCaching {
+			payload["system"] = []map[string]any{{
+				"type":          "text",
+				"text":          req.System,
+				"cache_control": map[string]any{"type": "ephemeral"},
+			}}
+		} else {
+			payload["system"] = req.System
+		}
 	}
-	if req.Options.Temperature != nil {
+	thinkingEnabled := req.Options.Reasoning != nil && req.Options.Reasoning.Enabled && req.Options.Reasoning.BudgetTokens > 0
+	if thinkingEnabled {
+		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": req.Options.Reasoning.BudgetTokens}
+	}
+	// Anthropic rejects non-1 temperature when extended thinking is enabled.
+	if req.Options.Temperature != nil && !thinkingEnabled {
 		payload["temperature"] = *req.Options.Temperature
 	}
 	if req.Options.TopP != nil {
@@ -72,9 +97,6 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 	}
 	if len(req.Options.StopSequences) > 0 {
 		payload["stop_sequences"] = req.Options.StopSequences
-	}
-	if req.Options.Reasoning != nil && req.Options.Reasoning.Enabled && req.Options.Reasoning.BudgetTokens > 0 {
-		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": req.Options.Reasoning.BudgetTokens}
 	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
@@ -84,6 +106,9 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
 			}
 			tools = append(tools, map[string]any{"name": t.Name, "description": t.Description, "input_schema": schema})
+		}
+		if compat.PromptCaching && compat.SupportsCacheControlOnTools && len(tools) > 0 {
+			tools[len(tools)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
 		}
 		payload["tools"] = tools
 	}
@@ -96,13 +121,17 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 	}
 	defer resp.Body.Close()
 
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+		return parseAnthropicJSON(resp.Body, onDelta)
+	}
+
 	var result ActionResult
 	var usage trace.Usage
 	var hasUsage, sawStop bool
 	blocks := make(map[int]*trace.Block)
 	jsonBufs := make(map[int]string)
 
-	err = readSSE(resp.Body, func(_, data string) error {
+	err = readSSEWithIdleTimeout(ctx, resp.Body, c.streamIdleTimeout(req), func(_, data string) error {
 		var ev map[string]any
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			return fmt.Errorf("anthropic SSE JSON: %w", err)
@@ -208,6 +237,66 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 	if hasUsage {
 		usage.TotalTokens = usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite
 		result.Usage = &usage
+	}
+	return result, nil
+}
+
+func parseAnthropicJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return ActionResult{}, fmt.Errorf("anthropic JSON read: %w", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return ActionResult{}, fmt.Errorf("anthropic JSON decode: %w", err)
+	}
+	if t, _ := doc["type"].(string); t == "error" {
+		return ActionResult{}, fmt.Errorf("anthropic error: %s", string(body))
+	}
+	var result ActionResult
+	if id, _ := doc["id"].(string); id != "" {
+		result.Opaque = map[string]string{"response_id": id}
+	}
+	if sr, _ := doc["stop_reason"].(string); sr != "" {
+		result.StopReason = sr
+	}
+	if u, ok := doc["usage"].(map[string]any); ok {
+		usage := trace.Usage{
+			Input:      intFromAny(u["input_tokens"]),
+			Output:     intFromAny(u["output_tokens"]),
+			CacheRead:  intFromAny(u["cache_read_input_tokens"]),
+			CacheWrite: intFromAny(u["cache_creation_input_tokens"]),
+		}
+		usage.TotalTokens = usage.Input + usage.Output + usage.CacheRead + usage.CacheWrite
+		result.Usage = &usage
+	}
+	rawBlocks, _ := doc["content"].([]any)
+	for idx, raw := range rawBlocks {
+		cb, _ := raw.(map[string]any)
+		bt, _ := cb["type"].(string)
+		switch bt {
+		case "text":
+			txt, _ := cb["text"].(string)
+			emitDelta(onDelta, idx, trace.BlockText, txt)
+			result.Content = append(result.Content, trace.Block{Type: trace.BlockText, Text: txt})
+		case "thinking":
+			txt, _ := cb["thinking"].(string)
+			emitDelta(onDelta, idx, trace.BlockThinking, txt)
+			b := trace.Block{Type: trace.BlockThinking, Text: txt}
+			if sig, _ := cb["signature"].(string); sig != "" {
+				b.Opaque = map[string]string{"signature": sig}
+			}
+			result.Content = append(result.Content, b)
+		case "tool_use":
+			id, _ := cb["id"].(string)
+			name, _ := cb["name"].(string)
+			inp, _ := cb["input"].(map[string]any)
+			if inp == nil {
+				inp = map[string]any{}
+			}
+			emitToolDelta(onDelta, idx, id, name, marshalToolInput(inp))
+			result.Content = append(result.Content, trace.Block{Type: trace.BlockToolUse, ID: id, Name: name, Input: inp})
+		}
 	}
 	return result, nil
 }

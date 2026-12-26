@@ -15,8 +15,40 @@ func openAIUsage(u map[string]any, inKey, outKey string) *trace.Usage {
 	if u == nil {
 		return nil
 	}
+	var cacheRead, cacheWrite int
+	for _, detailKey := range []string{"prompt_tokens_details", "input_tokens_details"} {
+		if d := asMap(u[detailKey]); d != nil {
+			if v := intFromAny(d["cached_tokens"]); v > 0 && cacheRead == 0 {
+				cacheRead = v
+			}
+			if v := intFromAny(d["cache_write_tokens"]); v > 0 && cacheWrite == 0 {
+				cacheWrite = v
+			}
+			if v := intFromAny(d["cache_creation_tokens"]); v > 0 && cacheWrite == 0 {
+				cacheWrite = v
+			}
+		}
+	}
+	if cacheRead == 0 {
+		if v := intFromAny(u["prompt_cache_hit_tokens"]); v > 0 {
+			cacheRead = v
+		} else if v := intFromAny(u["cached_tokens"]); v > 0 {
+			cacheRead = v
+		}
+	}
+	if cacheWrite == 0 {
+		if v := intFromAny(u["cache_write_tokens"]); v > 0 {
+			cacheWrite = v
+		} else if v := intFromAny(u["cache_creation_input_tokens"]); v > 0 {
+			cacheWrite = v
+		}
+	}
 	return &trace.Usage{
-		Input: intFromAny(u[inKey]), Output: intFromAny(u[outKey]), TotalTokens: intFromAny(u["total_tokens"]),
+		Input:       intFromAny(u[inKey]),
+		Output:      intFromAny(u[outKey]),
+		CacheRead:   cacheRead,
+		CacheWrite:  cacheWrite,
+		TotalTokens: intFromAny(u["total_tokens"]),
 	}
 }
 
@@ -97,10 +129,26 @@ func parseArgsJSON(raw string) (map[string]any, error) {
 	return inp, nil
 }
 
+func extractReasoningDelta(m map[string]any) string {
+	if rc, ok := m["reasoning_content"].(string); ok && rc != "" {
+		return rc
+	}
+	if r, ok := m["reasoning"].(string); ok && r != "" {
+		return r
+	}
+	return ""
+}
+
 func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
+	compat := ResolveCompat(c.cfg.Protocol, c.cfg.BaseURL, req.Model, c.cfg.Compat)
+
 	var msgs []map[string]any
 	if req.System != "" {
-		msgs = append(msgs, map[string]any{"role": "system", "content": req.System})
+		sysRole := "system"
+		if compat.SupportsDeveloperRole {
+			sysRole = "developer"
+		}
+		msgs = append(msgs, map[string]any{"role": sysRole, "content": req.System})
 	}
 	for _, m := range req.Messages {
 		if m.Role == "user" {
@@ -109,7 +157,11 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 			for _, b := range m.Content {
 				switch b.Type {
 				case trace.BlockToolResult:
-					msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": b.ToolUseID, "content": b.Content})
+					msgs = append(msgs, map[string]any{
+						"role":         "tool",
+						"tool_call_id": normalizeOpenAIToolID(b.ToolUseID),
+						"content":      formatOpenAIToolResult(b.Content, b.IsError),
+					})
 				case trace.BlockText:
 					textParts = append(textParts, b.Text)
 				case trace.BlockMedia:
@@ -131,15 +183,20 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 			}
 			continue
 		}
+		var thinkParts []string
 		var textParts []string
 		var toolCalls []map[string]any
 		for _, b := range m.Content {
 			switch b.Type {
+			case trace.BlockThinking:
+				if b.Text != "" {
+					thinkParts = append(thinkParts, b.Text)
+				}
 			case trace.BlockText:
 				textParts = append(textParts, b.Text)
 			case trace.BlockToolUse:
 				toolCalls = append(toolCalls, map[string]any{
-					"id": b.ID, "type": "function",
+					"id": normalizeOpenAIToolID(b.ID), "type": "function",
 					"function": map[string]any{"name": b.Name, "arguments": marshalToolInput(b.Input)},
 				})
 			}
@@ -148,6 +205,13 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 			continue
 		}
 		am := map[string]any{"role": "assistant", "content": strings.Join(textParts, "")}
+		if compat.RequiresReasoningContent {
+			if len(thinkParts) > 0 {
+				am["reasoning_content"] = strings.Join(thinkParts, "")
+			} else if len(toolCalls) > 0 {
+				am["reasoning_content"] = ""
+			}
+		}
 		if len(toolCalls) > 0 {
 			am["tool_calls"] = toolCalls
 		}
@@ -156,10 +220,16 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 
 	payload := map[string]any{
 		"model": req.Model, "messages": msgs, "stream": true,
-		"stream_options": map[string]any{"include_usage": true},
+	}
+	if compat.SupportsUsageInStreaming {
+		payload["stream_options"] = map[string]any{"include_usage": true}
 	}
 	if req.Options.MaxTokens > 0 {
-		payload["max_tokens"] = req.Options.MaxTokens
+		maxField := compat.MaxTokensField
+		if maxField == "" {
+			maxField = "max_tokens"
+		}
+		payload[maxField] = req.Options.MaxTokens
 	}
 	if req.Options.Temperature != nil {
 		payload["temperature"] = *req.Options.Temperature
@@ -170,8 +240,35 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	if len(req.Options.StopSequences) > 0 {
 		payload["stop"] = req.Options.StopSequences
 	}
-	if req.Options.Reasoning != nil && req.Options.Reasoning.Effort != "" {
-		payload["reasoning_effort"] = req.Options.Reasoning.Effort
+	if req.Options.Reasoning != nil {
+		effort := strings.TrimSpace(req.Options.Reasoning.Effort)
+		enabled := req.Options.Reasoning.Enabled || effort != "" || req.Options.Reasoning.BudgetTokens > 0
+		if enabled {
+			switch compat.ThinkingFormat {
+			case "deepseek":
+				payload["thinking"] = map[string]any{"type": "enabled"}
+			case "qwen":
+				payload["enable_thinking"] = true
+				if req.Options.Reasoning.BudgetTokens > 0 {
+					payload["thinking_budget"] = req.Options.Reasoning.BudgetTokens
+				}
+			case "openrouter":
+				r := map[string]any{}
+				if effort != "" {
+					r["effort"] = effort
+				} else if req.Options.Reasoning.BudgetTokens > 0 {
+					r["max_tokens"] = req.Options.Reasoning.BudgetTokens
+				}
+				payload["reasoning"] = r
+			default: // "openai"
+				if effort != "" {
+					payload["reasoning_effort"] = effort
+				}
+			}
+		}
+	}
+	if pck := c.resolvedPromptCacheKey(compat, req); pck != "" {
+		payload["prompt_cache_key"] = pck
 	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
@@ -200,7 +297,7 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	calls := make(map[int]*pendingCall)
 	sawDone := false
 
-	err = readSSE(resp.Body, func(_ string, data string) error {
+	err = readSSEWithIdleTimeout(ctx, resp.Body, c.streamIdleTimeout(req), func(_ string, data string) error {
 		if data == "[DONE]" {
 			sawDone = true
 			return nil
@@ -227,7 +324,7 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 			result.StopReason = fr
 		}
 		delta, _ := ch0["delta"].(map[string]any)
-		if rc, ok := delta["reasoning_content"].(string); ok && rc != "" {
+		if rc := extractReasoningDelta(delta); rc != "" {
 			thinkBuf.WriteString(rc)
 			emitDelta(onDelta, 0, trace.BlockThinking, rc)
 		}
@@ -287,6 +384,8 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 }
 
 func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
+	compat := ResolveCompat(c.cfg.Protocol, c.cfg.BaseURL, req.Model, c.cfg.Compat)
+
 	var inputItems []map[string]any
 	for _, m := range req.Messages {
 		if m.Role == "user" {
@@ -295,7 +394,11 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 			for _, b := range m.Content {
 				switch b.Type {
 				case trace.BlockToolResult:
-					inputItems = append(inputItems, map[string]any{"type": "function_call_output", "call_id": b.ToolUseID, "output": b.Content})
+					inputItems = append(inputItems, map[string]any{
+						"type":    "function_call_output",
+						"call_id": normalizeOpenAIToolID(b.ToolUseID),
+						"output":  formatOpenAIToolResult(b.Content, b.IsError),
+					})
 				case trace.BlockText:
 					textParts = append(textParts, b.Text)
 				case trace.BlockMedia:
@@ -316,7 +419,12 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 			case trace.BlockText:
 				inputItems = append(inputItems, map[string]any{"type": "message", "role": "assistant", "content": b.Text})
 			case trace.BlockToolUse:
-				inputItems = append(inputItems, map[string]any{"type": "function_call", "call_id": b.ID, "name": b.Name, "arguments": marshalToolInput(b.Input)})
+				inputItems = append(inputItems, map[string]any{
+					"type":      "function_call",
+					"call_id":   normalizeOpenAIToolID(b.ID),
+					"name":      b.Name,
+					"arguments": marshalToolInput(b.Input),
+				})
 			}
 		}
 	}
@@ -333,6 +441,9 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 	}
 	if req.Options.Reasoning != nil && req.Options.Reasoning.Effort != "" {
 		payload["reasoning"] = map[string]any{"effort": req.Options.Reasoning.Effort}
+	}
+	if pck := c.resolvedPromptCacheKey(compat, req); pck != "" {
+		payload["prompt_cache_key"] = pck
 	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
@@ -385,7 +496,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 		return fc
 	}
 
-	err = readSSE(resp.Body, func(evType, data string) error {
+	err = readSSEWithIdleTimeout(ctx, resp.Body, c.streamIdleTimeout(req), func(evType, data string) error {
 		var ev map[string]any
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			return fmt.Errorf("openai_responses SSE JSON: %w", err)
@@ -478,7 +589,7 @@ func parseOpenAIChatJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error)
 	ch0 := asMap(choices[0])
 	result.StopReason, _ = ch0["finish_reason"].(string)
 	msg := asMap(ch0["message"])
-	rc, _ := msg["reasoning_content"].(string)
+	rc := extractReasoningDelta(msg)
 	txt, _ := msg["content"].(string)
 	emitDelta(onDelta, 0, trace.BlockThinking, rc)
 	emitDelta(onDelta, 1, trace.BlockText, txt)

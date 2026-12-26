@@ -161,6 +161,7 @@ func NewServer(cfg Config) *Server {
 		tr.MaxIdleConns = 256
 		tr.MaxIdleConnsPerHost = 64
 		tr.IdleConnTimeout = 90 * time.Second
+		tr.ResponseHeaderTimeout = 120 * time.Second
 		tr.ForceAttemptHTTP2 = true
 		hc = &http.Client{Transport: tr}
 	}
@@ -501,7 +502,7 @@ func (s *Server) attachSession(sessionDir, profileDir, mode string, cc *clientCo
 		return nil, relay.ReadyInfo{}, code, err
 	}
 	sink := newSessionSink()
-	prov := provider.NewClient(prof, provider.WithHTTPClient(s.httpClient))
+	prov := provider.NewClient(prof, provider.WithHTTPClient(s.httpClient), provider.WithPromptCacheKey(sessID))
 	eng, ready, err := relay.Open(relay.OpenOptions{
 		Profile:  prof,
 		Store:    log,

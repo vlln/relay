@@ -109,11 +109,12 @@ type TurnResult struct {
 }
 
 type activeStep struct {
-	cb      TurnCallbacks
-	textBuf *strings.Builder
-	usage   *relay.Usage
-	lastErr *TurnError
-	done    chan relay.Event
+	cb        TurnCallbacks
+	textBuf   *strings.Builder
+	usage     *relay.Usage
+	lastErr   *TurnError
+	sawOutput atomic.Bool
+	done      chan relay.Event
 }
 
 // Driver orchestrates single-session turns over a Layer 0 pkg/relay.Engine.
@@ -314,6 +315,9 @@ func (d *Driver) onEvent(ev relay.Event) {
 	}
 	switch ev.Type {
 	case "delta":
+		if ev.Text != "" || ev.ToolName != "" {
+			st.sawOutput.Store(true)
+		}
 		if ev.BlockType == "text" && ev.Text != "" {
 			st.textBuf.WriteString(ev.Text)
 		}
@@ -466,8 +470,8 @@ func (d *Driver) RunTurn(ctx context.Context, opts TurnOptions) (TurnResult, err
 					}
 				}
 			}
-			// 2) Exponential backoff retry honoring HTTP Retry-After.
-			if lastErr.Retryable && retries < maxRetries {
+			// 2) Exponential backoff retry honoring HTTP Retry-After (only before any visible output is emitted).
+			if lastErr.Retryable && !st.sawOutput.Load() && retries < maxRetries {
 				wait := RetryDelay(baseDelay, maxDelay, retries, lastErr.RetryAfterMs)
 				retries++
 				if d.retry.OnRetry != nil {
@@ -552,6 +556,10 @@ func IsContextOverflow(code, msg string) bool {
 		"exceeds the context window",
 		"context window exceeded",
 		"context length exceeded",
+		"http 413",
+		"413 payload too large",
+		"payload too large",
+		"entity too large",
 	} {
 		if strings.Contains(lower, pat) {
 			return true

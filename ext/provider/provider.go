@@ -1,5 +1,5 @@
 // Package provider implements thin, direct vendor HTTP/SSE streaming adapters
-// for Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses.
+// for Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, and Google Gemini.
 package provider
 
 import (
@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"relay/ext/store"
@@ -25,6 +26,7 @@ const (
 	ProtocolAnthropic       = "anthropic"
 	ProtocolOpenAIChat      = "openai_chat"
 	ProtocolOpenAIResponses = "openai_responses"
+	ProtocolGoogleGenAI     = "google_genai"
 )
 
 type Delta = relay.Delta
@@ -64,11 +66,13 @@ func (e *HTTPError) Unwrap() error {
 // TransportConfig holds Layer 1 HTTP/SSE transport settings decoded from a profile's
 // raw manifest JSON (supporting both flat provider.*/options.timeout_ms and top-level transport.*).
 type TransportConfig struct {
-	Protocol  string            `json:"protocol,omitempty"`
-	BaseURL   string            `json:"base_url,omitempty"`
-	APIKeyEnv string            `json:"api_key_env,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	TimeoutMs int               `json:"timeout_ms,omitempty"`
+	Protocol            string            `json:"protocol,omitempty"`
+	BaseURL             string            `json:"base_url,omitempty"`
+	APIKeyEnv           string            `json:"api_key_env,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	TimeoutMs           int               `json:"timeout_ms,omitempty"`
+	StreamIdleTimeoutMs int               `json:"stream_idle_timeout_ms,omitempty"`
+	Compat              *CompatConfig     `json:"compat,omitempty"`
 }
 
 // ParseTransport extracts HTTP transport fields from raw manifest.json bytes.
@@ -77,9 +81,10 @@ func ParseTransport(rawManifest []byte) TransportConfig {
 		return TransportConfig{}
 	}
 	var env struct {
-		Provider  TransportConfig  `json:"provider"`
-		Options   struct {
-			TimeoutMs int `json:"timeout_ms"`
+		Provider TransportConfig `json:"provider"`
+		Options  struct {
+			TimeoutMs           int `json:"timeout_ms"`
+			StreamIdleTimeoutMs int `json:"stream_idle_timeout_ms"`
 		} `json:"options"`
 		Transport *TransportConfig `json:"transport"`
 	}
@@ -89,6 +94,9 @@ func ParseTransport(rawManifest []byte) TransportConfig {
 	cfg := env.Provider
 	if env.Options.TimeoutMs > 0 {
 		cfg.TimeoutMs = env.Options.TimeoutMs
+	}
+	if env.Options.StreamIdleTimeoutMs > 0 {
+		cfg.StreamIdleTimeoutMs = env.Options.StreamIdleTimeoutMs
 	}
 	if env.Transport != nil {
 		if env.Transport.Protocol != "" {
@@ -106,24 +114,41 @@ func ParseTransport(rawManifest []byte) TransportConfig {
 		if env.Transport.TimeoutMs > 0 {
 			cfg.TimeoutMs = env.Transport.TimeoutMs
 		}
+		if env.Transport.StreamIdleTimeoutMs > 0 {
+			cfg.StreamIdleTimeoutMs = env.Transport.StreamIdleTimeoutMs
+		}
+		if env.Transport.Compat != nil {
+			cfg.Compat = env.Transport.Compat
+		}
 	}
 	return cfg
 }
 
 type Client struct {
-	cfg  TransportConfig
-	http *http.Client
+	cfg            TransportConfig
+	http           *http.Client
+	headerTimeout  time.Duration
+	promptCacheKey string
 }
 
 // ClientOption customizes an HTTP/SSE provider Client.
 type ClientOption func(*Client)
 
 // WithTransport injects a custom http.RoundTripper (e.g. key rotation, auth, proxies).
+// When rt is an *http.Transport with no ResponseHeaderTimeout, a clone is used so the
+// profile's configured header timeout is preserved.
 func WithTransport(rt http.RoundTripper) ClientOption {
 	return func(c *Client) {
-		if rt != nil {
-			c.http = &http.Client{Transport: rt}
+		if rt == nil {
+			return
 		}
+		if tr, ok := rt.(*http.Transport); ok && tr.ResponseHeaderTimeout == 0 && c.headerTimeout > 0 {
+			cloned := tr.Clone()
+			cloned.ResponseHeaderTimeout = c.headerTimeout
+			c.http = &http.Client{Transport: cloned}
+			return
+		}
+		c.http = &http.Client{Transport: rt}
 	}
 }
 
@@ -133,6 +158,14 @@ func WithHTTPClient(hc *http.Client) ClientOption {
 		if hc != nil {
 			c.http = hc
 		}
+	}
+}
+
+// WithPromptCacheKey sets a session-scoped cache affinity key (used by OpenAI's
+// prompt_cache_key to maximize prefix cache hits across turns in the same session).
+func WithPromptCacheKey(key string) ClientOption {
+	return func(c *Client) {
+		c.promptCacheKey = strings.TrimSpace(key)
 	}
 }
 
@@ -148,8 +181,9 @@ func NewClientWithTransport(cfg TransportConfig, opts ...ClientOption) *Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = timeout
 	c := &Client{
-		cfg:  cfg,
-		http: &http.Client{Transport: tr},
+		cfg:           cfg,
+		http:          &http.Client{Transport: tr},
+		headerTimeout: timeout,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -161,7 +195,7 @@ func NewClientWithTransport(cfg TransportConfig, opts ...ClientOption) *Client {
 
 func validateHTTPConfig(cfg TransportConfig) error {
 	switch cfg.Protocol {
-	case ProtocolAnthropic, ProtocolOpenAIChat, ProtocolOpenAIResponses:
+	case ProtocolAnthropic, ProtocolOpenAIChat, ProtocolOpenAIResponses, ProtocolGoogleGenAI:
 	default:
 		return fmt.Errorf("unsupported provider protocol %q", cfg.Protocol)
 	}
@@ -192,6 +226,32 @@ func (c *Client) apiKey() string {
 	return os.Getenv(c.cfg.APIKeyEnv)
 }
 
+func (c *Client) resolvedPromptCacheKey(compat ResolvedCompat, req trace.ModelRequest) string {
+	if !compat.PromptCaching {
+		return ""
+	}
+	if compat.PromptCacheKey != "" {
+		return compat.PromptCacheKey
+	}
+	if !compat.IsOpenAIOfficial {
+		return ""
+	}
+	if c.promptCacheKey != "" {
+		return c.promptCacheKey
+	}
+	return "relay-" + shortIDHash(req.Model+"\x00"+req.System)
+}
+
+func (c *Client) streamIdleTimeout(req trace.ModelRequest) time.Duration {
+	if c.cfg.StreamIdleTimeoutMs > 0 {
+		return time.Duration(c.cfg.StreamIdleTimeoutMs) * time.Millisecond
+	}
+	if req.Options.Reasoning != nil && (req.Options.Reasoning.Enabled || strings.EqualFold(req.Options.Reasoning.Effort, "high")) {
+		return 240 * time.Second
+	}
+	return 120 * time.Second
+}
+
 func (c *Client) Stream(ctx context.Context, req trace.ModelRequest, onDelta func(Delta)) (ActionResult, error) {
 	if err := validateHTTPConfig(c.cfg); err != nil {
 		return ActionResult{}, err
@@ -203,6 +263,8 @@ func (c *Client) Stream(ctx context.Context, req trace.ModelRequest, onDelta fun
 		return c.streamOpenAIChat(ctx, req, onDelta)
 	case ProtocolOpenAIResponses:
 		return c.streamOpenAIResponses(ctx, req, onDelta)
+	case ProtocolGoogleGenAI:
+		return c.streamGoogleGenAI(ctx, req, onDelta)
 	default:
 		return ActionResult{}, fmt.Errorf("unsupported protocol %q", c.cfg.Protocol)
 	}
@@ -216,6 +278,8 @@ func (c *Client) doStreamPost(ctx context.Context, endpoint string, body any, he
 	base := strings.TrimRight(c.cfg.BaseURL, "/")
 	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(endpoint, "/v1/") {
 		endpoint = strings.TrimPrefix(endpoint, "/v1")
+	} else if strings.HasSuffix(base, "/v1beta") && strings.HasPrefix(endpoint, "/v1beta/") {
+		endpoint = strings.TrimPrefix(endpoint, "/v1beta")
 	}
 	url := base + endpoint
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
@@ -243,6 +307,45 @@ func (c *Client) doStreamPost(ctx context.Context, endpoint string, body any, he
 		return nil, &HTTPError{StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(errBody)), RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	return resp, nil
+}
+
+// readSSEWithIdleTimeout wraps readSSE with a per-chunk idle watchdog so stalled
+// HTTP/2 streams cannot hang a session indefinitely.
+func readSSEWithIdleTimeout(ctx context.Context, body io.ReadCloser, idleTimeout time.Duration, onEvent func(eventType, data string) error) error {
+	if idleTimeout <= 0 {
+		return readSSE(body, onEvent)
+	}
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(idleTimeout, func() {
+		timedOut.Store(true)
+		_ = body.Close()
+	})
+	defer timer.Stop()
+
+	wr := &idleResetReader{r: body, timer: timer, idle: idleTimeout}
+	err := readSSE(wr, onEvent)
+	if timedOut.Load() && ctx.Err() == nil {
+		return &relay.ProviderError{
+			Code:      "upstream_error",
+			Message:   fmt.Sprintf("stream idle timeout after %s", idleTimeout),
+			Retryable: true,
+		}
+	}
+	return err
+}
+
+type idleResetReader struct {
+	r     io.Reader
+	timer *time.Timer
+	idle  time.Duration
+}
+
+func (ir *idleResetReader) Read(p []byte) (int, error) {
+	n, err := ir.r.Read(p)
+	if n > 0 {
+		ir.timer.Reset(ir.idle)
+	}
+	return n, err
 }
 
 // readSSE streams SSE data events from r, invoking onEvent(eventType, data).

@@ -13,29 +13,33 @@ import (
 	"sort"
 	"strings"
 
+	"relay/ext/provider"
 	"relay/ext/store"
 	"relay/internal/profile"
 )
 
 // ProviderConfig extends Layer 0 semantic ProviderConfig with build-time HTTP transport fields.
 type ProviderConfig struct {
-	Protocol      string            `json:"protocol,omitempty"`
-	BaseURL       string            `json:"base_url,omitempty"`
-	APIKeyEnv     string            `json:"api_key_env,omitempty"`
-	Model         string            `json:"model"`
-	Headers       map[string]string `json:"headers,omitempty"`
-	Modalities    []string          `json:"modalities,omitempty"`
-	MaxMediaBytes int               `json:"max_media_bytes,omitempty"`
+	Protocol            string                 `json:"protocol,omitempty"`
+	BaseURL             string                 `json:"base_url,omitempty"`
+	APIKeyEnv           string                 `json:"api_key_env,omitempty"`
+	Model               string                 `json:"model"`
+	Headers             map[string]string      `json:"headers,omitempty"`
+	Modalities          []string               `json:"modalities,omitempty"`
+	MaxMediaBytes       int                    `json:"max_media_bytes,omitempty"`
+	StreamIdleTimeoutMs int                    `json:"stream_idle_timeout_ms,omitempty"`
+	Compat              *provider.CompatConfig `json:"compat,omitempty"`
 }
 
 // Options extends Layer 0 semantic Options with build-time HTTP timeout settings.
 type Options struct {
-	MaxTokens     int                       `json:"max_tokens,omitempty"`
-	Temperature   *float64                  `json:"temperature,omitempty"`
-	TopP          *float64                  `json:"top_p,omitempty"`
-	StopSequences []string                  `json:"stop_sequences,omitempty"`
-	Reasoning     *profile.ReasoningOptions `json:"reasoning,omitempty"`
-	TimeoutMs     int                       `json:"timeout_ms,omitempty"`
+	MaxTokens           int                       `json:"max_tokens,omitempty"`
+	Temperature         *float64                  `json:"temperature,omitempty"`
+	TopP                *float64                  `json:"top_p,omitempty"`
+	StopSequences       []string                  `json:"stop_sequences,omitempty"`
+	Reasoning           *profile.ReasoningOptions `json:"reasoning,omitempty"`
+	TimeoutMs           int                       `json:"timeout_ms,omitempty"`
+	StreamIdleTimeoutMs int                       `json:"stream_idle_timeout_ms,omitempty"`
 }
 
 // CompiledManifest is the single-file manifest.json written by Layer 1 compiler.
@@ -139,6 +143,12 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 				if sm.Provider.MaxMediaBytes > 0 {
 					merged.Provider.MaxMediaBytes = sm.Provider.MaxMediaBytes
 				}
+				if sm.Provider.StreamIdleTimeoutMs > 0 {
+					merged.Provider.StreamIdleTimeoutMs = sm.Provider.StreamIdleTimeoutMs
+				}
+				if sm.Provider.Compat != nil {
+					merged.Provider.Compat = mergeCompat(merged.Provider.Compat, sm.Provider.Compat)
+				}
 			}
 			if sm.Options != nil {
 				if sm.Options.MaxTokens != 0 {
@@ -158,6 +168,9 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 				}
 				if sm.Options.TimeoutMs != 0 {
 					merged.Options.TimeoutMs = sm.Options.TimeoutMs
+				}
+				if sm.Options.StreamIdleTimeoutMs != 0 {
+					merged.Options.StreamIdleTimeoutMs = sm.Options.StreamIdleTimeoutMs
 				}
 			}
 			if len(sm.Tools) > 0 {
@@ -447,4 +460,39 @@ func resolveChain(dir string, visiting map[string]bool) ([]string, error) {
 		return nil, err
 	}
 	return append(base, abs), nil
+}
+
+func mergeCompat(base, ov *provider.CompatConfig) *provider.CompatConfig {
+	if ov == nil {
+		return base
+	}
+	var out provider.CompatConfig
+	if base != nil {
+		out = *base
+	}
+	if ov.MaxTokensField != "" {
+		out.MaxTokensField = ov.MaxTokensField
+	}
+	if ov.SupportsDeveloperRole != nil {
+		out.SupportsDeveloperRole = ov.SupportsDeveloperRole
+	}
+	if ov.SupportsUsageInStreaming != nil {
+		out.SupportsUsageInStreaming = ov.SupportsUsageInStreaming
+	}
+	if ov.ThinkingFormat != "" {
+		out.ThinkingFormat = ov.ThinkingFormat
+	}
+	if ov.RequiresReasoningContent != nil {
+		out.RequiresReasoningContent = ov.RequiresReasoningContent
+	}
+	if ov.SupportsCacheControlOnTools != nil {
+		out.SupportsCacheControlOnTools = ov.SupportsCacheControlOnTools
+	}
+	if ov.PromptCaching != nil {
+		out.PromptCaching = ov.PromptCaching
+	}
+	if ov.PromptCacheKey != "" {
+		out.PromptCacheKey = ov.PromptCacheKey
+	}
+	return &out
 }

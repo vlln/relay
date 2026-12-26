@@ -98,6 +98,25 @@ var providerPresets = []providerPreset{
 		model:      "gpt-4o",
 		modalities: []string{"text/*", "image/*"},
 	},
+	{
+		protocol:   "google_genai",
+		aliases:    []string{"gemini", "google", "google_genai"},
+		prefixes:   []string{"gemini-"},
+		apiKeyEnv:  "GEMINI_API_KEY",
+		baseURLEnv: "GEMINI_BASE_URL",
+		baseURL:    "https://generativelanguage.googleapis.com",
+		model:      "gemini-2.5-pro",
+		modalities: []string{"text/*", "image/*"},
+	},
+	{
+		protocol:   "openai_chat",
+		aliases:    []string{"openrouter"},
+		apiKeyEnv:  "OPENROUTER_API_KEY",
+		baseURLEnv: "OPENROUTER_BASE_URL",
+		baseURL:    "https://openrouter.ai/api/v1",
+		model:      "anthropic/claude-sonnet-4",
+		modalities: []string{"text/*", "image/*"},
+	},
 }
 
 func matchPreset(alias, model, protocol string) *providerPreset {
@@ -116,18 +135,43 @@ func matchPreset(alias, model, protocol string) *providerPreset {
 	return nil
 }
 
-func splitModelSpec(spec string) (preset *providerPreset, hasAlias bool, model string, err error) {
+func lookupNamedProvider(providers map[string]ProviderConfig, name string) (ProviderConfig, bool) {
+	if len(providers) == 0 || name == "" {
+		return ProviderConfig{}, false
+	}
+	if p, ok := providers[name]; ok {
+		return p, true
+	}
+	for k, v := range providers {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	return ProviderConfig{}, false
+}
+
+func splitModelSpec(spec string, allowLiteralSlash bool) (preset *providerPreset, hasAlias bool, model string, err error) {
 	model = strings.TrimSpace(spec)
-	if a, m, ok := strings.Cut(model, "/"); ok {
-		p := matchPreset(a, "", "")
-		if p == nil {
-			return nil, false, "", fmt.Errorf("unknown provider prefix %q in --model %q (supported: anthropic, openai, openai_chat, openai_responses, responses, deepseek)", a, spec)
+	if model == "" {
+		return nil, false, "", nil
+	}
+	for _, sep := range []string{":", "/"} {
+		if a, m, ok := strings.Cut(model, sep); ok {
+			p := matchPreset(a, "", "")
+			if p != nil {
+				m = strings.TrimSpace(m)
+				if m == "" {
+					return nil, false, "", fmt.Errorf("missing model name after %q in --model %q", a+sep, spec)
+				}
+				return p, true, m, nil
+			}
+			if sep == "/" {
+				if allowLiteralSlash {
+					return nil, false, model, nil
+				}
+				return nil, false, "", fmt.Errorf("unknown provider prefix %q in --model %q (supported: anthropic, openai, openai_chat, openai_responses, responses, deepseek, gemini, openrouter)", a, spec)
+			}
 		}
-		m = strings.TrimSpace(m)
-		if m == "" {
-			return nil, false, "", fmt.Errorf("missing model name after %q in --model %q", a+"/", spec)
-		}
-		return p, true, m, nil
 	}
 	return matchPreset("", model, ""), false, model, nil
 }
@@ -149,8 +193,9 @@ func RelayHome(homeDir string) string {
 }
 
 type userConfigFile struct {
-	Provider *ProviderConfig `json:"provider"`
-	Thinking string          `json:"thinking"`
+	Provider  *ProviderConfig           `json:"provider"`
+	Providers map[string]ProviderConfig `json:"providers"`
+	Thinking  string                    `json:"thinking"`
 }
 
 func loadUserConfigFile(homeDir string) (userConfigFile, string, error) {
@@ -183,16 +228,53 @@ func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
 		cfg = *uc.Provider
 	}
 
-	preset, hasAlias, model, err := splitModelSpec(modelSpec)
-	if err != nil {
-		return ProviderConfig{}, err
+	spec := strings.TrimSpace(modelSpec)
+	var preset *providerPreset
+	var hasAlias bool
+	var model string
+	matchedNamed := false
+
+	if spec != "" && len(uc.Providers) > 0 {
+		for _, sep := range []string{":", "/"} {
+			if name, rest, ok := strings.Cut(spec, sep); ok {
+				if np, found := lookupNamedProvider(uc.Providers, strings.TrimSpace(name)); found {
+					rest = strings.TrimSpace(rest)
+					if rest == "" {
+						return ProviderConfig{}, fmt.Errorf("missing model name after %q in --model %q", name+sep, modelSpec)
+					}
+					cfg = np
+					cfg.Model = rest
+					matchedNamed = true
+					break
+				}
+			}
+		}
+		if !matchedNamed {
+			if np, found := lookupNamedProvider(uc.Providers, spec); found {
+				cfg = np
+				matchedNamed = true
+			}
+		}
 	}
-	if preset != nil && (hasAlias || preset.protocol != cfg.Protocol) {
-		cfg = ProviderConfig{Protocol: preset.protocol}
+
+	if !matchedNamed {
+		hasCustomGateway := strings.TrimSpace(cfg.BaseURL) != ""
+		preset, hasAlias, model, err = splitModelSpec(spec, hasCustomGateway)
+		if err != nil {
+			return ProviderConfig{}, err
+		}
+		if preset != nil {
+			if hasAlias {
+				cfg = ProviderConfig{Protocol: preset.protocol}
+			} else if !hasCustomGateway && preset.protocol != cfg.Protocol {
+				cfg = ProviderConfig{Protocol: preset.protocol}
+			}
+		}
+		if model != "" {
+			cfg.Model = model
+		}
 	}
-	if model != "" {
-		cfg.Model = model
-	}
+
 	if cfg.Protocol == "" {
 		for i := range providerPresets {
 			if os.Getenv(providerPresets[i].apiKeyEnv) != "" {
@@ -203,7 +285,7 @@ func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
 		}
 	}
 	if cfg.Protocol == "" {
-		return ProviderConfig{}, fmt.Errorf("no provider configured: set ANTHROPIC_API_KEY, OPENAI_API_KEY, or DEEPSEEK_API_KEY (e.g. `export ANTHROPIC_API_KEY=sk-...`), pass --profile/--model, or create ~/.relay/config.json")
+		return ProviderConfig{}, fmt.Errorf("no provider configured: set ANTHROPIC_API_KEY, OPENAI_API_KEY, DEEPSEEK_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY, pass --profile/--model, or create ~/.relay/config.json")
 	}
 	if preset == nil {
 		preset = matchPreset("", cfg.Model, cfg.Protocol)
@@ -356,11 +438,8 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	if err != nil {
 		return BuildResult{}, err
 	}
-	preset, hasAlias, model, err := splitModelSpec(modelSpec)
-	if err != nil {
-		return BuildResult{}, err
-	}
-	if model == "" {
+	spec := strings.TrimSpace(modelSpec)
+	if spec == "" {
 		return BuildResult{}, fmt.Errorf("model name is required")
 	}
 	var m CompiledManifest
@@ -376,12 +455,42 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 			break
 		}
 	}
-	if preset != nil && (preset.protocol != prov.Protocol || hasAlias || (isKnownPresetURL && preset.baseURL != prov.BaseURL)) {
-		if prov, err = DetectProvider(modelSpec, homeDir); err != nil {
+	uc, _, _ := loadUserConfigFile(homeDir)
+	matchedNamed := false
+	if len(uc.Providers) > 0 {
+		if _, found := lookupNamedProvider(uc.Providers, spec); found {
+			matchedNamed = true
+		} else {
+			for _, sep := range []string{":", "/"} {
+				if name, _, ok := strings.Cut(spec, sep); ok {
+					if _, found := lookupNamedProvider(uc.Providers, strings.TrimSpace(name)); found {
+						matchedNamed = true
+						break
+					}
+				}
+			}
+		}
+	}
+	if matchedNamed {
+		if prov, err = DetectProvider(spec, homeDir); err != nil {
 			return BuildResult{}, err
 		}
 	} else {
-		prov.Model = model
+		hasCustomGateway := !isKnownPresetURL && strings.TrimSpace(prov.BaseURL) != ""
+		preset, hasAlias, model, serr := splitModelSpec(spec, hasCustomGateway)
+		if serr != nil {
+			return BuildResult{}, serr
+		}
+		if model == "" {
+			return BuildResult{}, fmt.Errorf("model name is required")
+		}
+		if preset != nil && (hasAlias || (!hasCustomGateway && (preset.protocol != prov.Protocol || (isKnownPresetURL && preset.baseURL != prov.BaseURL)))) {
+			if prov, err = DetectProvider(spec, homeDir); err != nil {
+				return BuildResult{}, err
+			}
+		} else {
+			prov.Model = model
+		}
 	}
 	m.Provider = prov
 	sys := map[string]string{}
