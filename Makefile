@@ -71,13 +71,12 @@ build-ext-standalone:
 	done
 
 cross-check:
-	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	for osarch in linux/amd64 darwin/arm64 windows/amd64; do \
-		goos=$${osarch%/*}; goarch=$${osarch#*/}; ext=""; \
-		[ "$$goos" = "windows" ] && ext=".exe"; \
-		CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -o "$$tmp/relay-$$goos$$ext" ./cmd/relay; \
+		goos=$${osarch%/*}; goarch=$${osarch#*/}; \
+		CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -o "$$tmp/bin" ./cmd/relay; \
 		for p in relay-tool-shell relay-tool-fs relay-tool-pi relay-tool-pty relay-tool-subagent relay-tool-web relay-compact relay-mcp relay-acp; do \
-			CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -o "$$tmp/$$p-$$goos$$ext" "./ext/$$p"; \
+			CGO_ENABLED=0 GOOS=$$goos GOARCH=$$goarch go build -o "$$tmp/bin" "./ext/$$p"; \
 		done; \
 	done; \
 	GOOS=js GOARCH=wasm go build ./internal/kernel ./internal/trace ./internal/profile ./pkg/relay ./ext/driver; \
