@@ -1,0 +1,723 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"relay/ext/compiler"
+	"relay/ext/hooks"
+	piapp "relay/ext/relay-tool-pi/app"
+	"relay/ext/rpcclient"
+	"relay/ext/runtime"
+	"relay/ext/session"
+	"relay/ext/store"
+	"relay/internal/profile"
+	"relay/internal/trace"
+)
+
+func (s *acpServer) attachMCPServers(reg *runtime.Registry, cwd string, mcpServers []acpMCPServer) []profile.ToolDeclaration {
+	if s.mcpBin == "" {
+		return nil
+	}
+	var discovered []profile.ToolDeclaration
+	for _, ms := range mcpServers {
+		var bridgeArgs []string
+		if ms.URL != "" {
+			bridgeArgs = append(bridgeArgs, "--url", ms.URL)
+			for _, h := range ms.Headers {
+				bridgeArgs = append(bridgeArgs, "--header", h.Name+": "+h.Value)
+			}
+		} else if ms.Command != "" {
+			if cwd != "" {
+				bridgeArgs = append(bridgeArgs, "--cwd", cwd)
+			}
+			bridgeArgs = append(append(bridgeArgs, "--", ms.Command), ms.Args...)
+		} else {
+			continue
+		}
+		listCmd := exec.Command(s.mcpBin, append([]string{"--list-tools"}, bridgeArgs...)...)
+		envMap := make(map[string]string)
+		if len(ms.Env) > 0 {
+			listCmd.Env = os.Environ()
+			for _, e := range ms.Env {
+				listCmd.Env = append(listCmd.Env, e.Name+"="+e.Value)
+				envMap[e.Name] = e.Value
+			}
+		}
+		out, err := listCmd.Output()
+		if err != nil {
+			continue
+		}
+		var decls []profile.ToolDeclaration
+		if json.Unmarshal(out, &decls) != nil || len(decls) == 0 {
+			continue
+		}
+		toolNames := make([]string, 0, len(decls))
+		for _, d := range decls {
+			toolNames = append(toolNames, d.Name)
+			discovered = append(discovered, d)
+		}
+		reg.RegisterExternal("", runtime.ExternalToolConfig{
+			Name: ms.Name, Command: s.mcpBin, Args: bridgeArgs, Env: envMap,
+			TimeoutMs: int(s.toolTimeout.Milliseconds()), CancelGraceMs: int(s.cancelGrace.Milliseconds()), Tools: toolNames,
+		})
+	}
+	return discovered
+}
+
+func validateSessionCWD(cwd string) (string, error) {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return "", nil
+	}
+	info, err := os.Stat(cwd)
+	if err != nil {
+		return "", fmt.Errorf("invalid cwd %q: %w", cwd, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("invalid cwd %q: not a directory", cwd)
+	}
+	if abs, err := filepath.Abs(cwd); err == nil {
+		return abs, nil
+	}
+	return cwd, nil
+}
+
+func (s *acpServer) resolveSessionProfile(sessDir, cwd string) (string, error) {
+	if s.profileDir != "" {
+		return s.profileDir, nil
+	}
+	workDir := strings.TrimSpace(cwd)
+	if workDir == "" {
+		workDir = "."
+	}
+	if log, err := store.Open(sessDir); err == nil {
+		fp := log.Header().ProfileFingerprint
+		_ = log.Close()
+		if fp != "" {
+			sessProf := filepath.Join(sessDir, ".profile")
+			if sp, err := store.LoadProfile(sessProf); err == nil && sp.Fingerprint == fp {
+				return sessProf, nil
+			}
+			if s.modelSpec == "" {
+				cand := filepath.Join(workDir, ".relay", "profiles", compiler.ShortFingerprint(fp))
+				if sp, err := store.LoadProfile(cand); err == nil && sp.Fingerprint == fp {
+					if abs, err := filepath.Abs(cand); err == nil {
+						return abs, nil
+					}
+					return cand, nil
+				}
+			}
+		}
+	}
+	res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, ModelSpec: s.modelSpec, Thinking: s.thinking, ToolSets: s.toolSets})
+	if err != nil {
+		return "", fmt.Errorf("auto-compile profile: %w", err)
+	}
+	return res.OutDir, nil
+}
+
+func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMCPServer) (*acpSession, error) {
+	cwd = strings.TrimSpace(cwd)
+	baseProfileDir, err := s.resolveSessionProfile(sessDir, cwd)
+	if err != nil {
+		return nil, err
+	}
+	hookRunner, err := hooks.Load(compiler.RelayHome(""), cwd)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "relay-acp: warning: load hooks: %v\n", err)
+		hookRunner = nil
+	}
+	reg := runtime.NewRegistry()
+	reg.SetDaemonSocket(s.daemonSocket)
+	reg.RegisterDefaults(s.toolTimeout, baseProfileDir, cwd, s.relayBin)
+
+	// Reference to the session created below so client-FS handlers can record exact diffs.
+	var sessRef *acpSession
+	resolveAbs := func(p string) string { return resolveAbsPath(cwd, p) }
+
+	if s.clientFSRead {
+		clientRead := func(ctx context.Context, _ string, input map[string]any, _ func(string)) (string, bool, error) {
+			path, _ := input["path"].(string)
+			params := map[string]any{"sessionId": sessID, "path": resolveAbs(path)}
+			if off, ok := input["offset"].(float64); ok && off > 0 {
+				params["line"] = int(off)
+			}
+			if lim, ok := input["limit"].(float64); ok && lim > 0 {
+				params["limit"] = int(lim)
+			}
+			resp, err := s.callClient(ctx, "fs/read_text_file", params)
+			if err != nil {
+				return "", true, err
+			}
+			if resp.Error != nil {
+				return resp.Error.Message, true, nil
+			}
+			raw, _ := json.Marshal(resp.Result)
+			var out struct {
+				Content string `json:"content"`
+			}
+			if json.Unmarshal(raw, &out) != nil {
+				return string(raw), false, nil
+			}
+			return out.Content, false, nil
+		}
+		origRead := reg.Handler("read")
+		reg.Register("read_file", clientRead)
+		reg.Register("read", func(ctx context.Context, callID string, input map[string]any, onProgress func(string)) (string, bool, error) {
+			if origRead != nil {
+				if path, _ := input["path"].(string); isImageExt(path) {
+					return origRead(ctx, callID, input, onProgress)
+				}
+			}
+			return clientRead(ctx, callID, input, onProgress)
+		})
+	}
+	if s.clientFSWrite {
+		clientWrite := func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
+			path, _ := input["path"].(string)
+			content, _ := input["content"].(string)
+			absPath := resolveAbs(path)
+			var oldPtr *string
+			if s.clientFSRead {
+				if readResp, err := s.callClient(ctx, "fs/read_text_file", map[string]any{"sessionId": sessID, "path": absPath}); err == nil && readResp.Error == nil {
+					rawRes, _ := json.Marshal(readResp.Result)
+					var readOut struct {
+						Content string `json:"content"`
+					}
+					if json.Unmarshal(rawRes, &readOut) == nil {
+						oldPtr = &readOut.Content
+					}
+				}
+			}
+			resp, err := s.callClient(ctx, "fs/write_text_file", map[string]any{"sessionId": sessID, "path": absPath, "content": content})
+			if err != nil {
+				return "", true, err
+			}
+			if resp.Error != nil {
+				return resp.Error.Message, true, nil
+			}
+			if sessRef != nil {
+				sessRef.setToolDiff(callID, makeDiffContent(absPath, oldPtr, content))
+			}
+			return "ok", false, nil
+		}
+		reg.Register("write_file", clientWrite)
+		reg.Register("write", clientWrite)
+		if s.clientFSRead {
+			clientEdit := func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
+				rawPath, _ := input["path"].(string)
+				if strings.TrimSpace(rawPath) == "" {
+					return "missing required string parameter: path", true, nil
+				}
+				rawEdits, ok := input["edits"].([]any)
+				if !ok || len(rawEdits) == 0 {
+					return "Edit tool input is invalid. edits must contain at least one replacement.", true, nil
+				}
+				absPath := resolveAbs(rawPath)
+				readResp, err := s.callClient(ctx, "fs/read_text_file", map[string]any{"sessionId": sessID, "path": absPath})
+				if err != nil {
+					return "", true, err
+				}
+				if readResp.Error != nil {
+					return readResp.Error.Message, true, nil
+				}
+				rawRes, _ := json.Marshal(readResp.Result)
+				var readOut struct {
+					Content string `json:"content"`
+				}
+				if err := json.Unmarshal(rawRes, &readOut); err != nil {
+					return fmt.Sprintf("Could not decode fs/read_text_file response: %v", err), true, nil
+				}
+				updated, count, errMsg := piapp.ApplyEdits(rawPath, readOut.Content, rawEdits)
+				if errMsg != "" {
+					return errMsg, true, nil
+				}
+				writeResp, err := s.callClient(ctx, "fs/write_text_file", map[string]any{"sessionId": sessID, "path": absPath, "content": updated})
+				if err != nil {
+					return "", true, err
+				}
+				if writeResp.Error != nil {
+					return writeResp.Error.Message, true, nil
+				}
+				if sessRef != nil {
+					oldText := readOut.Content
+					sessRef.setToolDiff(callID, makeDiffContent(absPath, &oldText, updated))
+				}
+				return fmt.Sprintf("Successfully replaced %d block(s) in %s.", count, rawPath), false, nil
+			}
+			reg.Register("edit", clientEdit)
+		}
+	}
+	if s.toolsCfg != "" {
+		if err := reg.LoadExternalFile(s.toolsCfg); err != nil {
+			reg.Close()
+			return nil, fmt.Errorf("load tools config: %w", err)
+		}
+	}
+
+	discoveredTools := s.attachMCPServers(reg, cwd, mcpServers)
+	effectiveProfileDir, err := prepareSessionProfile(baseProfileDir, sessDir, discoveredTools)
+	if err != nil {
+		reg.Close()
+		return nil, fmt.Errorf("prepare session profile: %w", err)
+	}
+
+	// Release any existing in-process session handle BEFORE starting the new relay rpc
+	// so the OS-level exclusive <sessDir>/.lock is never contested on re-entrant session/load.
+	s.sessMu.Lock()
+	prev, hadPrev := s.sessions[sessID]
+	delete(s.sessions, sessID)
+	s.sessMu.Unlock()
+	if hadPrev {
+		prev.abort()
+		prev.promptMu.Lock()
+		prev.promptMu.Unlock()
+		prev.reg.Close()
+		prev.rpc.Stop()
+	}
+
+	rpc, err := rpcclient.Start(rpcclient.Config{
+		BinaryPath:   s.relayBin,
+		DaemonSocket: s.daemonSocket,
+		ProfileDir:   effectiveProfileDir,
+		SessionDir:   sessDir,
+		OnDelta: func(blockType, text string) {
+			switch blockType {
+			case "text":
+				s.sendChunk(sessID, "agent_message_chunk", text)
+			case "thinking":
+				s.sendChunk(sessID, "agent_thought_chunk", text)
+			}
+		},
+	})
+	if err != nil {
+		reg.Close()
+		return nil, fmt.Errorf("start relay rpc: %w", err)
+	}
+	sess := &acpSession{
+		id:           sessID,
+		dir:          sessDir,
+		cwd:          cwd,
+		rpc:          rpc,
+		reg:          reg,
+		hookRunner:   hookRunner,
+		nestedAgents: compiler.NewNestedAgentsTracker(cwd),
+		allowAlways:  make(map[string]bool),
+		toolDiffs:    make(map[string]map[string]any),
+	}
+	sessRef = sess
+	s.sessMu.Lock()
+	s.sessions[sessID] = sess
+	s.sessMu.Unlock()
+	return sess, nil
+}
+
+func (s *acpServer) handleSessionNew(id, params json.RawMessage) {
+	var p struct {
+		CWD        string         `json:"cwd"`
+		MCPServers []acpMCPServer `json:"mcpServers"`
+	}
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			s.sendError(id, -32602, fmt.Sprintf("invalid params: %v", err))
+			return
+		}
+	}
+	cwd, err := validateSessionCWD(p.CWD)
+	if err != nil {
+		s.sendError(id, -32602, err.Error())
+		return
+	}
+	sessID := "sess_" + store.NewID()
+	sessDir := filepath.Join(s.sessionsDir, sessID)
+	if err := os.MkdirAll(sessDir, 0o755); err != nil {
+		s.sendError(id, -32000, fmt.Sprintf("create session dir: %v", err))
+		return
+	}
+	if _, err := s.setupSession(sessID, sessDir, cwd, p.MCPServers); err != nil {
+		_ = os.RemoveAll(sessDir)
+		s.sendError(id, -32000, err.Error())
+		return
+	}
+	s.sendResult(id, map[string]any{"sessionId": sessID})
+	s.sendAvailableCommands(sessID, cwd)
+}
+
+func prepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.ToolDeclaration) (string, error) {
+	sessProfileDir := filepath.Join(sessDir, ".profile")
+	_, hasSessProfile := os.Stat(filepath.Join(sessProfileDir, "manifest.json"))
+	if hasSessProfile == nil {
+		if log, err := store.Open(sessDir); err == nil {
+			fp := log.Header().ProfileFingerprint
+			_ = log.Close()
+			if sp, err := store.LoadProfile(sessProfileDir); err == nil && sp.Fingerprint == fp {
+				return sessProfileDir, nil
+			}
+		}
+	}
+	fallback := baseProfileDir
+	if hasSessProfile == nil {
+		fallback = sessProfileDir
+	}
+	if len(extraTools) == 0 {
+		return fallback, nil
+	}
+
+	baseProf, err := store.LoadProfile(baseProfileDir)
+	if err != nil {
+		return "", err
+	}
+	seen := make(map[string]bool, len(baseProf.Manifest.Tools))
+	for _, t := range baseProf.Manifest.Tools {
+		seen[t.Name] = true
+	}
+	tools := append([]profile.ToolDeclaration(nil), baseProf.Manifest.Tools...)
+	added := 0
+	for _, t := range extraTools {
+		if strings.TrimSpace(t.Name) != "" && !seen[t.Name] {
+			seen[t.Name] = true
+			tools = append(tools, t)
+			added++
+		}
+	}
+	if added == 0 {
+		return fallback, nil
+	}
+	if err := os.MkdirAll(sessProfileDir, 0o755); err != nil {
+		return "", err
+	}
+	mergedMap := map[string]any{}
+	_ = json.Unmarshal(baseProf.RawManifest, &mergedMap)
+	mergedMap["tools"] = tools
+	manifestBytes, err := json.MarshalIndent(mergedMap, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(sessProfileDir, "manifest.json"), append(manifestBytes, '\n'), 0o644); err != nil {
+		return "", err
+	}
+	if sysBytes, err := os.ReadFile(filepath.Join(baseProfileDir, "system.md")); err == nil {
+		if err := os.WriteFile(filepath.Join(sessProfileDir, "system.md"), sysBytes, 0o644); err != nil {
+			return "", err
+		}
+	}
+	return sessProfileDir, nil
+}
+
+func (s *acpServer) handleSessionLoad(id, params json.RawMessage) {
+	var p struct {
+		SessionID  string         `json:"sessionId"`
+		CWD        string         `json:"cwd"`
+		MCPServers []acpMCPServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil || p.SessionID == "" {
+		s.sendError(id, -32602, "session/load requires sessionId")
+		return
+	}
+	if strings.ContainsAny(p.SessionID, `/\`) || p.SessionID == "." || p.SessionID == ".." {
+		s.sendError(id, -32602, "invalid sessionId")
+		return
+	}
+	cwd, err := validateSessionCWD(p.CWD)
+	if err != nil {
+		s.sendError(id, -32602, err.Error())
+		return
+	}
+	sessDir := filepath.Join(s.sessionsDir, p.SessionID)
+	log, err := store.Open(sessDir)
+	if err != nil {
+		s.sendError(id, -32000, fmt.Sprintf("open session %q: %v", p.SessionID, err))
+		return
+	}
+	replayProf := &profile.EffectiveProfile{
+		Manifest: profile.Manifest{
+			Provider: profile.ProviderConfig{
+				Modalities: []string{"image/*"},
+			},
+		},
+	}
+	req := log.Project(replayProf)
+	_ = log.Close()
+
+	if _, err := s.setupSession(p.SessionID, sessDir, cwd, p.MCPServers); err != nil {
+		s.sendError(id, -32000, err.Error())
+		return
+	}
+	pendingCalls := make(map[string]bool)
+	for _, m := range req.Messages {
+		for _, b := range m.Content {
+			switch b.Type {
+			case trace.BlockText:
+				if m.Role == "user" {
+					s.sendChunk(p.SessionID, "user_message_chunk", b.Text)
+				} else {
+					s.sendChunk(p.SessionID, "agent_message_chunk", b.Text)
+				}
+			case trace.BlockMedia:
+				if m.Role == "user" {
+					s.sendImageChunk(p.SessionID, "user_message_chunk", b.MediaType, b.Data)
+				} else {
+					s.sendImageChunk(p.SessionID, "agent_message_chunk", b.MediaType, b.Data)
+				}
+			case trace.BlockThinking:
+				s.sendChunk(p.SessionID, "agent_thought_chunk", b.Text)
+			case trace.BlockToolUse:
+				pendingCalls[b.ID] = true
+				s.sendToolCall(p.SessionID, b, cwd, "pending", nil)
+			case trace.BlockToolResult:
+				delete(pendingCalls, b.ToolUseID)
+				s.sendToolUpdate(p.SessionID, b.ToolUseID, toolStatus(b.IsError), b.Content, nil)
+			}
+		}
+	}
+	// Normalize any dangling tool_use (e.g. from an aborted/crashed turn) so UI doesn't spin forever.
+	for callID := range pendingCalls {
+		s.sendToolUpdate(p.SessionID, callID, "failed", "interrupted", nil)
+	}
+	s.sendResult(id, map[string]any{})
+	s.sendAvailableCommands(p.SessionID, cwd)
+}
+
+func (s *acpServer) handleSessionPrompt(id, params json.RawMessage) {
+	var p struct {
+		SessionID string           `json:"sessionId"`
+		Prompt    []acpPromptBlock `json:"prompt"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		s.sendError(id, -32602, fmt.Sprintf("invalid params: %v", err))
+		return
+	}
+	s.sessMu.Lock()
+	sess, ok := s.sessions[p.SessionID]
+	s.sessMu.Unlock()
+	if !ok {
+		s.sendError(id, -32602, fmt.Sprintf("unknown sessionId %q", p.SessionID))
+		return
+	}
+	if !sess.promptMu.TryLock() {
+		s.sendError(id, -32000, fmt.Sprintf("session %q already has an active prompt turn", p.SessionID))
+		return
+	}
+	promptUnlocked := false
+	unlockPrompt := func() {
+		if !promptUnlocked {
+			promptUnlocked = true
+			sess.promptMu.Unlock()
+		}
+	}
+	defer unlockPrompt()
+
+	blocks, slashCandidate, err := parsePromptBlocks(p.Prompt)
+	if err != nil {
+		s.sendError(id, -32602, err.Error())
+		return
+	}
+
+	tctx, tcancel := context.WithCancel(s.ctx)
+	sess.turnMu.Lock()
+	sess.turnCancel = tcancel
+	sess.turnMu.Unlock()
+	defer func() {
+		sess.turnMu.Lock()
+		sess.turnCancel = nil
+		sess.turnMu.Unlock()
+		tcancel()
+	}()
+
+	if slashCandidate != "" {
+		if handled, reply, err := handleSessionSlash(sess, slashCandidate); handled {
+			if err != nil {
+				s.sendError(id, -32000, err.Error())
+				return
+			}
+			s.sendChunk(sess.id, "agent_message_chunk", reply)
+			unlockPrompt()
+			s.sendResult(id, map[string]any{"stopReason": "end_turn"})
+			return
+		}
+		if strings.HasPrefix(slashCandidate, "/skill:") {
+			expanded, err := compiler.ExpandSkillCommand(sess.cwd, "", slashCandidate)
+			if err != nil {
+				s.sendError(id, -32602, err.Error())
+				return
+			}
+			blocks = []trace.Block{{Type: trace.BlockText, Text: expanded}}
+		}
+	}
+
+	var progMu sync.Mutex
+	progBufs := make(map[string]*strings.Builder)
+	host := &session.Host{
+		SessionDir:   sess.dir,
+		WorkDir:      sess.cwd,
+		RPC:          sess.rpc,
+		Registry:     sess.reg,
+		Hooks:        sess.hookRunner,
+		NestedAgents: sess.nestedAgents,
+	}
+	res := host.RunTurn(tctx, blocks, nil, session.TurnCallbacks{
+		OnToolsStart: func(calls []trace.Block) {
+			progMu.Lock()
+			progBufs = make(map[string]*strings.Builder)
+			progMu.Unlock()
+			for _, tc := range calls {
+				diffBlock := previewToolDiff(sess.cwd, tc)
+				if diffBlock != nil {
+					sess.setToolDiff(tc.ID, diffBlock)
+				}
+				s.sendToolCall(sess.id, tc, sess.cwd, "pending", diffBlock)
+			}
+		},
+		RequestApproval: func(ctx context.Context, call trace.Block) (bool, string) {
+			sess.diffMu.Lock()
+			diffPreview := sess.toolDiffs[call.ID]
+			sess.diffMu.Unlock()
+			allowed, reason := s.requestPermission(ctx, sess, call, diffPreview)
+			if allowed {
+				s.sendUpdate(sess.id, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": call.ID, "status": "in_progress"})
+			}
+			return allowed, reason
+		},
+		OnToolProgress: func(callID, _, chunk string) {
+			if chunk == "" {
+				return
+			}
+			progMu.Lock()
+			b := progBufs[callID]
+			if b == nil {
+				b = &strings.Builder{}
+				progBufs[callID] = b
+			}
+			b.WriteString(chunk)
+			accum := b.String()
+			progMu.Unlock()
+			s.sendToolUpdate(sess.id, callID, "in_progress", accum, nil)
+		},
+		OnToolsDone: func(_ []trace.Block, results []trace.Block, _ bool) {
+			for i := range results {
+				r := &results[i]
+				diffBlock := sess.takeToolDiff(r.ToolUseID)
+				if r.IsError {
+					diffBlock = nil
+				}
+				s.sendToolUpdate(sess.id, r.ToolUseID, toolStatus(r.IsError), r.Content, diffBlock)
+			}
+		},
+		OnHookWarning: func(w string) {
+			fmt.Fprintf(os.Stderr, "relay-acp: [hook] %s\n", w)
+		},
+		OnContextOverflow: func(_ context.Context) (string, string, bool) {
+			return session.BuildCompactionSummary(sess.dir, 2)
+		},
+		OnCompacted: func(firstKeptID string) {
+			fmt.Fprintf(os.Stderr, "relay-acp: [compact] auto-compacted on context_overflow (first_kept_id=%s)\n", firstKeptID)
+		},
+	})
+	if res.Status == "error" && res.Err != nil {
+		msg, data := formatProviderError(res.Err.Message, res.Err.Code, res.Err.Retryable, res.Err.RetryAfterMs)
+		s.sendErrorData(id, -32000, msg, data)
+		return
+	}
+	stopReason := "end_turn"
+	if res.Status == "aborted" {
+		stopReason = "cancelled"
+	}
+	unlockPrompt()
+	s.sendResult(id, map[string]any{"stopReason": stopReason})
+}
+
+func (s *acpServer) handleSessionCancel(params json.RawMessage) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+	s.sessMu.Lock()
+	sess, ok := s.sessions[p.SessionID]
+	s.sessMu.Unlock()
+	if ok {
+		sess.abort()
+	}
+}
+
+func toolStatus(isErr bool) string {
+	if isErr {
+		return "failed"
+	}
+	return "completed"
+}
+
+func (s *acpServer) snapshotSessions(clear bool) []*acpSession {
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	all := make([]*acpSession, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		all = append(all, sess)
+	}
+	if clear {
+		s.sessions = make(map[string]*acpSession)
+	}
+	return all
+}
+
+func (s *acpServer) cancelAllActive() {
+	for _, sess := range s.snapshotSessions(false) {
+		sess.abort()
+	}
+}
+
+func (s *acpServer) closeAll() {
+	for _, sess := range s.snapshotSessions(true) {
+		sess.reg.Close()
+		sess.rpc.Stop()
+	}
+}
+
+func handleSessionSlash(sess *acpSession, line string) (bool, string, error) {
+	cmd, arg, _ := strings.Cut(line, " ")
+	arg = strings.TrimSpace(arg)
+	switch cmd {
+	case "/tree":
+		return true, session.FormatTree(sess.dir, session.TreeOptions{}), nil
+	case "/compact":
+		kept, err := session.CompactManual(sess.rpc, sess.dir, 2, arg)
+		if err != nil {
+			return true, "", err
+		}
+		return true, fmt.Sprintf("[compact] first_kept_id=%s\n", kept), nil
+	case "/checkout":
+		if arg == "" {
+			return true, "[checkout] usage: /checkout <id|root>\n", nil
+		}
+		var target *string
+		if arg != "root" {
+			resolved, err := session.ResolveEntryID(sess.dir, arg)
+			if err != nil {
+				return true, "", err
+			}
+			target = &resolved
+		}
+		if err := sess.rpc.Checkout(target); err != nil {
+			return true, "", err
+		}
+		branch, leaf := "main", "root"
+		if l, err := store.Open(sess.dir); err == nil {
+			branch = l.ActiveBranch()
+			if lid := l.ActiveLeafID(); lid != "" {
+				leaf = lid
+			}
+			_ = l.Close()
+		}
+		return true, fmt.Sprintf("[checkout] branch=%s leaf=%s\n", branch, leaf), nil
+	default:
+		return false, "", nil
+	}
+}
