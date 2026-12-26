@@ -142,13 +142,30 @@ func asInt(input map[string]any, key string) (int, bool) {
 	}
 }
 
+
+const maxPiReadFileBytes = 16 << 20 // 16 MiB cap to prevent OOM on huge logs/artifacts
+
+func readFileBounded(absPath, rawPath string) ([]byte, error) {
+	st, err := os.Stat(absPath)
+	if err != nil {
+		return nil, err
+	}
+	if st.IsDir() {
+		return nil, fmt.Errorf("%s is a directory", rawPath)
+	}
+	if st.Size() > maxPiReadFileBytes {
+		return nil, fmt.Errorf("file %s is too large (%d bytes, max %d bytes)", rawPath, st.Size(), maxPiReadFileBytes)
+	}
+	return os.ReadFile(absPath)
+}
+
 func execRead(workDir string, ft *fileTracker, input map[string]any) (string, bool) {
 	rawPath, ok := asString(input, "path")
 	if !ok || strings.TrimSpace(rawPath) == "" {
 		return "missing required string parameter: path", true
 	}
 	absPath := resolvePath(workDir, rawPath)
-	data, err := os.ReadFile(absPath)
+	data, err := readFileBounded(absPath, rawPath)
 	if err != nil {
 		return err.Error(), true
 	}
@@ -381,7 +398,7 @@ func execEdit(workDir string, ft *fileTracker, input map[string]any) (string, bo
 	}
 
 	absPath := resolvePath(workDir, rawPath)
-	buf, err := os.ReadFile(absPath)
+	buf, err := readFileBounded(absPath, rawPath)
 	if err != nil {
 		return fmt.Sprintf("Could not edit file: %s. %v.", rawPath, err), true
 	}
