@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,20 +28,24 @@ type TurnEnd struct {
 }
 
 type Config struct {
-	BinaryPath string
-	ProfileDir string
-	SessionDir string
-	Stderr     io.Writer
-	OnReady    func(pendingToolUses []any)
-	OnDelta    func(blockType, text string)
-	OnToolCall func(toolUseID, toolName string)
-	OnTrace    func(raw []byte)
-	OnCheckout func(branch, leaf string)
-	OnError    func(code, msg string, retryable bool)
+	BinaryPath   string
+	DaemonSocket string
+	Mode         string // optional daemon attach mode: "rw" (default) or "ro"
+	ProfileDir   string
+	SessionDir   string
+	Stderr       io.Writer
+	OnReady      func(pendingToolUses []any)
+	OnDelta      func(blockType, text string)
+	OnToolCall   func(toolUseID, toolName string)
+	OnTrace      func(raw []byte)
+	OnCheckout   func(branch, leaf string)
+	OnError      func(code, msg string, retryable bool)
 }
 
 type Client struct {
 	cmd                 *exec.Cmd
+	conn                net.Conn
+	mode                string
 	stdin               io.WriteCloser
 	mu                  sync.Mutex
 	turnDone            chan TurnEnd
@@ -50,6 +56,7 @@ type Client struct {
 	inTokens            int
 	outTokens           int
 	lastErrCode         string
+	lastErrMsg          string
 	lastErrRetryable    bool
 	lastErrRetryAfterMs int
 	sessionID           string
@@ -57,28 +64,65 @@ type Client struct {
 }
 
 func Start(cfg Config) (*Client, error) {
-	cmd := exec.Command(cfg.BinaryPath, "rpc", "--profile", cfg.ProfileDir, "--session", cfg.SessionDir)
-	procutil.SetGroup(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
+	var (
+		cmd    *exec.Cmd
+		conn   net.Conn
+		stdin  io.WriteCloser
+		stdout io.Reader
+	)
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	if mode == "" {
+		mode = "rw"
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if cfg.Stderr != nil {
-		cmd.Stderr = cfg.Stderr
+	if sock := strings.TrimSpace(cfg.DaemonSocket); sock != "" {
+		dialed, err := net.DialTimeout("unix", sock, 5*time.Second)
+		if err != nil {
+			return nil, fmt.Errorf("dial relay daemon %s: %w", sock, err)
+		}
+		hs, err := json.Marshal(map[string]any{
+			"type":        "attach",
+			"session_dir": cfg.SessionDir,
+			"profile_dir": cfg.ProfileDir,
+			"mode":        mode,
+		})
+		if err != nil {
+			_ = dialed.Close()
+			return nil, err
+		}
+		if _, err := dialed.Write(append(hs, '\n')); err != nil {
+			_ = dialed.Close()
+			return nil, fmt.Errorf("send daemon attach: %w", err)
+		}
+		conn = dialed
+		stdin = dialed
+		stdout = dialed
 	} else {
-		cmd.Stderr = os.Stderr
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
+		cmd = exec.Command(cfg.BinaryPath, "rpc", "--profile", cfg.ProfileDir, "--session", cfg.SessionDir)
+		procutil.SetGroup(cmd)
+		var err error
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		stdout, err = cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		if cfg.Stderr != nil {
+			cmd.Stderr = cfg.Stderr
+		} else {
+			cmd.Stderr = os.Stderr
+		}
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
 	}
 
 	c := &Client{
-		cmd:      cmd,
-		stdin:    stdin,
+		cmd:         cmd,
+		conn:        conn,
+		mode:        mode,
+		stdin:       stdin,
 		turnDone:    make(chan TurnEnd, 16),
 		checkoutAck: make(chan struct{}, 1),
 		readDone:    make(chan struct{}),
@@ -183,6 +227,7 @@ func Start(cfg Config) (*Client, error) {
 				retryAfterF, _ := ev["retry_after_ms"].(float64)
 				c.stateMu.Lock()
 				c.lastErrCode = code
+				c.lastErrMsg = msg
 				c.lastErrRetryable = retryable
 				c.lastErrRetryAfterMs = int(retryAfterF)
 				c.stateMu.Unlock()
@@ -201,6 +246,16 @@ func Start(cfg Config) (*Client, error) {
 	case <-readyCh:
 		return c, nil
 	case <-c.readDone:
+		if conn != nil {
+			_ = conn.Close()
+			c.stateMu.Lock()
+			code, msg := c.lastErrCode, c.lastErrMsg
+			c.stateMu.Unlock()
+			if code != "" {
+				return nil, fmt.Errorf("relay daemon attach failed (%s): %s", code, msg)
+			}
+			return nil, fmt.Errorf("relay daemon closed before ready")
+		}
 		err := cmd.Wait()
 		if err == nil {
 			err = fmt.Errorf("relay rpc exited before ready")
@@ -318,6 +373,20 @@ func (c *Client) Stop() {
 		return
 	}
 	c.closed = true
+	if c.conn != nil {
+		if c.mode != "ro" {
+			_, _ = c.conn.Write([]byte(`{"type":"abort"}` + "\n"))
+		}
+		if uc, ok := c.conn.(*net.UnixConn); ok {
+			_ = uc.CloseWrite()
+		} else {
+			_ = c.conn.Close()
+		}
+		c.mu.Unlock()
+		<-c.readDone
+		_ = c.conn.Close()
+		return
+	}
 	_, _ = c.stdin.Write([]byte(`{"type":"abort"}` + "\n"))
 	_ = c.stdin.Close()
 	c.mu.Unlock()
