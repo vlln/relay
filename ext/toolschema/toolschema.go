@@ -15,14 +15,14 @@ type Declaration struct {
 }
 
 var sets = map[string]func() []Declaration{
-	"fs": FS, "shell": Shell, "pty": PTY, "subagent": Subagent, "web": Web,
+	"fs": FS, "shell": Shell, "pty": PTY, "subagent": Subagent, "web": Web, "pi": Pi,
 }
 
 func Set(name string) ([]Declaration, error) {
 	if fn := sets[strings.ToLower(strings.TrimSpace(name))]; fn != nil {
 		return fn(), nil
 	}
-	return nil, fmt.Errorf("unknown tool_set %q (supported: fs, shell, pty, subagent, web)", name)
+	return nil, fmt.Errorf("unknown tool_set %q (supported: fs, shell, pty, subagent, web, pi)", name)
 }
 
 func p(typ, desc string) map[string]any {
@@ -142,5 +142,74 @@ func Web() []Declaration {
 			"url", p("string", "HTTP or HTTPS URL to fetch"),
 			"max_chars", p("integer", "Maximum characters to return (default 16000, max 65536)"),
 		)},
+	}
+}
+
+// Pi returns the verbatim @mariozechner/pi-coding-agent 0.73.1 default 4-tool declarations
+// (read, bash, edit, write) served by relay-tool-pi.
+func Pi() []Declaration {
+	return []Declaration{
+		{
+			Name:        "read",
+			Description: "Read the contents of a file. Supports text files and images (jpg, png, gif, webp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+			Parameters: map[string]any{
+				"type":     "object",
+				"required": []string{"path"},
+				"properties": map[string]any{
+					"path":   map[string]any{"type": "string", "description": "Path to the file to read (relative or absolute)"},
+					"offset": map[string]any{"type": "number", "description": "Line number to start reading from (1-indexed)"},
+					"limit":  map[string]any{"type": "number", "description": "Maximum number of lines to read"},
+				},
+			},
+		},
+		{
+			Name:        "bash",
+			Description: "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+			Parameters: map[string]any{
+				"type":     "object",
+				"required": []string{"command"},
+				"properties": map[string]any{
+					"command": map[string]any{"type": "string", "description": "Bash command to execute"},
+					"timeout": map[string]any{"type": "number", "description": "Timeout in seconds (optional, no default timeout)"},
+				},
+			},
+		},
+		{
+			Name:        "edit",
+			Description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+			Parameters: map[string]any{
+				"type":                 "object",
+				"required":             []string{"path", "edits"},
+				"additionalProperties": false,
+				"properties": map[string]any{
+					"path": map[string]any{"type": "string", "description": "Path to the file to edit (relative or absolute)"},
+					"edits": map[string]any{
+						"type":        "array",
+						"description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
+						"items": map[string]any{
+							"type":                 "object",
+							"required":             []string{"oldText", "newText"},
+							"additionalProperties": false,
+							"properties": map[string]any{
+								"oldText": map[string]any{"type": "string", "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."},
+								"newText": map[string]any{"type": "string", "description": "Replacement text for this targeted edit."},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			Name:        "write",
+			Description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+			Parameters: map[string]any{
+				"type":     "object",
+				"required": []string{"path", "content"},
+				"properties": map[string]any{
+					"path":    map[string]any{"type": "string", "description": "Path to the file to write (relative or absolute)"},
+					"content": map[string]any{"type": "string", "description": "Content to write to the file"},
+				},
+			},
+		},
 	}
 }

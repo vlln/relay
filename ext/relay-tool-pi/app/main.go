@@ -6,6 +6,8 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,8 +16,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
+	"relay/ext/procutil"
 	"relay/ext/toolhost"
 	"relay/ext/toolschema"
 )
@@ -27,70 +32,7 @@ const (
 
 // Declarations returns the verbatim pi 0.73.1 default tool declarations.
 func Declarations() []toolschema.Declaration {
-	return []toolschema.Declaration{
-		{
-			Name:        "read",
-			Description: "Read the contents of a file. Supports text files and images (jpg, png, gif, webp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path"},
-				"properties": map[string]any{
-					"path":   map[string]any{"type": "string", "description": "Path to the file to read (relative or absolute)"},
-					"offset": map[string]any{"type": "number", "description": "Line number to start reading from (1-indexed)"},
-					"limit":  map[string]any{"type": "number", "description": "Maximum number of lines to read"},
-				},
-			},
-		},
-		{
-			Name:        "bash",
-			Description: "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"command"},
-				"properties": map[string]any{
-					"command": map[string]any{"type": "string", "description": "Bash command to execute"},
-					"timeout": map[string]any{"type": "number", "description": "Timeout in seconds (optional, no default timeout)"},
-				},
-			},
-		},
-		{
-			Name:        "edit",
-			Description: "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
-			Parameters: map[string]any{
-				"type":                 "object",
-				"required":             []string{"path", "edits"},
-				"additionalProperties": false,
-				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Path to the file to edit (relative or absolute)"},
-					"edits": map[string]any{
-						"type":        "array",
-						"description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
-						"items": map[string]any{
-							"type":                 "object",
-							"required":             []string{"oldText", "newText"},
-							"additionalProperties": false,
-							"properties": map[string]any{
-								"oldText": map[string]any{"type": "string", "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."},
-								"newText": map[string]any{"type": "string", "description": "Replacement text for this targeted edit."},
-							},
-						},
-					},
-				},
-			},
-		},
-		{
-			Name:        "write",
-			Description: "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
-			Parameters: map[string]any{
-				"type":     "object",
-				"required": []string{"path", "content"},
-				"properties": map[string]any{
-					"path":    map[string]any{"type": "string", "description": "Path to the file to write (relative or absolute)"},
-					"content": map[string]any{"type": "string", "description": "Content to write to the file"},
-				},
-			},
-		},
-	}
+	return toolschema.Pi()
 }
 
 // Main runs the relay-tool-pi resident-jsonl server or prints --list-tools JSON.
@@ -113,18 +55,54 @@ func Main() {
 	toolhost.Serve(true, h)
 }
 
+type fileTracker struct {
+	mu     sync.Mutex
+	hashes map[string][32]byte
+}
+
+func newFileTracker() *fileTracker {
+	return &fileTracker{hashes: make(map[string][32]byte)}
+}
+
+func (ft *fileTracker) record(absPath string, data []byte) {
+	if ft == nil {
+		return
+	}
+	h := sha256.Sum256(data)
+	ft.mu.Lock()
+	ft.hashes[absPath] = h
+	ft.mu.Unlock()
+}
+
+func (ft *fileTracker) checkStale(absPath, rawPath string, current []byte) string {
+	if ft == nil {
+		return ""
+	}
+	ft.mu.Lock()
+	prev, ok := ft.hashes[absPath]
+	ft.mu.Unlock()
+	if !ok {
+		return ""
+	}
+	if sha256.Sum256(current) != prev {
+		return fmt.Sprintf("File %s was modified externally since your last read (another agent or process may have edited it). Call read on %s again to inspect the latest content before modifying.", rawPath, rawPath)
+	}
+	return ""
+}
+
 // NewHandler returns a toolhost.Handler executing read, bash, edit, and write relative to workDir.
 func NewHandler(workDir string) toolhost.Handler {
-	return func(ctx context.Context, name string, input map[string]any, _ func(string)) (string, bool) {
+	ft := newFileTracker()
+	return func(ctx context.Context, name string, input map[string]any, onProgress func(string)) (string, bool) {
 		switch name {
 		case "read":
-			return execRead(workDir, input)
+			return execRead(workDir, ft, input)
 		case "bash":
-			return execBash(ctx, workDir, input)
+			return execBash(ctx, workDir, input, onProgress)
 		case "edit":
-			return execEdit(workDir, input)
+			return execEdit(workDir, ft, input)
 		case "write":
-			return execWrite(workDir, input)
+			return execWrite(workDir, ft, input)
 		default:
 			return fmt.Sprintf("unknown tool: %s", name), true
 		}
@@ -164,7 +142,7 @@ func asInt(input map[string]any, key string) (int, bool) {
 	}
 }
 
-func execRead(workDir string, input map[string]any) (string, bool) {
+func execRead(workDir string, ft *fileTracker, input map[string]any) (string, bool) {
 	rawPath, ok := asString(input, "path")
 	if !ok || strings.TrimSpace(rawPath) == "" {
 		return "missing required string parameter: path", true
@@ -173,6 +151,15 @@ func execRead(workDir string, input map[string]any) (string, bool) {
 	data, err := os.ReadFile(absPath)
 	if err != nil {
 		return err.Error(), true
+	}
+	ft.record(absPath, data)
+	if mime, ok := imageMIME(absPath); ok {
+		const maxImageBytes = 5 * 1024 * 1024
+		if len(data) > maxImageBytes {
+			return fmt.Sprintf("image %s is %s, exceeds 5MB limit", rawPath, formatSize(len(data))), true
+		}
+		b64 := base64.StdEncoding.EncodeToString(data)
+		return fmt.Sprintf("[image: %s (%s, %s)]\ndata:%s;base64,%s", rawPath, mime, formatSize(len(data)), mime, b64), false
 	}
 	allLines := strings.Split(string(data), "\n")
 	totalLines := len(allLines)
@@ -235,7 +222,29 @@ func execRead(workDir string, input map[string]any) (string, bool) {
 	return out, false
 }
 
-func execBash(ctx context.Context, workDir string, input map[string]any) (string, bool) {
+type progressBuffer struct {
+	mu         sync.Mutex
+	buf        bytes.Buffer
+	onProgress func(string)
+}
+
+func (b *progressBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	n, err := b.buf.Write(p)
+	b.mu.Unlock()
+	if n > 0 && b.onProgress != nil {
+		b.onProgress(string(p[:n]))
+	}
+	return n, err
+}
+
+func (b *progressBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func execBash(ctx context.Context, workDir string, input map[string]any, onProgress func(string)) (string, bool) {
 	command, ok := asString(input, "command")
 	if !ok || strings.TrimSpace(command) == "" {
 		return "missing required string parameter: command", true
@@ -246,17 +255,30 @@ func execBash(ctx context.Context, workDir string, input map[string]any) (string
 		defer cancel()
 	}
 
-	cmd := exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-c", command)
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-c", command)
+	procutil.SetGroup(cmd)
 	cmd.Dir = workDir
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "BASH_ENV=") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
-	runErr := cmd.Run()
+	buf := &progressBuffer{onProgress: onProgress}
+	cmd.Stdout = buf
+	cmd.Stderr = buf
+	if err := cmd.Start(); err != nil {
+		return err.Error(), true
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = procutil.KillGroup(cmd)
+		case <-done:
+		}
+	}()
+	runErr := cmd.Wait()
+	close(done)
 
 	raw := buf.String()
 	output, truncNotice := truncateTail(raw)
@@ -309,8 +331,21 @@ func truncateTail(raw string) (string, string) {
 		start--
 	}
 	keptStart := start + 1
-	kept := strings.Join(lines[keptStart:], "\n")
 	tmpPath := writeTempOutput(raw)
+	if keptStart >= len(lines) {
+		// Final line alone exceeds defaultMaxBytes: keep its UTF-8-safe tail within budget.
+		last := lines[len(lines)-1]
+		cut := len(last) - defaultMaxBytes
+		if cut < 0 {
+			cut = 0
+		}
+		for cut < len(last) && !utf8.RuneStart(last[cut]) {
+			cut++
+		}
+		kept := last[cut:]
+		return kept, fmt.Sprintf("[Showing last %s of line %d (of %d). Full output: %s]", formatSize(len(kept)), len(lines), len(lines), tmpPath)
+	}
+	kept := strings.Join(lines[keptStart:], "\n")
 	startLine := keptStart + 1
 	endLine := len(lines)
 	if truncByBytes {
@@ -335,7 +370,7 @@ type editSpan struct {
 	newText string
 }
 
-func execEdit(workDir string, input map[string]any) (string, bool) {
+func execEdit(workDir string, ft *fileTracker, input map[string]any) (string, bool) {
 	rawPath, ok := asString(input, "path")
 	if !ok || strings.TrimSpace(rawPath) == "" {
 		return "missing required string parameter: path", true
@@ -350,8 +385,58 @@ func execEdit(workDir string, input map[string]any) (string, bool) {
 	if err != nil {
 		return fmt.Sprintf("Could not edit file: %s. %v.", rawPath, err), true
 	}
+	if staleMsg := ft.checkStale(absPath, rawPath, buf); staleMsg != "" {
+		return staleMsg, true
+	}
 
-	raw := string(buf)
+	updated, count, errMsg := ApplyEdits(rawPath, string(buf), rawEdits)
+	if errMsg != "" {
+		return errMsg, true
+	}
+	if err := os.WriteFile(absPath, []byte(updated), 0644); err != nil {
+		return fmt.Sprintf("Could not write file: %s. %v.", rawPath, err), true
+	}
+	ft.record(absPath, []byte(updated))
+	return fmt.Sprintf("Successfully replaced %d block(s) in %s.", count, rawPath), false
+}
+
+func execWrite(workDir string, ft *fileTracker, input map[string]any) (string, bool) {
+	rawPath, ok := asString(input, "path")
+	if !ok || strings.TrimSpace(rawPath) == "" {
+		return "missing required string parameter: path", true
+	}
+	content, ok := asString(input, "content")
+	if !ok {
+		return "missing required string parameter: content", true
+	}
+	absPath := resolvePath(workDir, rawPath)
+	if cur, err := os.ReadFile(absPath); err == nil {
+		if staleMsg := ft.checkStale(absPath, rawPath, cur); staleMsg != "" {
+			return staleMsg, true
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(absPath), 0755); err != nil {
+		return err.Error(), true
+	}
+	if err := os.WriteFile(absPath, []byte(content), 0644); err != nil {
+		return err.Error(), true
+	}
+	ft.record(absPath, []byte(content))
+	return fmt.Sprintf("Successfully wrote %d bytes to %s", len(content), rawPath), false
+}
+
+func formatSize(b int) string {
+	if b >= 1024 {
+		return fmt.Sprintf("%dKB", b/1024)
+	}
+	return fmt.Sprintf("%dB", b)
+}
+
+// ApplyEdits applies a pi edits array atomically to raw file content, preserving UTF-8 BOM and CRLF.
+func ApplyEdits(rawPath, raw string, rawEdits []any) (string, int, string) {
+	if len(rawEdits) == 0 {
+		return "", 0, "Edit tool input is invalid. edits must contain at least one replacement."
+	}
 	bom := ""
 	if strings.HasPrefix(raw, "\ufeff") {
 		bom = "\ufeff"
@@ -364,24 +449,24 @@ func execEdit(workDir string, input map[string]any) (string, bool) {
 	for i, item := range rawEdits {
 		m, ok := item.(map[string]any)
 		if !ok {
-			return fmt.Sprintf("Edit %d must be an object with oldText and newText.", i), true
+			return "", 0, fmt.Sprintf("Edit %d must be an object with oldText and newText.", i)
 		}
 		oldText, okOld := asString(m, "oldText")
 		newText, okNew := asString(m, "newText")
 		if !okOld || !okNew {
-			return fmt.Sprintf("Edit %d requires string oldText and newText.", i), true
+			return "", 0, fmt.Sprintf("Edit %d requires string oldText and newText.", i)
 		}
 		oldNorm := strings.ReplaceAll(strings.ReplaceAll(oldText, "\r\n", "\n"), "\r", "\n")
 		newNorm := strings.ReplaceAll(strings.ReplaceAll(newText, "\r\n", "\n"), "\r", "\n")
 		if oldNorm == "" {
-			return fmt.Sprintf("Edit %d has empty oldText.", i), true
+			return "", 0, fmt.Sprintf("Edit %d has empty oldText.", i)
 		}
 		idx := strings.Index(content, oldNorm)
 		if idx == -1 {
-			return fmt.Sprintf("Could not find exact text in %s for edit %d.", rawPath, i), true
+			return "", 0, fmt.Sprintf("Could not find exact text in %s for edit %d.", rawPath, i)
 		}
 		if strings.Index(content[idx+1:], oldNorm) != -1 {
-			return fmt.Sprintf("Found multiple occurrences of oldText in %s for edit %d. Please provide more context.", rawPath, i), true
+			return "", 0, fmt.Sprintf("Found multiple occurrences of oldText in %s for edit %d. Please provide more context.", rawPath, i)
 		}
 		spans = append(spans, editSpan{start: idx, end: idx + len(oldNorm), newText: newNorm})
 	}
@@ -394,11 +479,10 @@ func execEdit(workDir string, input map[string]any) (string, bool) {
 	})
 	for i := 1; i < len(spans); i++ {
 		if spans[i].start < spans[i-1].end {
-			return fmt.Sprintf("Overlapping edits detected in %s. Merge nearby changes into one edit.", rawPath), true
+			return "", 0, fmt.Sprintf("Overlapping edits detected in %s. Merge nearby changes into one edit.", rawPath)
 		}
 	}
 
-	// Apply in reverse offset order against original content.
 	out := content
 	for i := len(spans) - 1; i >= 0; i-- {
 		s := spans[i]
@@ -407,34 +491,20 @@ func execEdit(workDir string, input map[string]any) (string, bool) {
 	if crlf {
 		out = strings.ReplaceAll(out, "\n", "\r\n")
 	}
-	if err := os.WriteFile(absPath, []byte(bom+out), 0644); err != nil {
-		return fmt.Sprintf("Could not write file: %s. %v.", rawPath, err), true
-	}
-	return fmt.Sprintf("Successfully replaced %d block(s) in %s.", len(spans), rawPath), false
+	return bom + out, len(spans), ""
 }
 
-func execWrite(workDir string, input map[string]any) (string, bool) {
-	rawPath, ok := asString(input, "path")
-	if !ok || strings.TrimSpace(rawPath) == "" {
-		return "missing required string parameter: path", true
+func imageMIME(path string) (string, bool) {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
+	case ".png":
+		return "image/png", true
+	case ".jpg", ".jpeg":
+		return "image/jpeg", true
+	case ".gif":
+		return "image/gif", true
+	case ".webp":
+		return "image/webp", true
+	default:
+		return "", false
 	}
-	content, ok := asString(input, "content")
-	if !ok {
-		return "missing required string parameter: content", true
-	}
-	absPath := resolvePath(workDir, rawPath)
-	if err := os.MkdirAll(filepath.Dir(absPath), 0755); err != nil {
-		return err.Error(), true
-	}
-	if err := os.WriteFile(absPath, []byte(content), 0644); err != nil {
-		return err.Error(), true
-	}
-	return fmt.Sprintf("Successfully wrote %d bytes to %s", len(content), rawPath), false
-}
-
-func formatSize(b int) string {
-	if b >= 1024 {
-		return fmt.Sprintf("%dKB", b/1024)
-	}
-	return fmt.Sprintf("%dB", b)
 }

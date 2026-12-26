@@ -50,6 +50,13 @@ func (r *Registry) Register(name string, h Handler) {
 	r.mu.Unlock()
 }
 
+func (r *Registry) Handler(name string) Handler {
+	r.mu.RLock()
+	h := r.handlers[name]
+	r.mu.RUnlock()
+	return h
+}
+
 func (r *Registry) RegisterExternal(baseDir string, cfg ExternalToolConfig) {
 	proc := &residentProcess{cfg: cfg, baseDir: baseDir}
 	r.mu.Lock()
@@ -79,16 +86,51 @@ func (r *Registry) LoadExternalFile(path string) error {
 	return nil
 }
 
-// RegisterDefaults registers all standard Layer 1 extension tools (shell, fs, pty, subagent, skills).
+func profileUsesPiToolset(profileDir string) bool {
+	if strings.TrimSpace(profileDir) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(profileDir, "manifest.json"))
+	if err != nil {
+		return false
+	}
+	var m struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return false
+	}
+	for _, t := range m.Tools {
+		if t.Name == "read" || t.Name == "edit" || t.Name == "write" {
+			return true
+		}
+	}
+	return false
+}
+
+// RegisterDefaults registers all standard Layer 1 extension tools (shell, fs, pty, subagent, skills),
+// or relay-tool-pi when the profile declares the minimalist pi toolset (read, bash, edit, write).
 func (r *Registry) RegisterDefaults(defaultTimeout time.Duration, profileDir, workDir, relayBin string) {
-	r.RegisterDefaultShell(defaultTimeout, workDir)
-	r.RegisterDefaultFS(defaultTimeout, workDir)
+	if profileUsesPiToolset(profileDir) {
+		r.RegisterDefaultPi(defaultTimeout, workDir)
+	} else {
+		r.RegisterDefaultShell(defaultTimeout, workDir)
+		r.RegisterDefaultFS(defaultTimeout, workDir)
+	}
 	r.RegisterDefaultPTY(defaultTimeout)
 	r.RegisterDefaultWeb(defaultTimeout)
 	r.RegisterDefaultSubagent(defaultTimeout, profileDir, workDir, relayBin)
-	if strings.TrimSpace(profileDir) != "" {
-		r.RegisterSkills(filepath.Join(profileDir, "skills"))
+
+}
+
+func (r *Registry) RegisterDefaultPi(defaultTimeout time.Duration, workDir string) {
+	var args []string
+	if workDir != "" {
+		args = append(args, "--work-dir", workDir)
 	}
+	r.registerToolBinary("pi", "RELAY_TOOL_PI", "relay-tool-pi", defaultTimeout, 60*time.Second, args...)
 }
 
 func (r *Registry) registerToolBinary(setName, envKey, binName string, defaultTimeout, fallback time.Duration, args ...string) {
@@ -187,32 +229,6 @@ func FindExtBinary(envKey, name string) string {
 		return p
 	}
 	return ""
-}
-
-// RegisterSkills registers the Layer 1 `read_skill` tool for progressive-disclosure SKILL.md loading.
-// Directories are searched in order; skill names containing path separators or traversal are rejected.
-func (r *Registry) RegisterSkills(dirs ...string) {
-	cleaned := make([]string, 0, len(dirs))
-	for _, d := range dirs {
-		if strings.TrimSpace(d) != "" {
-			cleaned = append(cleaned, d)
-		}
-	}
-	r.Register("read_skill", func(ctx context.Context, callID string, input map[string]any, _ func(string)) (string, bool, error) {
-		name, _ := input["name"].(string)
-		name = strings.TrimSpace(name)
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-			return fmt.Sprintf("invalid skill name %q", name), true, nil
-		}
-		for _, dir := range cleaned {
-			path := filepath.Join(dir, name, "SKILL.md")
-			b, err := os.ReadFile(path)
-			if err == nil {
-				return string(b), false, nil
-			}
-		}
-		return fmt.Sprintf("skill %q not found", name), true, nil
-	})
 }
 
 // Execute runs all pending tool_use blocks (concurrently when len > 1 and approve == nil,

@@ -5,8 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
-
 )
 
 func (l *Log) branchChainLocked(branch string) ([]string, error) {
@@ -109,6 +109,42 @@ func (l *Log) Entries() []Entry {
 		out = append(out, ents...)
 	}
 	return out
+}
+
+// ResolveEntryID resolves an exact entry ID or a unique ID prefix across all branches.
+func (l *Log) ResolveEntryID(prefix string) (string, error) {
+	prefix = strings.TrimSpace(prefix)
+	if prefix == "" {
+		return "", fmt.Errorf("empty entry id")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.byID[prefix]; ok {
+		return prefix, nil
+	}
+	if _, ok := l.ensureTargetLoadedLocked(prefix); ok {
+		return prefix, nil
+	}
+	l.ensureAllBranchesLoadedLocked()
+	var matches []string
+	for id := range l.byID {
+		if strings.HasPrefix(id, prefix) {
+			matches = append(matches, id)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("checkout target %q not found", prefix)
+	case 1:
+		return matches[0], nil
+	default:
+		sort.Strings(matches)
+		n := 3
+		if len(matches) < n {
+			n = len(matches)
+		}
+		return "", fmt.Errorf("ambiguous checkout prefix %q matches %d entries (%s)", prefix, len(matches), strings.Join(matches[:n], ", "))
+	}
 }
 
 // Checkout moves HEAD to targetID (or root if targetID is nil or empty).
