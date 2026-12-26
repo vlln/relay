@@ -15,10 +15,10 @@ import (
 
 	"relay/ext/compiler"
 	"relay/ext/hooks"
-	piapp "relay/ext/relay-tool-pi/app"
 	"relay/ext/runtime"
 	"relay/ext/session"
 	"relay/ext/store"
+	"relay/ext/toolhost"
 	"relay/internal/profile"
 	"relay/internal/trace"
 )
@@ -244,7 +244,7 @@ func (s *acpServer) setupSession(sessID, sessDir, cwd string, mcpServers []acpMC
 				if err := json.Unmarshal(rawRes, &readOut); err != nil {
 					return fmt.Sprintf("Could not decode fs/read_text_file response: %v", err), true, nil
 				}
-				updated, count, errMsg := piapp.ApplyEdits(rawPath, readOut.Content, rawEdits)
+				updated, count, errMsg := toolhost.ApplyEdits(rawPath, readOut.Content, rawEdits)
 				if errMsg != "" {
 					return errMsg, true, nil
 				}

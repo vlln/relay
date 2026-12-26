@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	piapp "relay/ext/relay-tool-pi/app"
+	"relay/ext/toolhost"
 	"relay/internal/trace"
 )
 
@@ -225,7 +225,7 @@ func previewToolDiff(cwd string, call trace.Block) map[string]any {
 			return nil
 		}
 		oldText := string(b)
-		updated, _, errMsg := piapp.ApplyEdits(path, oldText, rawEdits)
+		updated, _, errMsg := toolhost.ApplyEdits(path, oldText, rawEdits)
 		if errMsg != "" {
 			return nil
 		}

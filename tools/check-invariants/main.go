@@ -4,7 +4,10 @@ import (
 	"encoding/xml"
 	"flag"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,6 +32,7 @@ func main() {
 	check(checkFuzzerCountParity())
 	check(checkReleaseGateAndSchemaLock(*tag))
 	check(checkSVGAssets())
+	check(checkLayerDeps())
 
 	if len(errs) > 0 {
 		for _, e := range errs {
@@ -36,7 +40,7 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	fmt.Println("check-invariants OK (go-version, applets, fuzzers, release-gate, schema-v3, svg-xml)")
+	fmt.Println("check-invariants OK (go-version, applets, fuzzers, release-gate, schema-v3, svg-xml, layer-deps)")
 }
 
 func mustRead(path string) (string, error) {
@@ -261,6 +265,161 @@ func checkSVGAssets() error {
 				return fmt.Errorf("stale chart %s (older than benchmarks/evidence/latest.json); rerun benchmarks/plot_svg.py", svg)
 			}
 		}
+	}
+	return nil
+}
+
+type pkgLayer string
+
+const (
+	layerKernel  pkgLayer = "kernel"
+	layerBase    pkgLayer = "base"
+	layerSession pkgLayer = "session"
+	layerShell   pkgLayer = "shell"
+	layerApplet  pkgLayer = "applet"
+)
+
+var (
+	extBasePackages = map[string]bool{
+		"compiler":   true,
+		"daemon":     true,
+		"driver":     true,
+		"hooks":      true,
+		"procutil":   true,
+		"provider":   true,
+		"rpc":        true,
+		"rpcclient":  true,
+		"runtime":    true,
+		"store":      true,
+		"toolhost":   true,
+		"toolschema": true,
+	}
+	extShellPackages = map[string]bool{
+		"chat":      true,
+		"relay-acp": true,
+	}
+	extAppletPackages = map[string]bool{
+		"relay-compact":       true,
+		"relay-mcp":           true,
+		"relay-tool-fs":       true,
+		"relay-tool-pi":       true,
+		"relay-tool-pty":      true,
+		"relay-tool-shell":    true,
+		"relay-tool-subagent": true,
+		"relay-tool-web":      true,
+	}
+)
+
+func classifyRelayPkg(relPkg string) (pkgLayer, string, error) {
+	parts := strings.Split(relPkg, "/")
+	switch parts[0] {
+	case "internal", "pkg":
+		return layerKernel, parts[0], nil
+	case "ext":
+		if len(parts) < 2 {
+			return "", "", fmt.Errorf("unexpected package under ext/: %s", relPkg)
+		}
+		mod := parts[1]
+		if extBasePackages[mod] {
+			return layerBase, mod, nil
+		}
+		if mod == "session" {
+			return layerSession, mod, nil
+		}
+		if extShellPackages[mod] {
+			return layerShell, mod, nil
+		}
+		if extAppletPackages[mod] || strings.HasPrefix(mod, "relay-tool-") {
+			return layerApplet, mod, nil
+		}
+		return "", "", fmt.Errorf("unclassified ext/%s package; register its layer in tools/check-invariants/main.go", mod)
+	default:
+		return "", "", nil
+	}
+}
+
+func checkLayerDeps() error {
+	fset := token.NewFileSet()
+	var violations []string
+	seen := map[string]bool{}
+
+	for _, root := range []string{"internal", "pkg", "ext"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			pkgDir := filepath.ToSlash(filepath.Dir(path))
+			srcLayer, srcMod, err := classifyRelayPkg(pkgDir)
+			if err != nil {
+				violations = append(violations, err.Error())
+				return nil
+			}
+			f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				return fmt.Errorf("parse %s: %w", path, err)
+			}
+			for _, imp := range f.Imports {
+				importPath, err := strconv.Unquote(imp.Path.Value)
+				if err != nil || !strings.HasPrefix(importPath, "relay/") {
+					continue
+				}
+				dstRel := strings.TrimPrefix(importPath, "relay/")
+				dstLayer, dstMod, err := classifyRelayPkg(dstRel)
+				if err != nil {
+					violations = append(violations, fmt.Sprintf("%s imports %s: %v", path, importPath, err))
+					continue
+				}
+				if dstLayer == "" {
+					continue
+				}
+				var reason string
+				switch srcLayer {
+				case layerKernel:
+					if dstLayer != layerKernel {
+						reason = "Layer 0 (internal/, pkg/) must not import ext/"
+					}
+				case layerBase:
+					if dstLayer != layerKernel && dstLayer != layerBase {
+						reason = "base ext library must not import session, shells, or applets"
+					}
+				case layerSession:
+					if dstLayer == layerShell || dstLayer == layerApplet {
+						reason = "ext/session control plane must not import shells or applets"
+					}
+				case layerShell:
+					if dstLayer == layerApplet {
+						reason = "frontend shell must not import tool applets"
+					} else if dstLayer == layerShell && srcMod != dstMod {
+						reason = "frontend shells must not import each other"
+					}
+				case layerApplet:
+					if dstLayer == layerSession || dstLayer == layerShell {
+						reason = "tool applet must not import session or frontend shells"
+					} else if dstLayer == layerApplet && srcMod != dstMod {
+						reason = "tool applets must not import each other"
+					}
+				}
+				if reason != "" {
+					key := pkgDir + " -> " + dstRel
+					if !seen[key] {
+						seen[key] = true
+						violations = append(violations, fmt.Sprintf("layer violation %s -> %s (%s)", pkgDir, dstRel, reason))
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(violations) > 0 {
+		slices.Sort(violations)
+		return fmt.Errorf("%s", strings.Join(violations, "; "))
 	}
 	return nil
 }
