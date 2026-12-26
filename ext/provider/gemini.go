@@ -187,7 +187,7 @@ func (c *Client) streamGoogleGenAI(ctx context.Context, req trace.ModelRequest, 
 	}
 	defer resp.Body.Close()
 
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+	if isJSONResponse(resp) {
 		return parseGoogleGenAIJSON(resp.Body, onDelta)
 	}
 
@@ -227,12 +227,8 @@ func (a *geminiAccumulator) ingest(chunk map[string]any, onDelta func(Delta)) er
 		return fmt.Errorf("google_genai error: %s", string(b))
 	}
 	a.sawChunk = true
-	if id, ok := chunk["responseId"].(string); ok && id != "" {
-		if a.result.Opaque == nil {
-			a.result.Opaque = map[string]string{}
-		}
-		a.result.Opaque["response_id"] = id
-	}
+	id, _ := chunk["responseId"].(string)
+	setResponseID(&a.result, id)
 	if u := asMap(chunk["usageMetadata"]); u != nil {
 		a.result.Usage = geminiUsage(u)
 	}

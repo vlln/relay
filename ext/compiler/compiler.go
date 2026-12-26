@@ -147,7 +147,7 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 					merged.Provider.StreamIdleTimeoutMs = sm.Provider.StreamIdleTimeoutMs
 				}
 				if sm.Provider.Compat != nil {
-					merged.Provider.Compat = mergeCompat(merged.Provider.Compat, sm.Provider.Compat)
+					merged.Provider.Compat = merged.Provider.Compat.Merge(sm.Provider.Compat)
 				}
 			}
 			if sm.Options != nil {
@@ -462,37 +462,3 @@ func resolveChain(dir string, visiting map[string]bool) ([]string, error) {
 	return append(base, abs), nil
 }
 
-func mergeCompat(base, ov *provider.CompatConfig) *provider.CompatConfig {
-	if ov == nil {
-		return base
-	}
-	var out provider.CompatConfig
-	if base != nil {
-		out = *base
-	}
-	if ov.MaxTokensField != "" {
-		out.MaxTokensField = ov.MaxTokensField
-	}
-	if ov.SupportsDeveloperRole != nil {
-		out.SupportsDeveloperRole = ov.SupportsDeveloperRole
-	}
-	if ov.SupportsUsageInStreaming != nil {
-		out.SupportsUsageInStreaming = ov.SupportsUsageInStreaming
-	}
-	if ov.ThinkingFormat != "" {
-		out.ThinkingFormat = ov.ThinkingFormat
-	}
-	if ov.RequiresReasoningContent != nil {
-		out.RequiresReasoningContent = ov.RequiresReasoningContent
-	}
-	if ov.SupportsCacheControlOnTools != nil {
-		out.SupportsCacheControlOnTools = ov.SupportsCacheControlOnTools
-	}
-	if ov.PromptCaching != nil {
-		out.PromptCaching = ov.PromptCaching
-	}
-	if ov.PromptCacheKey != "" {
-		out.PromptCacheKey = ov.PromptCacheKey
-	}
-	return &out
-}

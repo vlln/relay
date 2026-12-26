@@ -15,33 +15,19 @@ func openAIUsage(u map[string]any, inKey, outKey string) *trace.Usage {
 	if u == nil {
 		return nil
 	}
-	var cacheRead, cacheWrite int
-	for _, detailKey := range []string{"prompt_tokens_details", "input_tokens_details"} {
-		if d := asMap(u[detailKey]); d != nil {
-			if v := intFromAny(d["cached_tokens"]); v > 0 && cacheRead == 0 {
-				cacheRead = v
-			}
-			if v := intFromAny(d["cache_write_tokens"]); v > 0 && cacheWrite == 0 {
-				cacheWrite = v
-			}
-			if v := intFromAny(d["cache_creation_tokens"]); v > 0 && cacheWrite == 0 {
-				cacheWrite = v
-			}
-		}
+	cacheRead := firstPositiveInt(asMap(u["prompt_tokens_details"]), "cached_tokens")
+	if cacheRead == 0 {
+		cacheRead = firstPositiveInt(asMap(u["input_tokens_details"]), "cached_tokens")
 	}
 	if cacheRead == 0 {
-		if v := intFromAny(u["prompt_cache_hit_tokens"]); v > 0 {
-			cacheRead = v
-		} else if v := intFromAny(u["cached_tokens"]); v > 0 {
-			cacheRead = v
-		}
+		cacheRead = firstPositiveInt(u, "prompt_cache_hit_tokens", "cached_tokens")
+	}
+	cacheWrite := firstPositiveInt(asMap(u["prompt_tokens_details"]), "cache_write_tokens", "cache_creation_tokens")
+	if cacheWrite == 0 {
+		cacheWrite = firstPositiveInt(asMap(u["input_tokens_details"]), "cache_write_tokens", "cache_creation_tokens")
 	}
 	if cacheWrite == 0 {
-		if v := intFromAny(u["cache_write_tokens"]); v > 0 {
-			cacheWrite = v
-		} else if v := intFromAny(u["cache_creation_input_tokens"]); v > 0 {
-			cacheWrite = v
-		}
+		cacheWrite = firstPositiveInt(u, "cache_write_tokens", "cache_creation_input_tokens")
 	}
 	return &trace.Usage{
 		Input:       intFromAny(u[inKey]),
@@ -71,13 +57,9 @@ func appendOpenAIToolUse(content []trace.Block, proto, statusKey, statusVal, id,
 }
 
 func decodeOpenAIJSON(proto string, r io.Reader) (map[string]any, error) {
-	body, err := io.ReadAll(r)
+	doc, body, err := decodeJSONObject(proto, r)
 	if err != nil {
-		return nil, fmt.Errorf("%s JSON read: %w", proto, err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, fmt.Errorf("%s JSON decode: %w", proto, err)
+		return nil, err
 	}
 	if errObj, ok := doc["error"]; ok && errObj != nil {
 		return nil, fmt.Errorf("%s error: %s", proto, string(body))
@@ -287,7 +269,7 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 	}
 	defer resp.Body.Close()
 
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+	if isJSONResponse(resp) {
 		return parseOpenAIChatJSON(resp.Body, onDelta)
 	}
 
@@ -306,12 +288,8 @@ func (c *Client) streamOpenAIChat(ctx context.Context, req trace.ModelRequest, o
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return fmt.Errorf("openai_chat SSE JSON: %w", err)
 		}
-		if id, ok := chunk["id"].(string); ok && id != "" {
-			if result.Opaque == nil {
-				result.Opaque = map[string]string{}
-			}
-			result.Opaque["response_id"] = id
-		}
+		id, _ := chunk["id"].(string)
+		setResponseID(&result, id)
 		if u, ok := chunk["usage"].(map[string]any); ok {
 			result.Usage = openAIUsage(u, "prompt_tokens", "completion_tokens")
 		}
@@ -459,7 +437,7 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 	}
 	defer resp.Body.Close()
 
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+	if isJSONResponse(resp) {
 		return parseOpenAIResponsesJSON(resp.Body, onDelta)
 	}
 
@@ -537,12 +515,8 @@ func (c *Client) streamOpenAIResponses(ctx context.Context, req trace.ModelReque
 		case "response.completed":
 			sawCompleted = true
 			if r, ok := ev["response"].(map[string]any); ok {
-				if id, _ := r["id"].(string); id != "" {
-					if result.Opaque == nil {
-						result.Opaque = map[string]string{}
-					}
-					result.Opaque["response_id"] = id
-				}
+				id, _ := r["id"].(string)
+				setResponseID(&result, id)
 				result.StopReason, _ = r["status"].(string)
 				if u, ok := r["usage"].(map[string]any); ok {
 					result.Usage = openAIUsage(u, "input_tokens", "output_tokens")
@@ -576,12 +550,8 @@ func parseOpenAIChatJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error)
 		return ActionResult{}, err
 	}
 	result := ActionResult{Usage: openAIUsage(asMap(doc["usage"]), "prompt_tokens", "completion_tokens")}
-	if id, _ := doc["id"].(string); id != "" {
-		if result.Opaque == nil {
-			result.Opaque = map[string]string{}
-		}
-		result.Opaque["response_id"] = id
-	}
+	id, _ := doc["id"].(string)
+	setResponseID(&result, id)
 	choices, _ := doc["choices"].([]any)
 	if len(choices) == 0 {
 		return result, nil
@@ -618,12 +588,8 @@ func parseOpenAIResponsesJSON(r io.Reader, onDelta func(Delta)) (ActionResult, e
 		return ActionResult{}, err
 	}
 	result := ActionResult{Usage: openAIUsage(asMap(doc["usage"]), "input_tokens", "output_tokens")}
-	if id, _ := doc["id"].(string); id != "" {
-		if result.Opaque == nil {
-			result.Opaque = map[string]string{}
-		}
-		result.Opaque["response_id"] = id
-	}
+	id, _ := doc["id"].(string)
+	setResponseID(&result, id)
 	result.StopReason, _ = doc["status"].(string)
 	items, _ := doc["output"].([]any)
 	fcIdx := 0

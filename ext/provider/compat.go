@@ -20,6 +20,42 @@ type CompatConfig struct {
 	PromptCacheKey              string `json:"prompt_cache_key,omitempty"`               // optional explicit OpenAI prompt_cache_key
 }
 
+// Merge overlays non-empty fields from ov onto c, returning a new CompatConfig.
+func (c *CompatConfig) Merge(ov *CompatConfig) *CompatConfig {
+	if ov == nil {
+		return c
+	}
+	var out CompatConfig
+	if c != nil {
+		out = *c
+	}
+	if v := strings.TrimSpace(ov.MaxTokensField); v != "" {
+		out.MaxTokensField = v
+	}
+	if ov.SupportsDeveloperRole != nil {
+		out.SupportsDeveloperRole = ov.SupportsDeveloperRole
+	}
+	if ov.SupportsUsageInStreaming != nil {
+		out.SupportsUsageInStreaming = ov.SupportsUsageInStreaming
+	}
+	if v := strings.TrimSpace(ov.ThinkingFormat); v != "" {
+		out.ThinkingFormat = strings.ToLower(v)
+	}
+	if ov.RequiresReasoningContent != nil {
+		out.RequiresReasoningContent = ov.RequiresReasoningContent
+	}
+	if ov.SupportsCacheControlOnTools != nil {
+		out.SupportsCacheControlOnTools = ov.SupportsCacheControlOnTools
+	}
+	if ov.PromptCaching != nil {
+		out.PromptCaching = ov.PromptCaching
+	}
+	if v := strings.TrimSpace(ov.PromptCacheKey); v != "" {
+		out.PromptCacheKey = v
+	}
+	return &out
+}
+
 // ResolvedCompat is the concrete, fully-resolved compatibility configuration for a request.
 type ResolvedCompat struct {
 	MaxTokensField              string
@@ -43,63 +79,62 @@ func isOpenAIReasoningModel(model string) bool {
 	return false
 }
 
+func boolOr(p *bool, fallback bool) bool {
+	if p != nil {
+		return *p
+	}
+	return fallback
+}
+
+func strOr(s, fallback string) string {
+	if s = strings.TrimSpace(s); s != "" {
+		return s
+	}
+	return fallback
+}
+
 // ResolveCompat merges explicit CompatConfig overrides over host/model auto-detection.
 func ResolveCompat(protocol, baseURL, model string, ov *CompatConfig) ResolvedCompat {
 	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
 	isOpenAI := strings.Contains(lowerURL, "api.openai.com")
+	isReasoning := isOpenAI && isOpenAIReasoningModel(model)
 	isDeepSeek := strings.Contains(lowerURL, "deepseek")
-	isOpenRouter := strings.Contains(lowerURL, "openrouter.ai")
-	isFireworks := strings.Contains(lowerURL, "fireworks.ai")
-	isQwen := strings.Contains(lowerURL, "dashscope") || strings.Contains(lowerURL, "aliyuncs.com")
 
 	rc := ResolvedCompat{
 		MaxTokensField:              "max_tokens",
-		SupportsDeveloperRole:       isOpenAI && isOpenAIReasoningModel(model),
+		SupportsDeveloperRole:       isReasoning,
 		SupportsUsageInStreaming:    true,
 		ThinkingFormat:              "openai",
 		RequiresReasoningContent:    isDeepSeek,
-		SupportsCacheControlOnTools: !isFireworks,
+		SupportsCacheControlOnTools: !strings.Contains(lowerURL, "fireworks.ai"),
 		PromptCaching:               true,
 		IsOpenAIOfficial:            isOpenAI,
 	}
-	if isOpenAI && isOpenAIReasoningModel(model) {
+	if isReasoning {
 		rc.MaxTokensField = "max_completion_tokens"
 	}
-	switch {
-	case isDeepSeek:
-		rc.ThinkingFormat = "deepseek"
-	case isOpenRouter:
-		rc.ThinkingFormat = "openrouter"
-	case isQwen:
-		rc.ThinkingFormat = "qwen"
+	for _, rule := range []struct{ substr, format string }{
+		{"deepseek", "deepseek"},
+		{"openrouter.ai", "openrouter"},
+		{"dashscope", "qwen"},
+		{"aliyuncs.com", "qwen"},
+	} {
+		if strings.Contains(lowerURL, rule.substr) {
+			rc.ThinkingFormat = rule.format
+			break
+		}
 	}
 	if ov == nil {
 		return rc
 	}
-	if f := strings.TrimSpace(ov.MaxTokensField); f != "" {
-		rc.MaxTokensField = f
-	}
-	if ov.SupportsDeveloperRole != nil {
-		rc.SupportsDeveloperRole = *ov.SupportsDeveloperRole
-	}
-	if ov.SupportsUsageInStreaming != nil {
-		rc.SupportsUsageInStreaming = *ov.SupportsUsageInStreaming
-	}
-	if tf := strings.TrimSpace(ov.ThinkingFormat); tf != "" {
-		rc.ThinkingFormat = strings.ToLower(tf)
-	}
-	if ov.RequiresReasoningContent != nil {
-		rc.RequiresReasoningContent = *ov.RequiresReasoningContent
-	}
-	if ov.SupportsCacheControlOnTools != nil {
-		rc.SupportsCacheControlOnTools = *ov.SupportsCacheControlOnTools
-	}
-	if ov.PromptCaching != nil {
-		rc.PromptCaching = *ov.PromptCaching
-	}
-	if k := strings.TrimSpace(ov.PromptCacheKey); k != "" {
-		rc.PromptCacheKey = k
-	}
+	rc.MaxTokensField = strOr(ov.MaxTokensField, rc.MaxTokensField)
+	rc.SupportsDeveloperRole = boolOr(ov.SupportsDeveloperRole, rc.SupportsDeveloperRole)
+	rc.SupportsUsageInStreaming = boolOr(ov.SupportsUsageInStreaming, rc.SupportsUsageInStreaming)
+	rc.ThinkingFormat = strings.ToLower(strOr(ov.ThinkingFormat, rc.ThinkingFormat))
+	rc.RequiresReasoningContent = boolOr(ov.RequiresReasoningContent, rc.RequiresReasoningContent)
+	rc.SupportsCacheControlOnTools = boolOr(ov.SupportsCacheControlOnTools, rc.SupportsCacheControlOnTools)
+	rc.PromptCaching = boolOr(ov.PromptCaching, rc.PromptCaching)
+	rc.PromptCacheKey = strOr(ov.PromptCacheKey, rc.PromptCacheKey)
 	return rc
 }
 
@@ -108,19 +143,17 @@ func shortIDHash(s string) string {
 	return hex.EncodeToString(sum[:4]) // 8 hex chars
 }
 
+func isSafeToolIDChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
 func sanitizeToolID(id string, maxLen int) string {
 	if id == "" {
 		return ""
 	}
 	valid := len(id) <= maxLen
-	if valid {
-		for i := 0; i < len(id); i++ {
-			c := id[i]
-			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-				valid = false
-				break
-			}
-		}
+	for i := 0; valid && i < len(id); i++ {
+		valid = isSafeToolIDChar(id[i])
 	}
 	if valid {
 		return id
@@ -128,15 +161,13 @@ func sanitizeToolID(id string, maxLen int) string {
 	var b strings.Builder
 	b.Grow(len(id))
 	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-			b.WriteByte(c)
+		if isSafeToolIDChar(id[i]) {
+			b.WriteByte(id[i])
 		} else {
 			b.WriteByte('_')
 		}
 	}
-	clean := b.String()
-	h := shortIDHash(id)
+	clean, h := b.String(), shortIDHash(id)
 	prefixMax := maxLen - len(h) - 1
 	if prefixMax < 1 {
 		return h[:min(len(h), maxLen)]
@@ -147,22 +178,11 @@ func sanitizeToolID(id string, maxLen int) string {
 	return clean + "_" + h
 }
 
-// normalizeAnthropicToolID enforces Anthropic's [a-zA-Z0-9_-]{1,64} tool_use.id rule.
-func normalizeAnthropicToolID(id string) string {
-	return sanitizeToolID(id, 64)
-}
-
-// normalizeOpenAIToolID enforces OpenAI Chat's 40-char tool_call_id limit and folds
-// pipe-delimited OpenAI Responses IDs (`call_id|item_id`) without collisions.
-func normalizeOpenAIToolID(id string) string {
-	return sanitizeToolID(id, 40)
-}
+func normalizeAnthropicToolID(id string) string { return sanitizeToolID(id, 64) }
+func normalizeOpenAIToolID(id string) string    { return sanitizeToolID(id, 40) }
 
 func formatOpenAIToolResult(content string, isError bool) string {
-	if !isError {
-		return content
-	}
-	if strings.HasPrefix(content, "[tool error]") {
+	if !isError || strings.HasPrefix(content, "[tool error]") {
 		return content
 	}
 	if strings.TrimSpace(content) == "" {

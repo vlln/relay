@@ -423,3 +423,41 @@ func parseRetryAfter(v string) time.Duration {
 	}
 	return 0
 }
+
+func setResponseID(res *ActionResult, id string) {
+	if id == "" {
+		return
+	}
+	if res.Opaque == nil {
+		res.Opaque = map[string]string{}
+	}
+	res.Opaque["response_id"] = id
+}
+
+func isJSONResponse(resp *http.Response) bool {
+	return strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json")
+}
+
+func decodeJSONObject(proto string, r io.Reader) (map[string]any, []byte, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s JSON read: %w", proto, err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, nil, fmt.Errorf("%s JSON decode: %w", proto, err)
+	}
+	return doc, body, nil
+}
+
+func firstPositiveInt(m map[string]any, keys ...string) int {
+	if m == nil {
+		return 0
+	}
+	for _, k := range keys {
+		if v := intFromAny(m[k]); v > 0 {
+			return v
+		}
+	}
+	return 0
+}

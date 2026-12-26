@@ -150,6 +150,38 @@ func lookupNamedProvider(providers map[string]ProviderConfig, name string) (Prov
 	return ProviderConfig{}, false
 }
 
+func matchNamedProvider(providers map[string]ProviderConfig, spec string) (ProviderConfig, bool, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" || len(providers) == 0 {
+		return ProviderConfig{}, false, nil
+	}
+	for _, sep := range []string{":", "/"} {
+		if name, rest, ok := strings.Cut(spec, sep); ok {
+			if np, found := lookupNamedProvider(providers, strings.TrimSpace(name)); found {
+				rest = strings.TrimSpace(rest)
+				if rest == "" {
+					return ProviderConfig{}, true, fmt.Errorf("missing model name after %q in --model %q", name+sep, spec)
+				}
+				np.Model = rest
+				return np, true, nil
+			}
+		}
+	}
+	if np, found := lookupNamedProvider(providers, spec); found {
+		return np, true, nil
+	}
+	return ProviderConfig{}, false, nil
+}
+
+func isPresetBaseURL(baseURL string) bool {
+	for i := range providerPresets {
+		if baseURL == providerPresets[i].baseURL {
+			return true
+		}
+	}
+	return false
+}
+
 func splitModelSpec(spec string, allowLiteralSlash bool) (preset *providerPreset, hasAlias bool, model string, err error) {
 	model = strings.TrimSpace(spec)
 	if model == "" {
@@ -232,29 +264,12 @@ func DetectProvider(modelSpec, homeDir string) (ProviderConfig, error) {
 	var preset *providerPreset
 	var hasAlias bool
 	var model string
-	matchedNamed := false
-
-	if spec != "" && len(uc.Providers) > 0 {
-		for _, sep := range []string{":", "/"} {
-			if name, rest, ok := strings.Cut(spec, sep); ok {
-				if np, found := lookupNamedProvider(uc.Providers, strings.TrimSpace(name)); found {
-					rest = strings.TrimSpace(rest)
-					if rest == "" {
-						return ProviderConfig{}, fmt.Errorf("missing model name after %q in --model %q", name+sep, modelSpec)
-					}
-					cfg = np
-					cfg.Model = rest
-					matchedNamed = true
-					break
-				}
-			}
-		}
-		if !matchedNamed {
-			if np, found := lookupNamedProvider(uc.Providers, spec); found {
-				cfg = np
-				matchedNamed = true
-			}
-		}
+	namedCfg, matchedNamed, nerr := matchNamedProvider(uc.Providers, spec)
+	if nerr != nil {
+		return ProviderConfig{}, nerr
+	}
+	if matchedNamed {
+		cfg = namedCfg
 	}
 
 	if !matchedNamed {
@@ -448,30 +463,11 @@ func DeriveModelProfile(baseProfileDir, modelSpec, cacheRoot, homeDir string) (B
 	m.Name = base.Manifest.Name
 	m.Tools = base.Manifest.Tools
 	prov := m.Provider
-	isKnownPresetURL := false
-	for i := range providerPresets {
-		if prov.BaseURL == providerPresets[i].baseURL {
-			isKnownPresetURL = true
-			break
-		}
-	}
+	isKnownPresetURL := isPresetBaseURL(prov.BaseURL)
 	uc, _, _ := loadUserConfigFile(homeDir)
-	matchedNamed := false
-	if len(uc.Providers) > 0 {
-		if _, found := lookupNamedProvider(uc.Providers, spec); found {
-			matchedNamed = true
-		} else {
-			for _, sep := range []string{":", "/"} {
-				if name, _, ok := strings.Cut(spec, sep); ok {
-					if _, found := lookupNamedProvider(uc.Providers, strings.TrimSpace(name)); found {
-						matchedNamed = true
-						break
-					}
-				}
-			}
-		}
-	}
-	if matchedNamed {
+	if _, matchedNamed, nerr := matchNamedProvider(uc.Providers, spec); nerr != nil {
+		return BuildResult{}, nerr
+	} else if matchedNamed {
 		if prov, err = DetectProvider(spec, homeDir); err != nil {
 			return BuildResult{}, err
 		}

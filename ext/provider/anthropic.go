@@ -33,11 +33,7 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 				}
 				blocks = append(blocks, map[string]any{"type": "thinking", "thinking": b.Text, "signature": sig})
 			case trace.BlockToolUse:
-				inp := b.Input
-				if inp == nil {
-					inp = map[string]any{}
-				}
-				blocks = append(blocks, map[string]any{"type": "tool_use", "id": normalizeAnthropicToolID(b.ID), "name": b.Name, "input": inp})
+				blocks = append(blocks, map[string]any{"type": "tool_use", "id": normalizeAnthropicToolID(b.ID), "name": b.Name, "input": nonNilMap(b.Input)})
 			case trace.BlockToolResult:
 				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": normalizeAnthropicToolID(b.ToolUseID), "content": b.Content, "is_error": b.IsError})
 			case trace.BlockMedia:
@@ -121,7 +117,7 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 	}
 	defer resp.Body.Close()
 
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+	if isJSONResponse(resp) {
 		return parseAnthropicJSON(resp.Body, onDelta)
 	}
 
@@ -139,12 +135,8 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 		switch t, _ := ev["type"].(string); t {
 		case "message_start":
 			if msg, ok := ev["message"].(map[string]any); ok {
-				if id, _ := msg["id"].(string); id != "" {
-					if result.Opaque == nil {
-						result.Opaque = map[string]string{}
-					}
-					result.Opaque["response_id"] = id
-				}
+				id, _ := msg["id"].(string)
+				setResponseID(&result, id)
 				if u, ok := msg["usage"].(map[string]any); ok {
 					usage.Input, usage.CacheRead, usage.CacheWrite = intFromAny(u["input_tokens"]), intFromAny(u["cache_read_input_tokens"]), intFromAny(u["cache_creation_input_tokens"])
 					hasUsage = true
@@ -242,21 +234,16 @@ func (c *Client) streamAnthropic(ctx context.Context, req trace.ModelRequest, on
 }
 
 func parseAnthropicJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error) {
-	body, err := io.ReadAll(r)
+	doc, body, err := decodeJSONObject("anthropic", r)
 	if err != nil {
-		return ActionResult{}, fmt.Errorf("anthropic JSON read: %w", err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(body, &doc); err != nil {
-		return ActionResult{}, fmt.Errorf("anthropic JSON decode: %w", err)
+		return ActionResult{}, err
 	}
 	if t, _ := doc["type"].(string); t == "error" {
 		return ActionResult{}, fmt.Errorf("anthropic error: %s", string(body))
 	}
 	var result ActionResult
-	if id, _ := doc["id"].(string); id != "" {
-		result.Opaque = map[string]string{"response_id": id}
-	}
+	id, _ := doc["id"].(string)
+	setResponseID(&result, id)
 	if sr, _ := doc["stop_reason"].(string); sr != "" {
 		result.StopReason = sr
 	}
@@ -290,10 +277,7 @@ func parseAnthropicJSON(r io.Reader, onDelta func(Delta)) (ActionResult, error) 
 		case "tool_use":
 			id, _ := cb["id"].(string)
 			name, _ := cb["name"].(string)
-			inp, _ := cb["input"].(map[string]any)
-			if inp == nil {
-				inp = map[string]any{}
-			}
+			inp := nonNilMap(asMap(cb["input"]))
 			emitToolDelta(onDelta, idx, id, name, marshalToolInput(inp))
 			result.Content = append(result.Content, trace.Block{Type: trace.BlockToolUse, ID: id, Name: name, Input: inp})
 		}
