@@ -3,7 +3,6 @@ package chat
 import (
 	"fmt"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -102,7 +101,7 @@ func (s *chatSession) resumeSession(arg string) {
 		fmt.Fprintf(s.cfg.Out, "[resume] no saved sessions in %s\n", root)
 		return
 	}
-	targetPath, err := resolveSessionSelection(items, arg)
+	targetPath, err := compiler.ResolveSessionSelection(items, arg)
 	if err != nil {
 		fmt.Fprintf(s.cfg.ErrOut, "[resume] error: %v (run /resume to list)\n", err)
 		return
@@ -134,35 +133,6 @@ func (s *chatSession) resumeSession(arg string) {
 	s.resetSessionUsageAndTrackers()
 	fmt.Fprintf(s.cfg.Out, "[resume] switched session=%s\n", filepath.Base(targetPath))
 	s.printSessionBanner()
-}
-
-func resolveSessionSelection(items []compiler.SessionInfo, arg string) (string, error) {
-	arg = strings.TrimSpace(arg)
-	if arg == "" {
-		return "", fmt.Errorf("session name or number is required")
-	}
-	if n, err := strconv.Atoi(arg); err == nil {
-		if n < 1 || n > len(items) {
-			return "", fmt.Errorf("index %d out of range (1-%d)", n, len(items))
-		}
-		return items[n-1].Path, nil
-	}
-	var matches []compiler.SessionInfo
-	for _, it := range items {
-		if it.Name == arg {
-			return it.Path, nil
-		}
-		if strings.HasPrefix(it.Name, arg) {
-			matches = append(matches, it)
-		}
-	}
-	if len(matches) == 1 {
-		return matches[0].Path, nil
-	}
-	if len(matches) > 1 {
-		return "", fmt.Errorf("ambiguous prefix %q matches %d sessions (pick by number)", arg, len(matches))
-	}
-	return "", fmt.Errorf("no session matching %q", arg)
 }
 
 func (s *chatSession) profileDirForFingerprint(fp, sessionDir string) (string, error) {

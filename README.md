@@ -37,9 +37,13 @@ export ANTHROPIC_API_KEY="sk-ant-..."       # or OPENAI_API_KEY / DEEPSEEK_API_K
 ./relay                                     # interactive session (bare relay defaults to chat)
 ./relay chat                                # interactive session (auto-loads AGENTS.md & skills)
 ./relay "Fix the failing tests"             # one-shot positional prompt (same as chat -p)
-./relay chat "Fix the failing tests" --model openai_chat/gpt-4o   # flags may follow positional prompt
+./relay exec "Fix the failing tests"        # explicit non-interactive one-shot (reads piped stdin with `-` or no prompt)
+./relay chat "Fix the failing tests" -m openai_chat/gpt-4o   # -m/--model and flags may follow positional prompt
 ./relay chat -c                             # continue most recent session in .relay/sessions
-./relay chat --thinking medium              # default pi prompt + 4-tool pi preset + reasoning level (off|low|medium|high)
+./relay --resume task-alpha "Continue this" # resume by number / exact name / prefix (or `relay resume [target]`)
+./relay chat --session task-alpha           # --session also accepts saved session number/name (paths still work)
+./relay chat -C ./sub --thinking medium     # -C/--cd alias for --cwd; default pi prompt + 4-tool pi preset
+./relay help chat                           # grouped help (also `relay help <command>`)
 ```
 
 Interactive session highlights: `/new` and `/clear` start a genuinely fresh session (resetting context, not just clearing the screen), `/resume [name|#]` switches saved sessions (`/sessions` is the list alias), `/thinking [level]` sets reasoning effort (`off|low|medium|high`) on a forked session, `/fork` forks the current position (`/fork <prof> <sess>` for explicit dirs), `/compact` compacts context, and `/checkout <id|root>` moves HEAD across branches. With `--approve ask`, answering `always` auto-approves only the exact shell command (or that specific non-shell tool) for the current session — never all future shell commands.

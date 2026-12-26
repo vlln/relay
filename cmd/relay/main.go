@@ -63,12 +63,18 @@ func main() {
 			err = cmdVerify(os.Args[2:])
 		case "chat":
 			err = cmdChat(os.Args[2:])
+		case "resume":
+			err = cmdResume(os.Args[2:])
+		case "exec":
+			err = cmdExec(os.Args[2:])
+		case "help":
+			err = cmdHelp(os.Args[2:])
 		case "acp":
 			err = runACPSubcommand(os.Args[2:])
 		case "version", "--version", "-v":
 			fmt.Printf("relay %s\n", toolhost.Version)
 			return
-		case "help", "--help", "-h":
+		case "--help", "-h":
 			usage()
 			return
 		default:
@@ -90,20 +96,31 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: relay [<command>] [flags] [prompt...]
+	fmt.Fprintln(os.Stderr, `usage: relay [flags] [prompt...]
+       relay <command> [flags]
 
 Running 'relay' with no command starts interactive chat ('relay "prompt"' or 'relay chat "prompt"'
 runs one prompt and exits, like -p). Non-subcommand flags/words are forwarded to 'relay chat'.
+Run 'relay help <command>' for detailed command options.
 
-Commands:
+Interactive & one-shot:
+  chat     Run coding agent CLI (default when no subcommand is given)
+  resume   Resume a session by number/name/prefix (most recent with no target)
+  exec     Run a non-interactive one-shot prompt and exit
+
+Sessions, servers & editor integration:
+  acp      Run ACP v1 JSON-RPC server over stdio
+  serve    Run optional multi-session Unix-socket daemon
   rpc      Run pure Layer 0 Core JSONL RPC microkernel (--profile, --session)
-  serve    Run optional multi-session Unix-socket daemon ([--socket], [--idle-ttl])
-  chat     Run coding agent CLI ([--profile], [--model], [--session|-c], [--cwd], [-p/--prompt], [prompt...])
-  acp      Run ACP v1 JSON-RPC server over stdio ([--profile], [--model], [--sessions-dir], [--auto-approve])
-  build    Compile frozen OS-agnostic v3 EffectiveProfile (--src, --out, --context, --skills, --tool-sets)
+
+Trace & profile (Relay-specific):
+  build    Compile frozen OS-agnostic v3 EffectiveProfile
   fork     Fork a session trace to a new profile (--from, --to, --profile, --at)
-  project  Project a trace to ModelRequest or dataset JSONL (--profile, --session, --mode)
-  verify   Verify offline integrity of a session trace and CAS blobs (--session, [--profile])
+  project  Project a trace to ModelRequest or dataset JSONL
+  verify   Verify offline integrity of a session trace and CAS blobs
+
+Other:
+  help     Show help for relay or a specific command (e.g. 'relay help chat')
   version  Print relay version`)
 }
 
@@ -228,48 +245,27 @@ func cmdFork(args []string) error {
 	return json.NewEncoder(os.Stdout).Encode(res)
 }
 
-// normalizeChatArgs separates flags from positional prompt words so both
-// `relay chat --model x "fix bug"` and `relay chat "fix bug" --model x` work
-// (Go's stdlib flag package otherwise stops parsing at the first non-flag word).
-func normalizeChatArgs(args []string) (flagArgs, posArgs []string) {
-	boolFlags := map[string]bool{"c": true, "continue": true, "h": true, "help": true}
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			posArgs = append(posArgs, args[i+1:]...)
-			break
-		}
-		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			flagArgs = append(flagArgs, a)
-			body := strings.TrimLeft(a, "-")
-			if strings.Contains(body, "=") || boolFlags[body] {
-				continue
-			}
-			if i+1 < len(args) {
-				flagArgs = append(flagArgs, args[i+1])
-				i++
-			}
-			continue
-		}
-		posArgs = append(posArgs, a)
-	}
-	return flagArgs, posArgs
-}
-
 func cmdChat(args []string) error {
 	flagArgs, posArgs := normalizeChatArgs(args)
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
 	profileDir := fs.String("profile", "", "optional frozen EffectiveProfile directory (auto-compiled if omitted)")
-	modelSpec := fs.String("model", "", "optional model or <protocol>/<model> override for zero-config mode")
-	thinking := fs.String("thinking", "", "optional reasoning/thinking level for zero-config mode (off, low, medium, high)")
+	var modelSpec string
+	fs.StringVar(&modelSpec, "model", "", "model or <protocol>/<model> override for zero-config mode")
+	fs.StringVar(&modelSpec, "m", "", "alias for --model")
+	thinking := fs.String("thinking", "", "reasoning/thinking level for zero-config mode (off, low, medium, high)")
 	var toolSets stringSliceFlag
 	fs.Var(&toolSets, "tool-sets", "optional built-in tool sets for zero-config mode (default: pi; options: fs,shell,pty,subagent,web,pi)")
-	sessionDir := fs.String("session", "", "session directory")
+	sessionDir := fs.String("session", "", "session directory, or number/name/unique prefix of a saved session in .relay/sessions")
+	resumeTarget := fs.String("resume", "", "resume an existing session by number, exact name, unique prefix, or session directory path")
 	var cont bool
 	fs.BoolVar(&cont, "c", false, "continue most recent session in .relay/sessions")
 	fs.BoolVar(&cont, "continue", false, "continue most recent session in .relay/sessions")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
-	workDir := fs.String("cwd", "", "optional working directory for built-in local tools")
+	var workDir string
+	fs.StringVar(&workDir, "cwd", "", "working directory for built-in local tools (default: current directory)")
+	fs.StringVar(&workDir, "C", "", "alias for --cwd")
+	fs.StringVar(&workDir, "cd", "", "alias for --cwd")
 	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for local tools")
 	maxRetries := fs.Int("max-retries", 3, "max retries for retryable provider errors (<0 disables)")
 	compactAt := fs.Int("compact-at", 0, "input token threshold for relay-compact (0 disables)")
@@ -279,6 +275,7 @@ func cmdChat(args []string) error {
 	var prompt string
 	fs.StringVar(&prompt, "p", "", "run a single non-interactive prompt and exit (positional prompt also works)")
 	fs.StringVar(&prompt, "prompt", "", "run a single non-interactive prompt and exit")
+	fs.Usage = func() { printChatUsage(fs.Output(), fs) }
 	if err := fs.Parse(flagArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return flag.ErrHelp
@@ -302,12 +299,25 @@ func cmdChat(args []string) error {
 	if _, _, err := compiler.ParseThinking(*thinking); err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
-	baseDir := *workDir
+	baseDir := workDir
 	if baseDir == "" {
 		baseDir = "."
 	}
-	if *sessionDir == "" {
-		sessionsRoot := filepath.Join(baseDir, ".relay", "sessions")
+	sessionsRoot := filepath.Join(baseDir, ".relay", "sessions")
+	if strings.TrimSpace(*resumeTarget) != "" {
+		if cont {
+			return fmt.Errorf("%w: cannot combine --resume with -c/--continue", errUsage)
+		}
+		if strings.TrimSpace(*sessionDir) != "" {
+			return fmt.Errorf("%w: cannot combine --resume with --session", errUsage)
+		}
+		resolved, err := compiler.ResolveResumeSession(sessionsRoot, *resumeTarget)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errUsage, err)
+		}
+		*sessionDir = resolved
+		cont = true
+	} else if strings.TrimSpace(*sessionDir) == "" {
 		if cont {
 			latest, err := compiler.LatestSession(sessionsRoot)
 			if err != nil {
@@ -317,6 +327,15 @@ func cmdChat(args []string) error {
 		} else {
 			*sessionDir = filepath.Join(sessionsRoot, fmt.Sprintf("%s-%s", time.Now().Format("20060102-150405"), store.NewID()[:4]))
 		}
+	} else {
+		resolved, matchedExisting, err := compiler.ResolveSessionDirArg(sessionsRoot, *sessionDir)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errUsage, err)
+		}
+		*sessionDir = resolved
+		if matchedExisting {
+			cont = true
+		}
 	}
 	var sessFP string
 	if cont {
@@ -325,7 +344,7 @@ func cmdChat(args []string) error {
 			_ = log.Close()
 		}
 	}
-	if *profileDir == "" && sessFP != "" && *modelSpec == "" {
+	if *profileDir == "" && sessFP != "" && modelSpec == "" {
 		cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(sessFP))
 		if p, err := store.LoadProfile(cand); err == nil && p.Fingerprint == sessFP {
 			absCand, _ := filepath.Abs(cand)
@@ -333,7 +352,7 @@ func cmdChat(args []string) error {
 		}
 	}
 	if *profileDir == "" {
-		res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: baseDir, ModelSpec: *modelSpec, Thinking: *thinking, ToolSets: toolSets})
+		res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: baseDir, ModelSpec: modelSpec, Thinking: *thinking, ToolSets: toolSets})
 		if err != nil {
 			return err
 		}
@@ -365,7 +384,7 @@ func cmdChat(args []string) error {
 		CompactAtInputTokens: *compactAt,
 		KeepLastSteps:        *keepSteps,
 		ApproveMode:          *approveMode,
-		ModelSpec:            *modelSpec,
+		ModelSpec:            modelSpec,
 		Thinking:             *thinking,
 		ToolSets:             toolSets,
 		Prompt:               prompt,
