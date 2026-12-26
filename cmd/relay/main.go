@@ -126,7 +126,7 @@ func cmdRPC(args []string) error {
 	if err != nil {
 		return err
 	}
-	prov := provider.NewClient(prof)
+	prov := provider.NewClient(prof, provider.WithPromptCacheKey(sessionID))
 	sink := rpc.NewJSONLSink(os.Stdout)
 	k := kernel.New(prof, log, prov, sink)
 	defer k.Close()

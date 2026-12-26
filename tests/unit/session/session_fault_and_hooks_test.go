@@ -284,3 +284,70 @@ func TestSessionHostDoesNotDuplicateOutputOnMidStreamRetryableError(t *testing.T
 		t.Fatalf("expected zero retries after visible output was already streamed (got %d calls, deltas=%v)", got, deltas)
 	}
 }
+
+func TestSessionHostPropagatesPromptCacheKeyAndCacheUsage(t *testing.T) {
+	var gotCacheKey string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		gotCacheKey, _ = body["prompt_cache_key"].(string)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"chatcmpl-cache\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"cached ok\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"chatcmpl-cache\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":25,\"prompt_tokens_details\":{\"cached_tokens\":800}}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	workDir := t.TempDir()
+	srcDir := t.TempDir()
+	t.Setenv("HTTP_PROXY", srv.URL)
+	t.Setenv("NO_PROXY", "")
+	manifest := `{"version":3,"name":"cache-test","provider":{"protocol":"openai_chat","base_url":"http://api.openai.com/v1","model":"gpt-4o-mini"},"tools":[]}`
+	if err := os.WriteFile(filepath.Join(srcDir, "manifest.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "system.md"), []byte("You are a test assistant.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	profileDir := filepath.Join(t.TempDir(), "profile")
+	if _, err := compiler.Build(srcDir, profileDir); err != nil {
+		t.Fatalf("compiler.Build: %v", err)
+	}
+
+	sessionDir := filepath.Join(t.TempDir(), "sess-cache-affinity-42")
+	proc, err := rpcclient.Start(rpcclient.Config{
+		BinaryPath: testutil.BuildRelay(t),
+		ProfileDir: profileDir,
+		SessionDir: sessionDir,
+	})
+	if err != nil {
+		t.Fatalf("rpcclient.Start: %v", err)
+	}
+	defer proc.Stop()
+
+	host := &session.Host{
+		SessionDir: sessionDir,
+		WorkDir:    workDir,
+		RPC:        proc,
+		Registry:   runtime.NewRegistry(),
+	}
+	res := host.RunTurn(context.Background(), []trace.Block{{Type: trace.BlockText, Text: "ping"}}, nil, session.TurnCallbacks{})
+	if res.Status != "completed" {
+		t.Fatalf("expected completed, got %+v", res)
+	}
+	mu.Lock()
+	ck := gotCacheKey
+	mu.Unlock()
+	if ck != "sess-cache-affinity-42" {
+		t.Fatalf("expected relay rpc to forward prompt_cache_key=sess-cache-affinity-42, got %q", ck)
+	}
+	if res.InTokens != 1000 || res.OutTokens != 25 || res.CacheReadTokens != 800 {
+		t.Fatalf("unexpected usage propagation: %+v", res)
+	}
+	if got := res.FormatUsage(); got != "in=1000 out=25 cache_read=800" {
+		t.Fatalf("unexpected FormatUsage: %q", got)
+	}
+}

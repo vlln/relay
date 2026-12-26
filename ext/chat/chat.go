@@ -70,8 +70,12 @@ type chatSession struct {
 	procMu sync.Mutex
 	proc   *rpcclient.Client
 
-	turnMu         sync.Mutex
-	turnCancel     context.CancelFunc
+	turnMu          sync.Mutex
+	turnCancel      context.CancelFunc
+	totalIn         int
+	totalOut        int
+	totalCacheRead  int
+	totalCacheWrite int
 	lastAbortAt    time.Time
 	toolWG         sync.WaitGroup
 	streamMu       sync.Mutex
@@ -279,7 +283,7 @@ func (s *chatSession) forkAndRestart(newProfile, newSession, newModelSpec string
 	}
 	s.setProc(nextProc)
 	s.reportStatus("idle", "idle", "", "")
-	s.reportHerdrMetadata("", 0, 0)
+	s.reportHerdrMetadata("", 0, 0, 0)
 	return forkRes, nil
 }
 
@@ -412,8 +416,14 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 	s.turnMu.Unlock()
 	tcancel()
 
-	if res.InTokens > 0 || res.OutTokens > 0 {
-		fmt.Fprintf(s.cfg.ErrOut, "[usage] in=%d out=%d\n", res.InTokens, res.OutTokens)
+	if res.InTokens > 0 || res.OutTokens > 0 || res.CacheReadTokens > 0 || res.CacheWriteTokens > 0 {
+		s.turnMu.Lock()
+		s.totalIn += res.InTokens
+		s.totalOut += res.OutTokens
+		s.totalCacheRead += res.CacheReadTokens
+		s.totalCacheWrite += res.CacheWriteTokens
+		s.turnMu.Unlock()
+		fmt.Fprintf(s.cfg.ErrOut, "[usage] %s\n", res.FormatUsage())
 	}
 	if beforeDone != nil {
 		beforeDone()
@@ -428,13 +438,13 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 		}
 		firstLine, _, _ := strings.Cut(strings.TrimSpace(turnErr.Error()), "\n")
 		s.reportStatus("error", "idle", "", firstLine)
-		s.reportHerdrError(firstLine, res.InTokens, res.OutTokens)
+		s.reportHerdrError(firstLine, res.InTokens, res.OutTokens, res.CacheReadTokens)
 	case "aborted":
 		s.reportStatus("idle", "idle", "", "")
-		s.reportHerdrMetadata("", res.InTokens, res.OutTokens)
+		s.reportHerdrMetadata("", res.InTokens, res.OutTokens, res.CacheReadTokens)
 	default:
 		s.reportStatus("done", "idle", "", "")
-		s.reportHerdrMetadata("", res.InTokens, res.OutTokens)
+		s.reportHerdrMetadata("", res.InTokens, res.OutTokens, res.CacheReadTokens)
 	}
 	return turnErr
 }
@@ -815,8 +825,17 @@ func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 		printSessions(s.cfg.Out, s.cfg.SessionDir)
 	case "/status":
 		sid, leaf := s.getProc().Status()
-		fmt.Fprintf(s.cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d\n",
-			sid, leaf, s.cfg.ProfileDir, s.cfg.CompactAtInputTokens, s.keepLast)
+		s.turnMu.Lock()
+		tIn, tOut, tCR, tCW := s.totalIn, s.totalOut, s.totalCacheRead, s.totalCacheWrite
+		s.turnMu.Unlock()
+		if tIn > 0 || tOut > 0 || tCR > 0 || tCW > 0 {
+			fmt.Fprintf(s.cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d usage=(%s)\n",
+				sid, leaf, s.cfg.ProfileDir, s.cfg.CompactAtInputTokens, s.keepLast,
+				session.FormatUsageLine(tIn, tOut, tCR, tCW))
+		} else {
+			fmt.Fprintf(s.cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d\n",
+				sid, leaf, s.cfg.ProfileDir, s.cfg.CompactAtInputTokens, s.keepLast)
+		}
 	case "/tree":
 		printSessionTreeStyled(s.cfg.Out, s.cfg.SessionDir, useANSIColor(s.isTTY))
 	case "/verify":
@@ -1365,7 +1384,7 @@ func (s *chatSession) startHerdrWorker() {
 			}
 		}
 	}()
-	s.reportHerdrMetadata("", 0, 0)
+	s.reportHerdrMetadata("", 0, 0, 0)
 }
 
 func (s *chatSession) signalHerdrLocked() {
@@ -1395,7 +1414,7 @@ func (s *chatSession) enqueueHerdr(ev herdrEvent) {
 	s.herdrMu.Unlock()
 }
 
-func (s *chatSession) reportHerdrMetadata(errLabel string, inTok, outTok int) {
+func (s *chatSession) reportHerdrMetadata(errLabel string, inTok, outTok, cacheRead int) {
 	if s == nil {
 		return
 	}
@@ -1413,6 +1432,9 @@ func (s *chatSession) reportHerdrMetadata(errLabel string, inTok, outTok int) {
 	if inTok > 0 || outTok > 0 {
 		tokens["tokens"] = fmt.Sprintf("%d/%d", inTok, outTok)
 	}
+	if cacheRead > 0 {
+		tokens["cache_read"] = fmt.Sprintf("%d", cacheRead)
+	}
 	params := map[string]any{
 		"display_agent": "relay",
 		"tokens":        tokens,
@@ -1428,9 +1450,9 @@ func (s *chatSession) reportHerdrMetadata(errLabel string, inTok, outTok int) {
 	})
 }
 
-func (s *chatSession) reportHerdrError(firstLine string, inTok, outTok int) {
+func (s *chatSession) reportHerdrError(firstLine string, inTok, outTok, cacheRead int) {
 	clean := clipText(strings.TrimSpace(strings.ReplaceAll(firstLine, "\n", " ")), 120)
-	s.reportHerdrMetadata("error: "+clipText(clean, 60), inTok, outTok)
+	s.reportHerdrMetadata("error: "+clipText(clean, 60), inTok, outTok, cacheRead)
 	s.enqueueHerdr(herdrEvent{
 		method: "notification.show",
 		params: map[string]any{

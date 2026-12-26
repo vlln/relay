@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -26,10 +27,31 @@ func (e *TurnError) Error() string { return e.Message }
 
 // TurnResult summarizes the outcome of a single Host.RunTurn invocation.
 type TurnResult struct {
-	Status    string // "completed" | "aborted" | "error"
-	InTokens  int
-	OutTokens int
-	Err       *TurnError
+	Status           string // "completed" | "aborted" | "error"
+	InTokens         int
+	OutTokens        int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	Err              *TurnError
+}
+
+// FormatUsage formats non-zero token counts (including prompt-cache read/write
+// counters when present) into a compact status summary.
+func (r TurnResult) FormatUsage() string {
+	return FormatUsageLine(r.InTokens, r.OutTokens, r.CacheReadTokens, r.CacheWriteTokens)
+}
+
+// FormatUsageLine formats input/output and optional cache read/write token counts.
+func FormatUsageLine(inTok, outTok, cacheRead, cacheWrite int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "in=%d out=%d", inTok, outTok)
+	if cacheRead > 0 {
+		fmt.Fprintf(&b, " cache_read=%d", cacheRead)
+	}
+	if cacheWrite > 0 {
+		fmt.Fprintf(&b, " cache_write=%d", cacheWrite)
+	}
+	return b.String()
 }
 
 // TurnCallbacks defines the frontend projection hooks invoked during RunTurn.
@@ -199,7 +221,8 @@ func (h *Host) RunTurn(ctx context.Context, blocks []trace.Block, retry *driver.
 		}
 	}
 
-	res.InTokens, res.OutTokens = h.RPC.TakeUsage()
+	u := h.RPC.TakeUsageDetail()
+	res.InTokens, res.OutTokens, res.CacheReadTokens, res.CacheWriteTokens = u.Input, u.Output, u.CacheRead, u.CacheWrite
 	if h.Hooks != nil {
 		_, leaf := h.RPC.Status()
 		hookCtx := context.Background()

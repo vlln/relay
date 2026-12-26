@@ -55,6 +55,8 @@ type Client struct {
 	stateMu             sync.Mutex
 	inTokens            int
 	outTokens           int
+	cacheReadTokens     int
+	cacheWriteTokens    int
 	lastErrCode         string
 	lastErrMsg          string
 	lastErrRetryable    bool
@@ -165,14 +167,18 @@ func Start(cfg Config) (*Client, error) {
 						c.stateMu.Unlock()
 					}
 					if entry["type"] == "action" {
-						var inTok, outTok float64
+						var inTok, outTok, crTok, cwTok float64
 						if u, ok := entry["usage"].(map[string]any); ok {
 							inTok, _ = u["input"].(float64)
 							outTok, _ = u["output"].(float64)
+							crTok, _ = u["cache_read"].(float64)
+							cwTok, _ = u["cache_write"].(float64)
 						}
 						c.stateMu.Lock()
 						c.inTokens += int(inTok)
 						c.outTokens += int(outTok)
+						c.cacheReadTokens += int(crTok)
+						c.cacheWriteTokens += int(cwTok)
 						c.stateMu.Unlock()
 					}
 				}
@@ -350,11 +356,23 @@ func (c *Client) Status() (string, string) {
 }
 
 func (c *Client) TakeUsage() (int, int) {
+	u := c.TakeUsageDetail()
+	return u.Input, u.Output
+}
+
+// TakeUsageDetail atomically returns and resets the accumulated token usage
+// (including prompt-cache read/write counts) since the previous call.
+func (c *Client) TakeUsageDetail() trace.Usage {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	in, out := c.inTokens, c.outTokens
-	c.inTokens, c.outTokens = 0, 0
-	return in, out
+	u := trace.Usage{
+		Input:      c.inTokens,
+		Output:     c.outTokens,
+		CacheRead:  c.cacheReadTokens,
+		CacheWrite: c.cacheWriteTokens,
+	}
+	c.inTokens, c.outTokens, c.cacheReadTokens, c.cacheWriteTokens = 0, 0, 0, 0
+	return u
 }
 
 func (c *Client) ClearLastError() {
