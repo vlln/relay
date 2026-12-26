@@ -211,6 +211,8 @@ func (e *lineEditor) readLine() (string, error) {
 
 		case 0x0c: // Ctrl+L: clear screen and redraw prompt
 			e.mu.Lock()
+			e.lastCursorRow = 0
+			e.lastBlockRows = 1
 			_, _ = io.WriteString(e.out, "\x1b[H\x1b[2J")
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 			e.mu.Unlock()
@@ -317,6 +319,8 @@ func (e *lineEditor) readBracketedPaste() []rune {
 				raw = raw[:len(raw)-len(marker)]
 				break
 			}
+		} else if b == marker[0] {
+			matched = 1
 		} else {
 			matched = 0
 		}
@@ -397,10 +401,20 @@ func (e *lineEditor) renderRedrawLocked() string {
 	if w < 20 {
 		w = 80
 	}
-	curAbs := e.promptW + runesDisplayWidth(e.buf[:e.pos])
-	totalW := e.promptW + runesDisplayWidth(e.buf)
-	curRow, curCol := curAbs/w, curAbs%w
-	lastRow := totalW / w
+	curRow, curCol := layoutCellPos(e.promptW, e.buf[:e.pos], w)
+	lastRow, lastCol := layoutCellPos(e.promptW, e.buf, w)
+	// When cursor lands on an exact width boundary (curCol == w), logical cursor is on next row col 0.
+	if curCol >= w {
+		curRow++
+		curCol = 0
+	}
+	// VT100/xterm deferred wrap (xenl): after writing exactly w columns, the terminal stays on
+	// lastRow until another character is emitted. Emit " \r\x1b[K" to force a clean wrap to
+	// (lastRow+1, 0) without leaving a trailing space.
+	exactWrap := lastCol >= w
+	if exactWrap {
+		lastRow++
+	}
 	newRows := lastRow + 1
 	oldRows := e.lastBlockRows
 	if oldRows < 1 {
@@ -428,6 +442,9 @@ func (e *lineEditor) renderRedrawLocked() string {
 	// 3. Draw fresh prompt and buffer.
 	b.WriteString(e.prompt)
 	b.WriteString(string(e.buf))
+	if exactWrap {
+		b.WriteString(" \r\x1b[K")
+	}
 	// 4. Position cursor at logical cursor cell.
 	b.WriteByte('\r')
 	if lastRow > curRow {
@@ -442,6 +459,26 @@ func (e *lineEditor) renderRedrawLocked() string {
 	e.lastCursorRow = curRow
 	e.lastBlockRows = newRows
 	return b.String()
+}
+
+// layoutCellPos simulates terminal cell wrapping for promptW + rs on a terminal of width w.
+// A wide rune (width 2) starting at col == w-1 wraps to the next row before drawing.
+// Returning col == w represents VT100 deferred-wrap state at the right margin of row.
+func layoutCellPos(promptW int, rs []rune, w int) (row, col int) {
+	row = promptW / w
+	col = promptW % w
+	for _, r := range rs {
+		rw := runeDisplayWidth(r)
+		if rw == 0 {
+			continue
+		}
+		if col >= w || col+rw > w {
+			row++
+			col = 0
+		}
+		col += rw
+	}
+	return row, col
 }
 
 func isWordSpace(r rune) bool { return unicode.IsSpace(r) }

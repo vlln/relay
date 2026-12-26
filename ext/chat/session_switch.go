@@ -44,6 +44,7 @@ func (s *chatSession) restartSession(newProfile, newSession string) error {
 	oldProfile, oldSession := s.cfg.ProfileDir, s.cfg.SessionDir
 	if p := s.getProc(); p != nil {
 		p.Stop()
+		s.setProc(nil)
 	}
 	s.cfg.ProfileDir, s.cfg.SessionDir = newProfile, newSession
 	resetComp := func() {
@@ -60,6 +61,8 @@ func (s *chatSession) restartSession(newProfile, newSession string) error {
 		if oldProc, rerr := s.startSessionRPC(); rerr == nil {
 			s.setProc(oldProc)
 			s.reportStatus("idle", "", "")
+		} else {
+			return fmt.Errorf("open session %s: %w (rollback to %s failed: %v)", newSession, err, oldSession, rerr)
 		}
 		return fmt.Errorf("open session %s: %w", newSession, err)
 	}

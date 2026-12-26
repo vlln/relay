@@ -118,6 +118,7 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 		}
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
+			refreshPrompt()
 			continue
 		}
 		activeMu.Lock()
