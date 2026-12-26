@@ -1,27 +1,27 @@
 <p align="center">
-  <img src="docs/assets/relay-logo.svg" alt="relay" width="520" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/relay-logo.svg" alt="relay" width="520" />
 </p>
 <p align="center">
-  <img src="docs/assets/kpi-strip.svg" alt="0 deps, 7.7 MiB static, 1.2k-line core, TLA+ verified" width="560" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/kpi-strip.svg" alt="0 deps, 7.7 MiB static, 1.2k-line core, TLA+ verified" width="560" />
 </p>
 
 **relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Embed the **1.2k-line** WASM-ready Go core, or ship a single **~7.7 MiB** static binary (use `-tags no_ext` for a core-only build).
 
 <p align="center">
-  <img src="docs/assets/bench-summary.svg" alt="relay vs fx, dsh, and pi: install size, 10^6 cold disk open, and branch fork bytes" width="100%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/bench-summary.svg" alt="relay vs fx, dsh, and pi: install size, 10^6 cold disk open, and branch fork bytes" width="100%" />
 </p>
 
 ## How it works
 
 <p align="center">
-  <img src="docs/assets/primitives-dag.svg" alt="relay 4 core control verbs DAG" width="100%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/primitives-dag.svg" alt="relay 4 core control verbs DAG" width="100%" />
 </p>
 <p align="center"><em>Every session change reduces to four verbs over a Git-style append-only branch DAG—<code>checkout</code> + <code>append</code> forks without copying history.</em></p>
 
 <details>
 <summary>Time-travel branching diagram</summary>
 <p align="center">
-  <img src="docs/assets/branching.svg" alt="Time-travel branching DAG with zero-copy fork" width="100%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/branching.svg" alt="Time-travel branching DAG with zero-copy fork" width="100%" />
 </p>
 </details>
 
@@ -55,7 +55,7 @@ Zero-config startup defaults to a self-contained Relay system prompt (`operating
 Supported environment variables: `ANTHROPIC_API_KEY` (`ANTHROPIC_BASE_URL`), `OPENAI_API_KEY` (`OPENAI_BASE_URL`), `DEEPSEEK_API_KEY` (`DEEPSEEK_BASE_URL`), `RELAY_HOME` (default `~/.relay`, optional `~/.relay/config.json`), and `RELAY_DAEMON` (default Unix socket for `--daemon`).
 
 <p align="center">
-  <img src="docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
 </p>
 <p align="center"><em>Tool call, <code>/checkout</code>, and fork in <code>relay chat</code> (local SSE mock).</em></p>
 
@@ -128,12 +128,12 @@ _, _, _ = drv.Checkout(earlierEntryID)
 ## Benchmarks
 
 <p align="center">
-  <img src="docs/assets/bench-startup-footprint.svg" alt="CLI startup and total installed footprint" width="100%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/bench-startup-footprint.svg" alt="CLI startup and total installed footprint" width="100%" />
 </p>
 <p align="center"><em>CLI <code>--version</code> latency and total install size including runtime. Lower is better.</em></p>
 
 <p align="center">
-  <img src="docs/assets/bench-scaling.svg" alt="Session open scaling from 10^2 to 10^6 events" width="100%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/bench-scaling.svg" alt="Session open scaling from 10^2 to 10^6 events" width="100%" />
 </p>
 <p align="center"><em>Cold disk open latency after page-cache eviction (log-log). <code>relay (tail=50)</code> stops at the latest summary snapshot; <code>relay (full)</code> reads all events.</em></p>
 
@@ -173,7 +173,7 @@ _, _, _ = drv.Checkout(earlierEntryID)
 ## Architecture
 
 <p align="center">
-  <img src="docs/assets/architecture.svg" alt="relay L2 L1 L0 architecture" width="100%" />
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@main/docs/assets/architecture.svg" alt="relay L2 L1 L0 architecture" width="100%" />
 </p>
 <p align="center"><em>Inward dependency flow: L0 is zero-dep and WASM-pure; L1 owns disk, HTTP, and execution; L2 dispatches all commands from one binary.</em></p>
 
