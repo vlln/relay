@@ -181,9 +181,24 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		fmt.Fprintf(s.cfg.Out, "[thinking] level=%s session=%s fingerprint=%s\n", norm, forkRes.SessionID, forkRes.ProfileFingerprint)
 	default:
-		fmt.Fprintf(s.cfg.ErrOut, "[chat] unknown command %q (type /help)\n", line)
+		return false, nil
 	}
 	return true, nil
+}
+
+func isKnownMutatingSlash(line string) bool {
+	if !strings.HasPrefix(line, "/") || strings.HasPrefix(line, "//") {
+		return false
+	}
+	if strings.HasPrefix(line, "/skill:") {
+		return true
+	}
+	cmd, _, _ := strings.Cut(line, " ")
+	switch cmd {
+	case "/model", "/compact", "/checkout", "/new", "/resume", "/thinking":
+		return true
+	}
+	return false
 }
 
 func printSessionTree(out io.Writer, sessionDir string) {

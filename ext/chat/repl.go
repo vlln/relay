@@ -151,7 +151,7 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 				refreshPrompt()
 				continue
 			}
-			if strings.HasPrefix(line, "/") && !strings.HasPrefix(line, "//") {
+			if isKnownMutatingSlash(line) {
 				fmt.Fprintf(s.cfg.ErrOut, "[chat] wait for turn to finish or press Ctrl+C before %q\n", line)
 				refreshPrompt()
 				continue

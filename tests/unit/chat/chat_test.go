@@ -53,8 +53,8 @@ func TestChatTreeAndFork(t *testing.T) {
 	if !strings.Contains(got, "[tree] session=") || !strings.Contains(got, "<- HEAD") {
 		t.Fatalf("expected /tree output, got: %s", got)
 	}
-	if !strings.Contains(errOut.String(), `unknown command "/fork`) {
-		t.Fatalf("expected removed /fork to report unknown command, stderr=%q", errOut.String())
+	if strings.Contains(errOut.String(), "unknown command") {
+		t.Fatalf("unmatched /fork should pass through to model, not emit unknown command, stderr=%q", errOut.String())
 	}
 	_ = forkedDir
 }
@@ -277,8 +277,8 @@ func TestCoverageChatSlashCommands(t *testing.T) {
 	if !strings.Contains(gotOut, "/quit, /exit") {
 		t.Fatalf("/help must document /exit alias:\n%s", gotOut)
 	}
-	if !strings.Contains(errOut.String(), "[compact] first_kept_id=") || !strings.Contains(errOut.String(), `unknown command "/split"`) || !strings.Contains(errOut.String(), `unknown command "/verify"`) {
-		t.Fatalf("expected compact ack and unknown /split & /verify on stderr, got %q", errOut.String())
+	if !strings.Contains(errOut.String(), "[compact] first_kept_id=") || strings.Contains(errOut.String(), "unknown command") {
+		t.Fatalf("expected compact ack and unmatched /split & /verify to pass through without unknown command, got %q", errOut.String())
 	}
 }
 
@@ -402,17 +402,20 @@ func TestChatUX_SlashCommandValidationAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunChat exited with error on recoverable slash commands: %v\nerr=%s", err, errOut.String())
 	}
-	if len(seenPrompts) != 1 {
-		t.Fatalf("expected only //escaped to reach LLM (1 request), got %d requests", len(seenPrompts))
+	if len(seenPrompts) != 2 {
+		t.Fatalf("expected unmatched /hlep and //escaped to reach LLM (2 requests), got %d requests", len(seenPrompts))
 	}
-	if !strings.Contains(seenPrompts[0], "/escaped") {
-		t.Fatalf("expected //escaped to unescape to /escaped, got: %s", seenPrompts[0])
+	if !strings.Contains(seenPrompts[0], "/hlep") {
+		t.Fatalf("expected unmatched /hlep to pass through verbatim to LLM, got: %s", seenPrompts[0])
+	}
+	if !strings.Contains(seenPrompts[1], "/escaped") {
+		t.Fatalf("expected //escaped to unescape to /escaped, got: %s", seenPrompts[1])
 	}
 	if !strings.Contains(out.String(), "[chat] usage: /checkout") {
-		t.Fatalf("expected usage hints for bare /checkout and invalid /fork, out=%q", out.String())
+		t.Fatalf("expected usage hints for bare /checkout, out=%q", out.String())
 	}
-	if !strings.Contains(errOut.String(), `[chat] unknown command "/hlep"`) {
-		t.Fatalf("expected unknown command hint, err=%q", errOut.String())
+	if strings.Contains(errOut.String(), "unknown command") {
+		t.Fatalf("unmatched slash input must not print unknown command, err=%q", errOut.String())
 	}
 	if !strings.Contains(errOut.String(), "[error:not_found] checkout target") || !strings.Contains(out.String(), "ok-alive") {
 		t.Fatalf("expected recoverable checkout error and continued session, out=%q err=%q", out.String(), errOut.String())
