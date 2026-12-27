@@ -52,23 +52,23 @@
   <rect x="319.2" y="160.5" width="7.6" height="7.6" fill="#2563EB" stroke="#FFFFFF" stroke-width="1"/>
   <rect x="444.7" y="109.6" width="7.6" height="7.6" fill="#2563EB" stroke="#FFFFFF" stroke-width="1"/>
   <line x1="448.5" y1="113.4" x2="574.0" y2="32.4" stroke="#2563EB" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.7"/>
-  <text x="566.0" y="42.4" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#2563EB">&gt;6.0×10⁴ ms (TO)</text>
+  <text x="566.0" y="42.4" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.5" font-weight="700" fill="#2563EB">&gt;60 s (TO)</text>
   <line x1="592" y1="44" x2="608" y2="44" stroke="#DC2626" stroke-width="2.8"/>
   <text x="614" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">relay (tail=50)</text>
-  <text x="614" y="61" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">3.0×10⁻¹ ms</text>
+  <text x="614" y="61" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">0.30 ms</text>
   <line x1="592" y1="85" x2="608" y2="85" stroke="#DC2626" stroke-width="1.9" stroke-dasharray="4 3"/>
   <text x="614" y="89" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">relay (full)</text>
-  <text x="614" y="102" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">3.5×10³ ms</text>
+  <text x="614" y="102" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">3.5 s</text>
   <line x1="592" y1="126" x2="608" y2="126" stroke="#15803D" stroke-width="2.0"/>
   <text x="614" y="130" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">fx sessions</text>
-  <text x="614" y="143" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">5.3×10⁻¹ ms</text>
+  <text x="614" y="143" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">0.53 ms</text>
   <line x1="592" y1="167" x2="608" y2="167" stroke="#B45309" stroke-width="2.0"/>
   <text x="614" y="171" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">dsh (zstd)</text>
-  <text x="614" y="184" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">4.9×10³ ms</text>
+  <text x="614" y="184" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">4.9 s</text>
   <line x1="592" y1="208" x2="608" y2="208" stroke="#7C3AED" stroke-width="2.0"/>
   <text x="614" y="212" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">jcode (full)</text>
-  <text x="614" y="225" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">9.4×10³ ms</text>
+  <text x="614" y="225" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">9.4 s</text>
   <line x1="592" y1="249" x2="608" y2="249" stroke="#2563EB" stroke-width="2.0"/>
   <text x="614" y="253" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#1F2328">pi (tail=50)</text>
-  <text x="614" y="266" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">6.3×10² ms @10⁵</text>
+  <text x="614" y="266" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" fill="#6B7280">630 ms @10⁵</text>
 </svg>

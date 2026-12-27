@@ -27,16 +27,25 @@
 
 ## Quick start
 
-**Prerequisites:** Go `1.26.1+` (matching `go.mod`; zero third-party module dependencies). Optional: Java and `tla2tools.jar` for `make tlc`.
-
-### 1. Zero-config coding agent (`relay chat`)
+**Prerequisites:** Go `1.26.1+` (matching `go.mod`; zero third-party module dependencies).
 
 ```bash
-make build                                  # single static binary (all built-in tools included)
-export ANTHROPIC_API_KEY="sk-ant-..."       # or OPENAI_API_KEY / DEEPSEEK_API_KEY
-./relay                                     # interactive session (bare relay defaults to chat)
-./relay chat                                # interactive session (auto-loads AGENTS.md & skills)
-./relay "Fix the failing tests"             # one-shot positional prompt (same as chat -p "...")
+make build                            # single static binary (all built-in tools included)
+export ANTHROPIC_API_KEY="sk-ant-..." # or OPENAI_API_KEY / DEEPSEEK_API_KEY
+./relay                               # interactive session (auto-loads AGENTS.md & skills)
+./relay "Fix the failing tests"       # one-shot prompt
+```
+
+<p align="center">
+  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@v3.3.0/docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
+</p>
+<p align="center"><em>Tool call, <code>/checkout</code>, and fork in <code>relay chat</code> (local SSE mock).</em></p>
+
+<details>
+<summary>Sessions, flags, tools & environment</summary>
+
+```bash
+./relay chat                                # interactive session (bare relay defaults to chat)
 ./relay -p "Fix the failing tests"          # -p boolean one-shot mode (never swallows trailing flags)
 git diff | ./relay -p                       # bare -p (or `relay -p -`) reads the prompt from piped stdin
 ./relay chat "Fix the failing tests" -m openai_chat/gpt-4o   # -m/--model and flags may follow positional prompt
@@ -52,13 +61,10 @@ Interactive session highlights: `/new` starts a genuinely fresh session (resetti
 Zero-config startup defaults to a self-contained Relay system prompt (`operating inside relay`, date + CWD only) plus the minimal 4-tool preset (`read`, `bash`, `edit`, `write`). It never probes `PATH` for or references external agent installations such as pi. Auto-discovers `AGENTS.md` (including nested subdirectory `AGENTS.md` on first file access) and zero-copy skills from `~/.agents/skills/`, `.agents/skills/`, or `.relay/skills/` (project overrides global; symlinks supported; indexed by path + SHA-256 without copying into cached profiles; invoke explicitly with `/skill:<name>`). Composable `--tool-sets`: `fs,shell,pty,subagent,web,pi` (pass `--tool-sets` explicitly to override the default `pi` tool set).
 
 Supported environment variables: `ANTHROPIC_API_KEY` (`ANTHROPIC_BASE_URL`), `OPENAI_API_KEY` (`OPENAI_BASE_URL`), `DEEPSEEK_API_KEY` (`DEEPSEEK_BASE_URL`), `RELAY_HOME` (default `~/.relay`, optional `~/.relay/config.json`), and `RELAY_DAEMON` (default Unix socket for `--daemon`).
+</details>
 
-<p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@v3.3.0/docs/assets/chat-demo.svg" alt="relay chat live PTY demo: tool call, /checkout, and zero-copy fork" width="88%" />
-</p>
-<p align="center"><em>Tool call, <code>/checkout</code>, and fork in <code>relay chat</code> (local SSE mock).</em></p>
-
-### 2. Editor integration (`relay acp`) & multi-window daemon (`relay serve`)
+<details>
+<summary>Editor integration (<code>relay acp</code>) & multi-window daemon (<code>relay serve</code>)</summary>
 
 ```bash
 # ACP v1 over stdio (Zed, JetBrains, toad) — zero-config or with --profile / --model
@@ -101,6 +107,7 @@ export RELAY_DAEMON=~/.relay/relay.sock
 
 Project-level `<workDir>/.relay/config.json` also supports `hooks` (`pre_tool_use` non-zero exit blocks the tool call; `post_tool_use` and `turn_end` log warnings only on non-zero exit) and `mcpServers` (also auto-loaded from `<workDir>/.mcp.json`; project overrides global; disable with `--no-mcp`). CLI `--thinking` overrides `config.json`.
 </details>
+</details>
 
 <details>
 <summary>Reproducible profiles & all commands (build, rpc, fork, project, verify, MCP)</summary>
@@ -122,7 +129,8 @@ make build-ext
 ```
 </details>
 
-### Embed in Go
+<details>
+<summary>Embed in Go</summary>
 
 ```go
 drv, _, err := driver.Open(driver.OpenOptions{
@@ -133,6 +141,7 @@ drv, _, err := driver.Open(driver.OpenOptions{
 res, err := drv.Prompt(ctx, "Summarize README.md")
 _, _, _ = drv.Checkout(earlierEntryID)
 ```
+</details>
 
 ## Benchmarks
 
