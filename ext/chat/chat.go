@@ -55,6 +55,7 @@ type ChatConfig struct {
 type chatSession struct {
 	isTTY        bool
 	lineEd       *lineEditor
+	ui           *TTYRenderer
 	cfg          ChatConfig
 	keepLast     int
 	reg          *runtime.Registry
@@ -364,6 +365,9 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 	}
 	res := host.RunTurn(tctx, nil, &retry, session.TurnCallbacks{
 		OnRetry: func(attempt, maxRetries int, code string, wait time.Duration) {
+			if s.ui != nil {
+				s.ui.ClearLive()
+			}
 			fmt.Fprintf(s.cfg.ErrOut, "[retry] code=%s attempt=%d/%d wait=%s\n", code, attempt, maxRetries, wait.Round(time.Millisecond))
 			s.resetStreamState()
 		},
@@ -371,7 +375,9 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 			progMu.Lock()
 			lastCallID, endsWithNL = calls[0].ID, true
 			progMu.Unlock()
-			if len(calls) == 1 {
+			if s.ui != nil {
+				s.ui.StartTools(calls)
+			} else if len(calls) == 1 {
 				fmt.Fprintf(s.cfg.ErrOut, "[tool:%s]\n", formatToolCallSummary(calls[0]))
 			} else {
 				names := make([]string, len(calls))
@@ -385,6 +391,10 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 		RequestApproval: s.approveFn,
 		OnToolProgress: func(callID, name, chunk string) {
 			if chunk == "" {
+				return
+			}
+			if s.ui != nil {
+				s.ui.FeedToolProgress(chunk)
 				return
 			}
 			progMu.Lock()
@@ -401,6 +411,10 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 		},
 		OnToolsDone: func(calls []trace.Block, results []trace.Block, aborted bool) {
 			s.toolWG.Done()
+			if s.ui != nil {
+				s.ui.FinishTools(calls, results, aborted)
+				return
+			}
 			progMu.Lock()
 			if !endsWithNL {
 				fmt.Fprintln(s.cfg.ErrOut)
@@ -426,6 +440,10 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 			s.resetStreamState()
 		},
 		OnBeforeEnd: func(end rpcclient.TurnEnd) {
+			if s.ui != nil {
+				s.ui.ClearLive()
+				s.ui.FlushText()
+			}
 			s.streamMu.Lock()
 			hadText := s.printedText
 			s.streamMu.Unlock()
@@ -461,7 +479,12 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 		s.totalCacheRead += res.CacheReadTokens
 		s.totalCacheWrite += res.CacheWriteTokens
 		s.turnMu.Unlock()
-		fmt.Fprintf(s.cfg.ErrOut, "[usage] %s\n", res.FormatUsage())
+		if s.ui != nil {
+			meta := session.InspectProfile(s.cfg.ProfileDir, "", s.cfg.Thinking)
+			s.ui.PrintUsageHUD(meta.ModelID, s.currentThinkingLabel(), res.InTokens, res.OutTokens, res.CacheReadTokens, res.CacheWriteTokens, int(meta.ContextWindow))
+		} else {
+			fmt.Fprintf(s.cfg.ErrOut, "[usage] %s\n", res.FormatUsage())
+		}
 	}
 	if beforeDone != nil {
 		beforeDone()
@@ -572,7 +595,11 @@ func (s *chatSession) startSessionRPC() (*rpcclient.Client, error) {
 				fmt.Fprintln(s.cfg.Out)
 			}
 			if first {
-				fmt.Fprintf(s.cfg.ErrOut, "[call:%s]\n", name)
+				if s.ui != nil {
+					s.ui.StartToolPrepare(name)
+				} else {
+					fmt.Fprintf(s.cfg.ErrOut, "[call:%s]\n", name)
+				}
 			}
 		},
 		OnDelta: func(blockType, txt string) {
@@ -583,15 +610,28 @@ func (s *chatSession) startSessionRPC() (*rpcclient.Client, error) {
 				s.inThinking = true
 				s.streamMu.Unlock()
 				if first {
-					fmt.Fprintln(s.cfg.ErrOut, "[thinking...]")
+					if s.ui != nil {
+						s.ui.StartThinking()
+					} else {
+						fmt.Fprintln(s.cfg.ErrOut, "[thinking...]")
+					}
 				}
 			case "text":
 				if txt != "" {
 					s.streamMu.Lock()
+					wasThinking := s.inThinking
+					s.inThinking = false
 					s.printedText = true
 					s.textEndsWithNL = strings.HasSuffix(txt, "\n")
 					s.streamMu.Unlock()
-					fmt.Fprint(s.cfg.Out, txt)
+					if s.ui != nil {
+						if wasThinking {
+							s.ui.EndThinking()
+						}
+						s.ui.WriteText(txt)
+					} else {
+						fmt.Fprint(s.cfg.Out, txt)
+					}
 				}
 			}
 		},
@@ -599,6 +639,9 @@ func (s *chatSession) startSessionRPC() (*rpcclient.Client, error) {
 			fmt.Fprintf(s.cfg.Out, "[checkout] branch=%s leaf=%s\n", branch, leaf)
 		},
 		OnError: func(code, msg string, _ bool) {
+			if s.ui != nil {
+				s.ui.ClearLive()
+			}
 			fmt.Fprintf(s.cfg.ErrOut, "[error:%s] %s\n", code, msg)
 		},
 	})

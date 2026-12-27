@@ -25,6 +25,15 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 
 	s.isTTY = isTTY
 	s.lineEd = lineEd
+	if useANSIColor(isTTY) {
+		colsFn := func() int {
+			if lineEd != nil && lineEd.widthFn != nil {
+				return lineEd.widthFn()
+			}
+			return 80
+		}
+		s.ui = NewTTYRenderer(s.cfg.Out, s.cfg.ErrOut, colsFn)
+	}
 	if isTTY {
 		s.printSessionBanner()
 	}
@@ -312,6 +321,10 @@ func (s *chatSession) makeApprover(isTTY bool, scanner *bufio.Scanner, slot *app
 		if summary := formatApprovalSummary(call.Input); summary != "" {
 			blockMsg = fmt.Sprintf("allow %s (%s)", call.Name, summary)
 			apPrompt = fmt.Sprintf("[approve] allow %s (%s)? [y/n/always]: ", call.Name, summary)
+		}
+		if s.ui != nil {
+			s.ui.PauseForApproval()
+			defer s.ui.ResumeAfterApproval()
 		}
 		if isTTY && s.lineEd != nil {
 			fmt.Fprintln(s.cfg.ErrOut)

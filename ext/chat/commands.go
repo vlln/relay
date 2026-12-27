@@ -27,6 +27,7 @@ func printHelp(out io.Writer, color bool) {
 		{"/resume [#|name]", "list sessions or switch to a saved session"},
 		{"/tree", "show branches and recent entries with HEAD"},
 		{"/checkout <id|root>", "move HEAD without copying history"},
+		{"/verbose", "toggle full raw tool output vs. folded summary"},
 		{"/skill:<name> [msg]", "explicitly invoke a skill (.agents/skills or .relay/skills)"},
 		{"/quit, /exit", "exit relay chat"},
 	}
@@ -58,6 +59,18 @@ func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 		}
 	case "/tree":
 		printSessionTreeStyled(s.cfg.Out, s.cfg.SessionDir, useANSIColor(s.isTTY))
+	case "/verbose":
+		if s.ui == nil {
+			fmt.Fprintln(s.cfg.Out, "[chat] verbose tool output: always on (non-TTY)")
+		} else {
+			next := !s.ui.Verbose()
+			s.ui.SetVerbose(next)
+			if next {
+				fmt.Fprintln(s.cfg.Out, "[chat] verbose tool output: on")
+			} else {
+				fmt.Fprintln(s.cfg.Out, "[chat] verbose tool output: off (folded)")
+			}
+		}
 	default:
 		return false, nil
 	}
