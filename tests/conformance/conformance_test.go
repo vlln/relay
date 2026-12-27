@@ -673,16 +673,15 @@ func TestBuildDeterminismAndChatCLI(t *testing.T) {
 		t.Fatalf("non-deterministic build fingerprint: %v vs %v", r1, r2)
 	}
 
-	// Drive `relay chat` end-to-end with /fork and /quit.
+	// Drive `relay chat` end-to-end with /thinking (live session fork) and /quit.
 	sess1 := filepath.Join(tmp, "chat-s1")
-	sess2 := filepath.Join(tmp, "chat-s2")
-	chatCmd := exec.Command(relayBin, "chat", "--profile", out1, "--session", sess1)
-	chatCmd.Stdin = strings.NewReader(fmt.Sprintf("hello\n/fork %s %s\nhello again\n/quit\n", out2, sess2))
+	chatCmd := exec.Command(relayBin, "chat", "--profile", out1, "--session", sess1, "--cwd", tmp)
+	chatCmd.Stdin = strings.NewReader("hello\n/thinking medium\nhello again\n/quit\n")
 	chatOut, err := chatCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("relay chat failed: %v\n%s", err, string(chatOut))
 	}
-	if !strings.Contains(string(chatOut), "reply-one") || !strings.Contains(string(chatOut), "[forked]") || !strings.Contains(string(chatOut), "reply-two") {
+	if !strings.Contains(string(chatOut), "reply-one") || !strings.Contains(string(chatOut), "[thinking] level=medium") || !strings.Contains(string(chatOut), "reply-two") {
 		t.Fatalf("unexpected chat output: %s", string(chatOut))
 	}
 }
