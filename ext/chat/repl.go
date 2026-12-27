@@ -211,6 +211,9 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 		if s.ui != nil {
 			s.ui.ResumeFromInput()
 		}
+		if lineEd != nil && lineEd.consumeSteerAfterDone() {
+			s.printSubmittedUserLine(line)
+		}
 		if strings.HasPrefix(line, "/skill:") {
 			expanded, err := compiler.ExpandSkillCommand(s.cfg.WorkDir, "", line)
 			if err != nil {
@@ -253,11 +256,16 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 				err := s.runPrompt(promptLine, settle)
 				settle()
 				if err != nil && s.runCtx.Err() == nil {
-					fmt.Fprintf(s.cfg.ErrOut, "[chat] turn failed: %v\n", err)
+					if s.ui != nil {
+						printNotice(s.cfg.ErrOut, "✗", ansiRed, "turn failed", err.Error())
+					} else {
+						fmt.Fprintf(s.cfg.ErrOut, "[chat] turn failed: %v\n", err)
+					}
 				}
 				s.advanceTurnNum()
 				if s.runCtx.Err() == nil {
 					if lineEd != nil {
+						lineEd.notifyTurnFinished()
 						lineEd.setPromptAndFooter(s.promptLabel(useANSIColor(isTTY)), s.footerLabel())
 					} else {
 						fmt.Fprint(s.cfg.Out, s.promptLabel(useANSIColor(isTTY)))

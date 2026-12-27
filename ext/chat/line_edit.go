@@ -8,35 +8,45 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
+const maxInlinePasteLines = 8
+
+type pastedChunk struct {
+	token string
+	text  string
+}
+
 // lineEditor is a self-contained raw-mode line editor. It owns display width and
-// redraws the whole input block on every edit, avoiding the OS canonical tty
-// driver's byte/column blind spots with wide (CJK) characters.
+// redraws the whole input block on every edit, supporting wide (CJK) characters,
+// multiline input (\ + Enter, Shift/Option+Enter, multiline bracketed paste),
+// mid-turn steer buffering, and a borderless completion dropdown.
 type lineEditor struct {
 	in      *bufio.Reader
 	out     io.Writer
 	rawFile *os.File
 	widthFn func() int
 
-	mu                sync.Mutex
-	active            bool
-	prompt            string
-	promptW           int
-	footer            string
-	defaultInputStyle string
-	curInputStyle     string
-	steerPrompt       string
-	steerStyle        string
-	steering          bool
-	onSteerStart      func()
-	onSteerCancel     func()
-	buf               []rune
-	pos               int
-	lastCursorRow     int
-	lastBlockRows     int
+	mu                    sync.Mutex
+	active                bool
+	prompt                string
+	promptW               int
+	footer                string
+	defaultInputStyle     string
+	curInputStyle         string
+	steerPrompt           string
+	steerStyle            string
+	steering              bool
+	steerTurnDone         bool
+	lastWasSteerAfterDone bool
+	onSteerStart          func()
+	onSteerCancel         func()
+	buf                   []rune
+	pos                   int
+	pasted                []pastedChunk
+	lastCursorRow         int
+	lastBlockRows         int
 
 	completer  lineCompleter
 	compActive bool
@@ -44,8 +54,9 @@ type lineEditor struct {
 	compEnd    int
 	compCands  []string
 	compLabels []string
+	compDescs  []string
 	compIdx    int
-	compHint   string
+	compLines  []string
 
 	history   []string
 	histIdx   int
@@ -58,6 +69,7 @@ func newLineEditor(in io.Reader, out io.Writer, widthFn func() int) *lineEditor 
 		out:           out,
 		widthFn:       widthFn,
 		lastBlockRows: 1,
+		compIdx:       -1,
 	}
 	if f, ok := in.(*os.File); ok {
 		e.rawFile = f
@@ -88,12 +100,105 @@ func (e *lineEditor) setCompleter(c lineCompleter) {
 	e.mu.Unlock()
 }
 
+func (e *lineEditor) setInputStyle(style string) {
+	e.mu.Lock()
+	e.defaultInputStyle = style
+	e.mu.Unlock()
+}
+
+func (e *lineEditor) setSteerHooks(prompt, style string, onStart, onCancel func()) {
+	e.mu.Lock()
+	e.steerPrompt = prompt
+	e.steerStyle = style
+	e.onSteerStart = onStart
+	e.onSteerCancel = onCancel
+	e.mu.Unlock()
+}
+
+// notifyTurnFinished updates the steer footer when the active turn completes
+// while the user is still composing a mid-turn steer message.
+func (e *lineEditor) notifyTurnFinished() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.steering {
+		return
+	}
+	e.steerTurnDone = true
+	e.footer = ansiDim + "turn finished · Enter send next · Esc view reply" + ansiReset
+	if e.active {
+		_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+	}
+}
+
+// consumeSteerAfterDone reports whether the last submitted line was composed in
+// steer mode after the background turn had already finished.
+func (e *lineEditor) consumeSteerAfterDone() bool {
+	e.mu.Lock()
+	v := e.lastWasSteerAfterDone
+	e.lastWasSteerAfterDone = false
+	e.mu.Unlock()
+	return v
+}
+
+func (e *lineEditor) maybeEnterSteer() {
+	e.mu.Lock()
+	if e.prompt != "" || e.steering || e.steerPrompt == "" {
+		e.mu.Unlock()
+		return
+	}
+	onStart := e.onSteerStart
+	e.mu.Unlock()
+	if onStart != nil {
+		onStart()
+	}
+	e.mu.Lock()
+	if e.prompt == "" && !e.steering && e.steerPrompt != "" {
+		e.steering = true
+		e.steerTurnDone = false
+		e.prompt = e.steerPrompt
+		e.promptW = visibleStringWidth(e.steerPrompt)
+		e.curInputStyle = e.steerStyle
+		e.footer = ansiDim + "steer · Enter send · Esc cancel" + ansiReset
+		e.lastCursorRow = 0
+		e.lastBlockRows = 1
+	}
+	e.mu.Unlock()
+}
+
+func (e *lineEditor) cancelSteer() {
+	e.mu.Lock()
+	if !e.steering {
+		e.mu.Unlock()
+		return
+	}
+	clr := e.renderClearBlockLocked()
+	e.clearCompletionLocked()
+	e.buf = nil
+	e.pos = 0
+	e.pasted = nil
+	e.prompt = ""
+	e.promptW = 0
+	e.footer = ""
+	e.curInputStyle = ""
+	e.steering = false
+	e.steerTurnDone = false
+	e.lastCursorRow = 0
+	e.lastBlockRows = 1
+	onCancel := e.onSteerCancel
+	_, _ = io.WriteString(e.out, clr)
+	e.mu.Unlock()
+	if onCancel != nil {
+		onCancel()
+	}
+}
+
 func (e *lineEditor) clearCompletionLocked() {
 	e.compActive = false
 	e.compCands = nil
 	e.compLabels = nil
+	e.compDescs = nil
 	e.compIdx = -1
-	e.compHint = ""
+	e.compLines = nil
 }
 
 func (e *lineEditor) replaceRangeLocked(start, end int, rep string) {
@@ -104,25 +209,92 @@ func (e *lineEditor) replaceRangeLocked(start, end int, rep string) {
 	e.pos = start + len(rs)
 }
 
+func (e *lineEditor) termWidth() int {
+	w := e.widthFn()
+	if w < 20 {
+		return 80
+	}
+	return w
+}
+
+// refreshAutoCompletionLocked opens or filters the vertical completion dropdown
+// live when typing `/...`, `/skill:...`, `/thinking ...`, `/checkout ...`, or `@...`.
+func (e *lineEditor) refreshAutoCompletionLocked() {
+	if e.completer == nil || e.steering || e.prompt == "" || e.pos != len(e.buf) {
+		e.clearCompletionLocked()
+		return
+	}
+	// Only auto-open when the current token looks like a slash command, known arg, or @path.
+	start := e.pos
+	for start > 0 && !isWordSpace(e.buf[start-1]) {
+		start--
+	}
+	tok := string(e.buf[start:e.pos])
+	before := strings.TrimSpace(string(e.buf[:start]))
+	shouldOpen := (before == "" && strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, "//")) ||
+		strings.HasPrefix(tok, "@") ||
+		before == "/thinking" ||
+		before == "/checkout"
+	if !shouldOpen {
+		e.clearCompletionLocked()
+		return
+	}
+	res := e.completer(e.buf, e.pos)
+	if len(res.Candidates) == 0 {
+		e.clearCompletionLocked()
+		return
+	}
+	// Hide dropdown once the user has typed the exact single command.
+	if len(res.Candidates) == 1 && strings.TrimSpace(res.Candidates[0]) == tok {
+		e.clearCompletionLocked()
+		return
+	}
+	labels := res.Labels
+	if len(labels) != len(res.Candidates) {
+		labels = res.Candidates
+	}
+	e.compActive = true
+	e.compStart = res.Start
+	e.compEnd = res.End
+	e.compCands = res.Candidates
+	e.compLabels = labels
+	e.compDescs = res.Descriptions
+	e.compIdx = -1
+	e.compLines = formatCompletionMenu(labels, res.Descriptions, -1, e.termWidth()-1)
+}
+
+func (e *lineEditor) stepCompletionLocked(delta int) bool {
+	if !e.compActive || len(e.compCands) == 0 {
+		return false
+	}
+	n := len(e.compCands)
+	if e.compIdx < 0 {
+		if delta > 0 {
+			e.compIdx = 0
+		} else {
+			e.compIdx = n - 1
+		}
+	} else {
+		e.compIdx = (e.compIdx + delta + n) % n
+	}
+	e.compLines = formatCompletionMenu(e.compLabels, e.compDescs, e.compIdx, e.termWidth()-1)
+	return true
+}
+
 func (e *lineEditor) handleTabLocked() bool {
 	if e.completer == nil {
 		return false
 	}
-	w := e.widthFn()
-	if w < 20 {
-		w = 80
-	}
+	w := e.termWidth()
 	if e.compActive && len(e.compCands) > 1 && e.compStart >= 0 && e.compEnd <= len(e.buf) && e.pos == e.compEnd {
-		e.compIdx = (e.compIdx + 1) % len(e.compCands)
-		cand := e.compCands[e.compIdx]
-		e.replaceRangeLocked(e.compStart, e.compEnd, cand)
+		e.stepCompletionLocked(1)
+		e.replaceRangeLocked(e.compStart, e.compEnd, e.compCands[e.compIdx])
 		e.compEnd = e.pos
-		e.compHint = formatCompletionBar(e.compLabels, e.compIdx, w-1)
 		return true
 	}
 	res := e.completer(e.buf, e.pos)
 	if len(res.Candidates) == 0 {
-		if e.compActive || e.compHint != "" {
+		if e.compActive || len(e.compLines) > 0 {
 			e.clearCompletionLocked()
 			return true
 		}
@@ -143,56 +315,19 @@ func (e *lineEditor) handleTabLocked() bool {
 	e.compStart = res.Start
 	e.compCands = res.Candidates
 	e.compLabels = labels
+	e.compDescs = res.Descriptions
 	if len(lcp) > len(orig) {
 		e.replaceRangeLocked(res.Start, res.End, lcp)
 		e.compEnd = e.pos
 		e.compIdx = -1
-		e.compHint = formatCompletionBar(labels, -1, w-1)
+		e.compLines = formatCompletionMenu(labels, res.Descriptions, -1, w-1)
 		return true
 	}
 	e.compIdx = 0
 	e.replaceRangeLocked(res.Start, res.End, res.Candidates[0])
 	e.compEnd = e.pos
-	e.compHint = formatCompletionBar(labels, 0, w-1)
+	e.compLines = formatCompletionMenu(labels, res.Descriptions, 0, w-1)
 	return true
-}
-
-func (e *lineEditor) setInputStyle(style string) {
-	e.mu.Lock()
-	e.defaultInputStyle = style
-	e.mu.Unlock()
-}
-
-func (e *lineEditor) setSteerHooks(prompt, style string, onStart, onCancel func()) {
-	e.mu.Lock()
-	e.steerPrompt = prompt
-	e.steerStyle = style
-	e.onSteerStart = onStart
-	e.onSteerCancel = onCancel
-	e.mu.Unlock()
-}
-
-func (e *lineEditor) maybeEnterSteer() {
-	e.mu.Lock()
-	if e.prompt != "" || e.steering || e.steerPrompt == "" {
-		e.mu.Unlock()
-		return
-	}
-	onStart := e.onSteerStart
-	e.mu.Unlock()
-	if onStart != nil {
-		onStart()
-	}
-	e.mu.Lock()
-	if e.prompt == "" && !e.steering && e.steerPrompt != "" {
-		e.steering = true
-		e.prompt = e.steerPrompt
-		e.promptW = visibleStringWidth(e.steerPrompt)
-		e.curInputStyle = e.steerStyle
-		e.lastCursorRow = 0
-		e.lastBlockRows = 1
-	}
-	e.mu.Unlock()
 }
 
 func (e *lineEditor) setPrompt(p string) {
@@ -242,10 +377,18 @@ func (e *lineEditor) setPromptAndFooter(p, f string) {
 	}
 }
 
+func (e *lineEditor) expandPastedLocked(line string) string {
+	for _, pc := range e.pasted {
+		line = strings.Replace(line, pc.token, pc.text, 1)
+	}
+	return line
+}
+
 func (e *lineEditor) readLine() (string, error) {
 	e.mu.Lock()
 	e.buf = nil
 	e.pos = 0
+	e.pasted = nil
 	e.lastCursorRow = 0
 	e.lastBlockRows = 1
 	e.histIdx = len(e.history)
@@ -270,44 +413,87 @@ func (e *lineEditor) readLine() (string, error) {
 
 		switch b {
 		case '\r', '\n':
-			// Collapse CRLF into a single line submission without blocking.
+			// Collapse CRLF into a single key event without blocking.
 			if b == '\r' && e.in.Buffered() > 0 {
 				if next, perr := e.in.Peek(1); perr == nil && len(next) == 1 && next[0] == '\n' {
 					_, _ = e.in.ReadByte()
 				}
 			}
 			e.mu.Lock()
-			line := string(e.buf)
+			// 1. If a completion item is highlighted, apply it first.
+			if e.compActive && e.compIdx >= 0 && e.compIdx < len(e.compCands) && e.compStart >= 0 && e.compEnd <= len(e.buf) {
+				cand := e.compCands[e.compIdx]
+				e.replaceRangeLocked(e.compStart, e.compEnd, cand)
+				e.clearCompletionLocked()
+				if strings.HasSuffix(cand, " ") || strings.HasSuffix(cand, "/") {
+					e.refreshAutoCompletionLocked()
+					_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+					e.mu.Unlock()
+					continue
+				}
+				// No-arg command selected: redraw applied command before submitting.
+				_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+			}
+			// 2. Trailing backslash + Enter inserts a newline for multiline input.
+			if e.pos > 0 && e.buf[e.pos-1] == '\\' {
+				e.clearCompletionLocked()
+				e.buf[e.pos-1] = '\n'
+				_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+				e.mu.Unlock()
+				continue
+			}
+			// 3. Submit line.
+			line := e.expandPastedLocked(string(e.buf))
 			e.addHistory(line)
-			// Suppress drawing a next prompt until REPL sets it via setPrompt;
-			// slash output and model streaming must own the rows that follow.
+			steerAfterDone := e.steering && e.steerTurnDone
+			e.lastWasSteerAfterDone = steerAfterDone
 			hadPromptOrBuf := e.prompt != "" || len(e.buf) > 0
-			hadFooter := (e.footer != "" || e.compHint != "") && e.lastBlockRows > 1
-			footerRow := e.lastBlockRows - 1
+			lastRow, lastCol := layoutCellPos(e.promptW, e.buf, e.termWidth())
+			if lastCol >= e.termWidth() {
+				lastRow++
+			}
+			belowRows := e.lastBlockRows - 1 - lastRow
 			curRow := e.lastCursorRow
+			clrAll := ""
+			if steerAfterDone {
+				clrAll = e.renderClearBlockLocked()
+			}
 			e.clearCompletionLocked()
 			e.buf = nil
 			e.pos = 0
+			e.pasted = nil
 			e.prompt = ""
 			e.promptW = 0
 			e.footer = ""
 			e.curInputStyle = ""
 			e.steering = false
+			e.steerTurnDone = false
 			e.lastCursorRow = 0
 			e.lastBlockRows = 1
-			if hadFooter {
-				// Erase the blank gap + transient footer row below the submitted input so scrollback stays clean.
+			if steerAfterDone {
+				// Clear steer input so REPL can flush the finished reply first, then print as normal turn.
+				_, _ = io.WriteString(e.out, clrAll)
+			} else if belowRows > 0 {
+				// Erase all transient rows below the submitted input (blank gap + footer or dropdown).
 				var clr strings.Builder
-				if footerRow > curRow {
-					fmt.Fprintf(&clr, "\x1b[%dB", footerRow-curRow)
+				if lastRow > curRow {
+					fmt.Fprintf(&clr, "\x1b[%dB", lastRow-curRow)
 				}
-				clr.WriteString("\r\x1b[2K")
-				if footerRow > curRow+1 {
-					clr.WriteString("\x1b[1A\r\x1b[2K")
+				for i := 0; i < belowRows; i++ {
+					clr.WriteString("\r\n\x1b[2K")
 				}
+				if belowRows > 1 {
+					fmt.Fprintf(&clr, "\x1b[%dA", belowRows-1)
+				}
+				clr.WriteByte('\r')
 				_, _ = io.WriteString(e.out, clr.String())
 			} else if hadPromptOrBuf {
-				_, _ = io.WriteString(e.out, "\r\n")
+				var tail strings.Builder
+				if lastRow > curRow {
+					fmt.Fprintf(&tail, "\x1b[%dB", lastRow-curRow)
+				}
+				tail.WriteString("\r\n")
+				_, _ = io.WriteString(e.out, tail.String())
 			}
 			e.mu.Unlock()
 			return line, nil
@@ -324,23 +510,35 @@ func (e *lineEditor) readLine() (string, error) {
 			e.clearCompletionLocked()
 			e.buf = nil
 			e.pos = 0
+			e.pasted = nil
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 			e.mu.Unlock()
 
 		case 0x7f, 0x08: // Backspace
 			e.mu.Lock()
-			e.clearCompletionLocked()
+			if e.steering && len(e.buf) == 0 {
+				e.mu.Unlock()
+				e.cancelSteer()
+				continue
+			}
 			if e.pos > 0 {
 				e.buf = append(e.buf[:e.pos-1], e.buf[e.pos:]...)
 				e.pos--
 			}
+			e.refreshAutoCompletionLocked()
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 			e.mu.Unlock()
 
-		case 0x15: // Ctrl+U: kill to start of line
+		case 0x15: // Ctrl+U: kill to start of line (or exit empty steer)
 			e.mu.Lock()
+			if e.steering && len(e.buf) == 0 {
+				e.mu.Unlock()
+				e.cancelSteer()
+				continue
+			}
 			e.buf = append([]rune(nil), e.buf[e.pos:]...)
 			e.pos = 0
+			e.refreshAutoCompletionLocked()
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 			e.mu.Unlock()
 
@@ -355,6 +553,7 @@ func (e *lineEditor) readLine() (string, error) {
 			}
 			e.buf = append(e.buf[:start], e.buf[e.pos:]...)
 			e.pos = start
+			e.refreshAutoCompletionLocked()
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 			e.mu.Unlock()
 
@@ -389,31 +588,19 @@ func (e *lineEditor) readLine() (string, error) {
 		case 0x04: // Ctrl+D: EOF on empty line, delete-under-cursor otherwise
 			e.mu.Lock()
 			if len(e.buf) == 0 {
-				hadFooter := e.footer != "" && e.lastBlockRows > 1
-				footerRow := e.lastBlockRows - 1
-				curRow := e.lastCursorRow
+				clr := e.renderClearBlockLocked()
 				e.footer = ""
+				e.clearCompletionLocked()
 				e.lastCursorRow = 0
 				e.lastBlockRows = 1
 				e.mu.Unlock()
-				if hadFooter {
-					var clr strings.Builder
-					if footerRow > curRow {
-						fmt.Fprintf(&clr, "\x1b[%dB", footerRow-curRow)
-					}
-					clr.WriteString("\r\x1b[2K")
-					if footerRow > curRow+1 {
-						clr.WriteString("\x1b[1A\r\x1b[2K")
-					}
-					_, _ = io.WriteString(e.out, clr.String())
-				} else {
-					_, _ = io.WriteString(e.out, "\r\n")
-				}
+				_, _ = io.WriteString(e.out, clr)
 				return "", io.EOF
 			}
 			if e.pos < len(e.buf) {
 				e.buf = append(e.buf[:e.pos], e.buf[e.pos+1:]...)
 			}
+			e.refreshAutoCompletionLocked()
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 			e.mu.Unlock()
 
@@ -444,8 +631,8 @@ func (e *lineEditor) readLine() (string, error) {
 			}
 			e.maybeEnterSteer()
 			e.mu.Lock()
-			e.clearCompletionLocked()
 			e.insertRunesLocked([]rune{r})
+			e.refreshAutoCompletionLocked()
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 			e.mu.Unlock()
 		}
@@ -475,31 +662,26 @@ func (e *lineEditor) readSeqByte(timeout time.Duration) (byte, error) {
 func (e *lineEditor) handleEscape() {
 	next, err := e.readSeqByte(35 * time.Millisecond)
 	if err != nil {
-		// Bare ESC: cancel active mid-turn steer (resuming buffered stream) or dismiss completion bar.
+		// Bare ESC: cancel active mid-turn steer or dismiss completion dropdown.
 		e.mu.Lock()
-		if e.steering {
-			clr := e.renderClearBlockLocked()
-			e.clearCompletionLocked()
-			e.buf = nil
-			e.pos = 0
-			e.prompt = ""
-			e.promptW = 0
-			e.curInputStyle = ""
-			e.steering = false
-			e.lastCursorRow = 0
-			e.lastBlockRows = 1
-			onCancel := e.onSteerCancel
-			_, _ = io.WriteString(e.out, clr)
-			e.mu.Unlock()
-			if onCancel != nil {
-				onCancel()
-			}
-			return
-		}
-		if e.compActive || e.compHint != "" {
+		isSteering := e.steering
+		hasComp := e.compActive || len(e.compLines) > 0
+		if !isSteering && hasComp {
 			e.clearCompletionLocked()
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 		}
+		e.mu.Unlock()
+		if isSteering {
+			e.cancelSteer()
+		}
+		return
+	}
+	if next == '\r' || next == '\n' { // Option+Enter / Alt+Enter: insert newline
+		e.maybeEnterSteer()
+		e.mu.Lock()
+		e.clearCompletionLocked()
+		e.insertRunesLocked([]rune{'\n'})
+		_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 		e.mu.Unlock()
 		return
 	}
@@ -528,41 +710,37 @@ func (e *lineEditor) handleEscape() {
 		params.WriteByte(c)
 	}
 	p := params.String()
+	// Shift+Enter (CSI u: \x1b[13;2u, xterm modifyOtherKeys: \x1b[27;2;13~)
+	if (fin == 'u' && p == "13;2") || (fin == '~' && p == "27;2;13") {
+		e.maybeEnterSteer()
+		e.mu.Lock()
+		e.clearCompletionLocked()
+		e.insertRunesLocked([]rune{'\n'})
+		_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+		e.mu.Unlock()
+		return
+	}
 	if p == "200" && fin == '~' { // bracketed paste
 		pasted := e.readBracketedPaste()
 		if len(pasted) > 0 {
 			e.maybeEnterSteer()
 		}
 		e.mu.Lock()
-		e.insertRunesLocked(pasted)
+		e.clearCompletionLocked()
+		text := string(pasted)
+		lineCount := strings.Count(text, "\n") + 1
+		if lineCount > maxInlinePasteLines {
+			tok := fmt.Sprintf("[pasted %d lines]", lineCount)
+			e.pasted = append(e.pasted, pastedChunk{token: tok, text: text})
+			e.insertRunesLocked([]rune(tok))
+		} else {
+			e.insertRunesLocked(pasted)
+		}
 		_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 		e.mu.Unlock()
 		return
 	}
 	e.applyCSIFinal(fin, p)
-}
-
-func (e *lineEditor) renderClearBlockLocked() string {
-	oldRows := e.lastBlockRows
-	if oldRows < 1 {
-		oldRows = 1
-	}
-	var b strings.Builder
-	b.WriteByte('\r')
-	if e.lastCursorRow > 0 {
-		fmt.Fprintf(&b, "\x1b[%dA", e.lastCursorRow)
-	}
-	for i := 0; i < oldRows; i++ {
-		b.WriteString("\x1b[2K")
-		if i < oldRows-1 {
-			b.WriteString("\x1b[B")
-		}
-	}
-	if oldRows > 1 {
-		fmt.Fprintf(&b, "\x1b[%dA", oldRows-1)
-	}
-	b.WriteByte('\r')
-	return b.String()
 }
 
 func (e *lineEditor) readBracketedPaste() []rune {
@@ -587,20 +765,20 @@ func (e *lineEditor) readBracketedPaste() []rune {
 			matched = 0
 		}
 	}
-	// Convert pasted line breaks to single spaces (CRLF must not become two spaces).
+	// Preserve real line breaks (normalizing CRLF and CR to LF).
 	var out []rune
 	prevCR := false
 	for len(raw) > 0 {
 		r, size := utf8.DecodeRune(raw)
 		raw = raw[size:]
 		if r == '\r' {
-			out = append(out, ' ')
+			out = append(out, '\n')
 			prevCR = true
 			continue
 		}
 		if r == '\n' {
 			if !prevCR {
-				out = append(out, ' ')
+				out = append(out, '\n')
 			}
 			prevCR = false
 			continue
@@ -616,6 +794,19 @@ func (e *lineEditor) readBracketedPaste() []rune {
 func (e *lineEditor) applyCSIFinal(fin byte, params string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// When completion dropdown is active, Up/Down navigate the menu.
+	if e.compActive && len(e.compCands) > 0 {
+		if fin == 'A' {
+			e.stepCompletionLocked(-1)
+			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+			return
+		}
+		if fin == 'B' {
+			e.stepCompletionLocked(1)
+			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+			return
+		}
+	}
 	e.clearCompletionLocked()
 	switch {
 	case fin == 'A': // Up: previous history
@@ -659,21 +850,37 @@ func (e *lineEditor) applyCSIFinal(fin byte, params string) {
 	_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 }
 
-func (e *lineEditor) renderRedrawLocked() string {
-	w := e.widthFn()
-	if w < 20 {
-		w = 80
+func (e *lineEditor) renderClearBlockLocked() string {
+	oldRows := e.lastBlockRows
+	if oldRows < 1 {
+		oldRows = 1
 	}
+	var b strings.Builder
+	b.WriteByte('\r')
+	if e.lastCursorRow > 0 {
+		fmt.Fprintf(&b, "\x1b[%dA", e.lastCursorRow)
+	}
+	for i := 0; i < oldRows; i++ {
+		b.WriteString("\x1b[2K")
+		if i < oldRows-1 {
+			b.WriteString("\x1b[B")
+		}
+	}
+	if oldRows > 1 {
+		fmt.Fprintf(&b, "\x1b[%dA", oldRows-1)
+	}
+	b.WriteByte('\r')
+	return b.String()
+}
+
+func (e *lineEditor) renderRedrawLocked() string {
+	w := e.termWidth()
 	curRow, curCol := layoutCellPos(e.promptW, e.buf[:e.pos], w)
 	lastRow, lastCol := layoutCellPos(e.promptW, e.buf, w)
-	// When cursor lands on an exact width boundary (curCol == w), logical cursor is on next row col 0.
 	if curCol >= w {
 		curRow++
 		curCol = 0
 	}
-	// VT100/xterm deferred wrap (xenl): after writing exactly w columns, the terminal stays on
-	// lastRow until another character is emitted. Emit " \r\x1b[K" to force a clean wrap to
-	// (lastRow+1, 0) without leaving a trailing space.
 	exactWrap := lastCol >= w
 	if exactWrap {
 		lastRow++
@@ -691,7 +898,7 @@ func (e *lineEditor) renderRedrawLocked() string {
 	if e.lastCursorRow > 0 {
 		fmt.Fprintf(&b, "\x1b[%dA", e.lastCursorRow)
 	}
-	// 2. Erase all previously occupied rows using non-scrolling CUD/CUP.
+	// 2. Erase all previously occupied rows.
 	for i := 0; i < oldRows; i++ {
 		b.WriteString("\x1b[2K")
 		if i < oldRows-1 {
@@ -702,34 +909,45 @@ func (e *lineEditor) renderRedrawLocked() string {
 		fmt.Fprintf(&b, "\x1b[%dA", oldRows-1)
 	}
 	b.WriteByte('\r')
-	// 3. Draw fresh prompt and buffer.
-	b.WriteString(e.prompt)
-	if e.curInputStyle != "" {
-		b.WriteString(e.curInputStyle)
-	}
-	b.WriteString(string(e.buf))
-	if e.curInputStyle != "" {
-		if !exactWrap {
-			b.WriteString("\x1b[K")
+	// 3. Draw fresh prompt and multiline buffer with full-row slate highlight when styled.
+	contPad := strings.Repeat(" ", multilineContIndent)
+	lines := strings.Split(string(e.buf), "\n")
+	for i, ln := range lines {
+		if i == 0 {
+			b.WriteString(e.prompt)
+			if e.curInputStyle != "" {
+				b.WriteString(e.curInputStyle)
+			}
+		} else {
+			b.WriteString("\r\n")
+			if e.curInputStyle != "" {
+				b.WriteString(e.curInputStyle)
+			}
+			b.WriteString(contPad)
 		}
-		b.WriteString(ansiReset)
+		b.WriteString(ln)
+		if e.curInputStyle != "" {
+			if !(i == len(lines)-1 && exactWrap) {
+				b.WriteString("\x1b[K")
+			}
+			b.WriteString(ansiReset)
+		}
 	}
 	if exactWrap {
 		b.WriteString(" \r\x1b[K")
 	}
+
 	drawnLastRow := lastRow
-	if e.compHint != "" {
-		hVis := visibleStringWidth(e.compHint)
-		if hVis < w {
-			b.WriteString("\r\n\r\n")
-			b.WriteString(e.compHint)
-			drawnLastRow = lastRow + 2
-			newRows = lastRow + 3
+	if len(e.compLines) > 0 {
+		for _, cl := range e.compLines {
+			b.WriteString("\r\n")
+			b.WriteString(cl)
+			drawnLastRow++
 		}
+		newRows = drawnLastRow + 1
 	} else if e.footer != "" {
 		fVis := visibleStringWidth(e.footer)
 		if fVis < w {
-			// Leave 1 blank breathing row between the input line and the bottom HUD.
 			b.WriteString("\r\n\r\n")
 			if pad := w - 1 - fVis; pad > 0 {
 				b.WriteString(strings.Repeat(" ", pad))
@@ -753,94 +971,4 @@ func (e *lineEditor) renderRedrawLocked() string {
 	e.lastCursorRow = curRow
 	e.lastBlockRows = newRows
 	return b.String()
-}
-
-// layoutCellPos simulates terminal cell wrapping for promptW + rs on a terminal of width w.
-// A wide rune (width 2) starting at col == w-1 wraps to the next row before drawing.
-// Returning col == w represents VT100 deferred-wrap state at the right margin of row.
-func layoutCellPos(promptW int, rs []rune, w int) (row, col int) {
-	row = promptW / w
-	col = promptW % w
-	for _, r := range rs {
-		rw := runeDisplayWidth(r)
-		if rw == 0 {
-			continue
-		}
-		if col >= w || col+rw > w {
-			row++
-			col = 0
-		}
-		col += rw
-	}
-	return row, col
-}
-
-func isWordSpace(r rune) bool { return unicode.IsSpace(r) }
-
-func runesDisplayWidth(rs []rune) int {
-	w := 0
-	for _, r := range rs {
-		w += runeDisplayWidth(r)
-	}
-	return w
-}
-
-func visibleStringWidth(s string) int {
-	rs := []rune(s)
-	w := 0
-	for i := 0; i < len(rs); i++ {
-		if rs[i] == 0x1b && i+1 < len(rs) {
-			if rs[i+1] == '[' { // CSI ... final byte
-				j := i + 2
-				for j < len(rs) && !(rs[j] >= 0x40 && rs[j] <= 0x7e) {
-					j++
-				}
-				if j < len(rs) {
-					i = j
-					continue
-				}
-			} else if rs[i+1] == ']' { // OSC ... BEL or ST
-				j := i + 2
-				for j < len(rs) {
-					if rs[j] == 0x07 {
-						break
-					}
-					if rs[j] == 0x1b && j+1 < len(rs) && rs[j+1] == '\\' {
-						j++
-						break
-					}
-					j++
-				}
-				i = j
-				continue
-			}
-		}
-		w += runeDisplayWidth(rs[i])
-	}
-	return w
-}
-
-// runeDisplayWidth approximates terminal cell width (wcwidth): combining marks 0,
-// East Asian wide/fullwidth and common emoji 2, everything else 1.
-func runeDisplayWidth(r rune) int {
-	if r == 0 || r < 0x20 || (r >= 0x7f && r < 0xa0) {
-		return 0
-	}
-	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-		return 0
-	}
-	if r >= 0x1100 && (r <= 0x115f ||
-		r == 0x2329 || r == 0x232a ||
-		(r >= 0x2e80 && r <= 0xa4cf && r != 0x303f) ||
-		(r >= 0xac00 && r <= 0xd7a3) ||
-		(r >= 0xf900 && r <= 0xfaff) ||
-		(r >= 0xfe10 && r <= 0xfe19) ||
-		(r >= 0xfe30 && r <= 0xfe6f) ||
-		(r >= 0xff00 && r <= 0xff60) ||
-		(r >= 0xffe0 && r <= 0xffe6) ||
-		(r >= 0x1f300 && r <= 0x1faff) ||
-		(r >= 0x20000 && r <= 0x3fffd)) {
-		return 2
-	}
-	return 1
 }

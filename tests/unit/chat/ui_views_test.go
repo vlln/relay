@@ -86,6 +86,17 @@ func TestUIViewsFullTreePreservesFutureNodesAndForks(t *testing.T) {
 	if !strings.Contains(forkPlain, "b001") || !strings.Contains(forkPlain, "forked branch prompt") || !strings.Contains(forkPlain, "second question") {
 		t.Fatalf("expected both main and b001 branches in full tree, got:\n%s", forkPlain)
 	}
+	// Fork branch name must appear once on the connector line (├─ ● b001), not duplicated on the next line.
+	bodyLines := strings.Split(strings.TrimRight(forkPlain, "\n"), "\n")[1:]
+	b001Lines := 0
+	for _, ln := range bodyLines {
+		if strings.Contains(ln, "b001") {
+			b001Lines++
+		}
+	}
+	if b001Lines != 1 {
+		t.Fatalf("expected b001 branch label once in tree body, got %d:\n%s", b001Lines, forkPlain)
+	}
 }
 
 func TestUIViewsPauseForInputBuffersAndFlushes(t *testing.T) {
@@ -127,5 +138,22 @@ func TestUIViewsPauseForInputBuffersAndFlushes(t *testing.T) {
 	}
 	if !strings.Contains(stripANSI(errOut.String()), "✓ bash echo ok") {
 		t.Fatalf("expected buffered tool summary flushed on resume, got %q", stripANSI(errOut.String()))
+	}
+}
+
+func TestUIViewsStartWaitingClearsOnFirstText(t *testing.T) {
+	var out, errOut bytes.Buffer
+	r := chat.NewTTYRenderer(&out, &errOut, func() int { return 80 })
+
+	r.StartWaiting()
+	r.WriteText("fast reply\n")
+	r.FlushText()
+	r.ClearLive()
+
+	if !strings.Contains(stripANSI(out.String()), "fast reply") {
+		t.Fatalf("expected fast reply text, got %q", stripANSI(out.String()))
+	}
+	if strings.Contains(stripANSI(errOut.String()), "waiting") {
+		t.Fatalf("expected no waiting flicker for sub-200ms response, got %q", stripANSI(errOut.String()))
 	}
 }

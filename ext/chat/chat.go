@@ -278,7 +278,7 @@ func RunChat(cfg ChatConfig) error {
 			lineEd = newLineEditor(cfg.In, cfg.Out, func() int {
 				return terminalColumns(os.Stdin.Fd())
 			})
-			lineEd.setCompleter(newChatCompleter(cfg.WorkDir))
+			lineEd.setCompleter(newChatCompleter(cfg.WorkDir, func() string { return s.cfg.SessionDir }))
 		} else {
 			s.restoreTTYFn = enableUTF8InputTermios(os.Stdin)
 		}
@@ -351,6 +351,9 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 	p := s.getProc()
 	if err := s.appendUserPrompt(p, line); err != nil {
 		return err
+	}
+	if s.ui != nil {
+		s.ui.StartWaiting()
 	}
 	s.reportStatus("working", "", "")
 	tctx, tcancel := context.WithCancel(s.runCtx)
@@ -448,6 +451,9 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 		OnAfterTools: func() {
 			s.applyCompactions(p, 200*time.Millisecond)
 			s.resetStreamState()
+			if s.ui != nil {
+				s.ui.StartWaiting()
+			}
 		},
 		OnBeforeEnd: func(end rpcclient.TurnEnd) {
 			if s.ui != nil {
@@ -592,6 +598,18 @@ func (s *chatSession) promptLabel(color bool) string {
 	}
 	tag := fmt.Sprintf("[%s@%s]", branch, leaf)
 	return styleANSI(color, "2", tag) + " " + styleANSI(color, "31", ">") + " "
+}
+
+func (s *chatSession) printSubmittedUserLine(line string) {
+	prompt := s.promptLabel(useANSIColor(s.isTTY))
+	contPad := strings.Repeat(" ", multilineContIndent)
+	for i, ln := range strings.Split(line, "\n") {
+		if i == 0 {
+			fmt.Fprintf(s.cfg.Out, "%s%s%s\x1b[K%s\n", prompt, ansiUserBg, ln, ansiReset)
+		} else {
+			fmt.Fprintf(s.cfg.Out, "%s%s%s\x1b[K%s\n", ansiUserBg, contPad, ln, ansiReset)
+		}
+	}
 }
 
 func (s *chatSession) footerLabel() string {

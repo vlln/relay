@@ -179,6 +179,13 @@ func (r *TTYRenderer) redrawLocked() {
 	elapsed := formatElapsed(time.Since(r.startedAt))
 
 	switch r.mode {
+	case "waiting":
+		if time.Since(r.startedAt) < 200*time.Millisecond {
+			return
+		}
+		line := clipCols(fmt.Sprintf("%s waiting · %s  (Ctrl-C to abort)", spin, elapsed), cols-1)
+		fmt.Fprintf(r.errOut, "%s%s%s", ansiDim, line, ansiReset)
+		r.liveActive = true
 	case "thinking":
 		if r.verbose {
 			return
@@ -214,6 +221,20 @@ func (r *TTYRenderer) redrawLocked() {
 		r.liveActive = true
 	}
 	r.lastDraw = time.Now()
+}
+
+// StartWaiting shows a quiet single-line waiting spinner after a 200ms grace period
+// while awaiting the model's first token (TTFT).
+func (r *TTYRenderer) StartWaiting() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.mode != "" {
+		return
+	}
+	r.mode = "waiting"
+	r.startedAt = time.Now()
+	r.spinIdx = 0
+	r.startTickerLocked()
 }
 
 // StartThinking begins the single-line live thinking indicator.
@@ -567,6 +588,11 @@ func (r *TTYRenderer) WriteText(chunk string) {
 		return
 	}
 	r.mu.Lock()
+	if r.mode == "waiting" {
+		r.stopTickerLocked()
+		r.clearLiveLocked()
+		r.mode = ""
+	}
 	needGap := r.needProseGap
 	r.needProseGap = false
 	r.mu.Unlock()

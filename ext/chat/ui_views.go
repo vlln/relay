@@ -249,11 +249,18 @@ func FormatFullTreeTTY(sessionDir string, cols int) string {
 		fmt.Fprintf(&b, "  %s●%s %sroot%s  %sHEAD%s\n", ansiHeadGreen, ansiReset, ansiDim, ansiReset, ansiHeadGreen, ansiReset)
 	}
 
-	var renderBranch func(branch, prefix string, isRoot bool)
-	renderBranch = func(branch, prefix string, isRoot bool) {
+	formatForkBranch := func(name string) string {
+		if name == activeBranch {
+			return ansiGreen + "● " + ansiCyan + name + ansiReset
+		}
+		return ansiDim + name + ansiReset
+	}
+	var renderBranch func(branch, prefix string, showHeader bool)
+	renderBranch = func(branch, prefix string, showHeader bool) {
 		ents := branchEntries[branch]
-		// Render branch header when there are multiple branches or non-main branch.
-		if !isRoot || len(hdr.Branches) > 1 {
+		// Render branch header only for root branches when multiple branches exist.
+		// Forked child branches already display their name on the parent's ├─ / └─ line.
+		if showHeader && len(hdr.Branches) > 1 {
 			mark := " "
 			nameStyle := ansiDim
 			if branch == activeBranch {
@@ -264,7 +271,7 @@ func FormatFullTreeTTY(sessionDir string, cols int) string {
 		}
 		// Render any branches forked at root of this branch (recID == "").
 		for _, child := range childrenByFork[forkKey{branch: branch, recID: ""}] {
-			fmt.Fprintf(&b, "%s  %s├─ %s%s\n", prefix, ansiDim, child, ansiReset)
+			fmt.Fprintf(&b, "%s  %s├─%s %s\n", prefix, ansiDim, ansiReset, formatForkBranch(child))
 			renderBranch(child, prefix+"  │ ", false)
 		}
 
@@ -335,7 +342,7 @@ func FormatFullTreeTTY(sessionDir string, cols int) string {
 					connector = "└─"
 					childPref = prefix + "    "
 				}
-				fmt.Fprintf(&b, "%s  %s%s %s%s\n", prefix, ansiDim, connector, child, ansiReset)
+				fmt.Fprintf(&b, "%s  %s%s%s %s\n", prefix, ansiDim, connector, ansiReset, formatForkBranch(child))
 				renderBranch(child, childPref, false)
 			}
 		}

@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -8,51 +9,61 @@ import (
 
 	"relay/ext/compiler"
 	"relay/ext/session"
+	"relay/ext/store"
 )
 
 // completionResult describes candidate replacements for the token range [Start, End)
 // (rune indices into lineEditor.buf).
 type completionResult struct {
-	Start      int
-	End        int
-	Candidates []string
-	// Display labels shown in the 1-line candidate strip (same length as Candidates, optional).
-	Labels []string
+	Start        int
+	End          int
+	Candidates   []string
+	Labels       []string
+	Descriptions []string
 }
 
 type lineCompleter func(buf []rune, pos int) completionResult
 
 var slashCompletionCommands = []struct {
-	cmd        string
-	addSpace   bool
+	cmd      string
+	addSpace bool
+	desc     string
 }{
-	{"/help", false},
-	{"/status", false},
-	{"/model", true},
-	{"/thinking", true},
-	{"/compact", true},
-	{"/new", false},
-	{"/resume", true},
-	{"/tree", false},
-	{"/checkout", true},
-	{"/verbose", false},
-	{"/skill:", false},
-	{"/quit", false},
-	{"/exit", false},
+	{"/help", false, "show commands"},
+	{"/status", false, "session, head, model, usage"},
+	{"/model", true, "show or switch model"},
+	{"/thinking", true, "set thinking level"},
+	{"/compact", true, "compact context"},
+	{"/new", false, "start a fresh session"},
+	{"/resume", true, "list or switch sessions"},
+	{"/tree", false, "show full branch tree"},
+	{"/checkout", true, "move HEAD to node or root"},
+	{"/verbose", false, "toggle raw tool output"},
+	{"/skill:", false, "invoke a skill"},
+	{"/quit", false, "exit relay chat"},
+	{"/exit", false, "exit relay chat"},
+}
+
+var thinkingLevelDescs = map[string]string{
+	"off":    "disable reasoning",
+	"low":    "brief reasoning",
+	"medium": "balanced reasoning",
+	"high":   "deep reasoning",
 }
 
 // CompleteLine returns completion candidates for the token at the end of line.
 func CompleteLine(workDir, line string) []string {
 	rs := []rune(line)
-	return newChatCompleter(workDir)(rs, len(rs)).Candidates
+	return newChatCompleter(workDir, nil)(rs, len(rs)).Candidates
 }
 
-// newChatCompleter returns a zero-dependency Tab completer for:
-//   - `/` built-in commands
-//   - `/skill:<name>` discovered skills (.agents/skills, .relay/skills)
+// newChatCompleter returns a zero-dependency completer for:
+//   - `/` built-in commands (with descriptions)
+//   - `/skill:<name>` discovered skills
 //   - `/thinking <level>` thinking levels
+//   - `/checkout <id|root>` session entry short IDs + previews
 //   - `@<path>` workspace file/directory references
-func newChatCompleter(workDir string) lineCompleter {
+func newChatCompleter(workDir string, sessionDirFn func() string) lineCompleter {
 	return func(buf []rune, pos int) completionResult {
 		if pos < 0 {
 			pos = 0
@@ -70,10 +81,17 @@ func newChatCompleter(workDir string) lineCompleter {
 
 		// 1. `/thinking <level>` argument completion.
 		if before == "/thinking" {
-			return completeFromList(start, pos, token, session.ThinkingLevels, true)
+			return completeThinking(start, pos, token)
 		}
 
-		// 2. First-token `/` and `/skill:` completion.
+		// 2. `/checkout <id|root>` argument completion.
+		if before == "/checkout" && sessionDirFn != nil {
+			if sd := sessionDirFn(); sd != "" {
+				return completeCheckout(start, pos, token, sd)
+			}
+		}
+
+		// 3. First-token `/` and `/skill:` completion.
 		if before == "" && strings.HasPrefix(token, "/") && !strings.HasPrefix(token, "//") {
 			if strings.HasPrefix(token, "/skill:") {
 				return completeSkills(start, pos, token, workDir)
@@ -81,7 +99,7 @@ func newChatCompleter(workDir string) lineCompleter {
 			return completeSlashCommands(start, pos, token)
 		}
 
-		// 3. Anywhere `@<path>` workspace file completion.
+		// 4. Anywhere `@<path>` workspace file completion.
 		if strings.HasPrefix(token, "@") {
 			return completeAtPath(start, pos, token, workDir)
 		}
@@ -91,7 +109,7 @@ func newChatCompleter(workDir string) lineCompleter {
 }
 
 func completeSlashCommands(start, end int, token string) completionResult {
-	var cands, labels []string
+	var cands, labels, descs []string
 	for _, entry := range slashCompletionCommands {
 		if strings.HasPrefix(entry.cmd, token) {
 			rep := entry.cmd
@@ -100,37 +118,80 @@ func completeSlashCommands(start, end int, token string) completionResult {
 			}
 			cands = append(cands, rep)
 			labels = append(labels, entry.cmd)
+			descs = append(descs, entry.desc)
 		}
 	}
-	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels}
+	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
+}
+
+func completeThinking(start, end int, token string) completionResult {
+	var cands, labels, descs []string
+	for _, item := range session.ThinkingLevels {
+		if strings.HasPrefix(item, token) {
+			cands = append(cands, item+" ")
+			labels = append(labels, item)
+			descs = append(descs, thinkingLevelDescs[item])
+		}
+	}
+	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
+}
+
+func completeCheckout(start, end int, token, sessionDir string) completionResult {
+	l, err := store.Open(sessionDir)
+	if err != nil {
+		return completionResult{}
+	}
+	defer l.Close()
+
+	var cands, labels, descs []string
+	if strings.HasPrefix("root", token) {
+		cands = append(cands, "root ")
+		labels = append(labels, "root")
+		descs = append(descs, "reset HEAD to session root")
+	}
+	// Collect entries across all branches (newest first on active branch first).
+	activeBranch := l.ActiveBranch()
+	byBranch := l.BranchEntries()
+	branchOrder := []string{activeBranch}
+	for br := range byBranch {
+		if br != activeBranch {
+			branchOrder = append(branchOrder, br)
+		}
+	}
+	seen := make(map[string]bool)
+	for _, br := range branchOrder {
+		ents := byBranch[br]
+		for i := len(ents) - 1; i >= 0; i-- {
+			e := ents[i]
+			sid := shortID6(e.ID)
+			if seen[sid] || !strings.HasPrefix(sid, token) {
+				continue
+			}
+			seen[sid] = true
+			glyph, prev := treeEntrySummary(e)
+			cands = append(cands, sid+" ")
+			labels = append(labels, sid)
+			descs = append(descs, glyph+" "+prev)
+			if len(cands) >= 20 {
+				return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
+			}
+		}
+	}
+	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
 }
 
 func completeSkills(start, end int, token, workDir string) completionResult {
 	prefix := strings.TrimPrefix(token, "/skill:")
 	skills := compiler.ListAvailableSkills(workDir, "")
-	var cands, labels []string
+	var cands, labels, descs []string
 	for _, sk := range skills {
 		if strings.HasPrefix(sk.Name, prefix) {
 			cands = append(cands, "/skill:"+sk.Name+" ")
 			labels = append(labels, sk.Name)
+			descs = append(descs, strings.TrimSpace(sk.Description))
 		}
 	}
-	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels}
-}
-
-func completeFromList(start, end int, token string, items []string, addSpace bool) completionResult {
-	var cands, labels []string
-	for _, item := range items {
-		if strings.HasPrefix(item, token) {
-			rep := item
-			if addSpace {
-				rep += " "
-			}
-			cands = append(cands, rep)
-			labels = append(labels, item)
-		}
-	}
-	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels}
+	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
 }
 
 func completeAtPath(start, end int, token, workDir string) completionResult {
@@ -162,6 +223,7 @@ func completeAtPath(start, end int, token, workDir string) completionResult {
 	type item struct {
 		cand  string
 		label string
+		desc  string
 	}
 	var matches []item
 	for _, ent := range entries {
@@ -183,9 +245,9 @@ func completeAtPath(start, end int, token, workDir string) completionResult {
 		}
 		rel := dirPrefix + name
 		if isDir {
-			matches = append(matches, item{cand: "@" + rel + "/", label: name + "/"})
+			matches = append(matches, item{cand: "@" + rel + "/", label: name + "/", desc: "dir"})
 		} else {
-			matches = append(matches, item{cand: "@" + rel + " ", label: name})
+			matches = append(matches, item{cand: "@" + rel + " ", label: name, desc: "file"})
 		}
 	}
 	sort.Slice(matches, func(i, j int) bool { return matches[i].label < matches[j].label })
@@ -194,11 +256,13 @@ func completeAtPath(start, end int, token, workDir string) completionResult {
 	}
 	cands := make([]string, len(matches))
 	labels := make([]string, len(matches))
+	descs := make([]string, len(matches))
 	for i, m := range matches {
 		cands[i] = m.cand
 		labels[i] = m.label
+		descs[i] = m.desc
 	}
-	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels}
+	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
 }
 
 func commonPrefix(ss []string) string {
@@ -219,76 +283,66 @@ func commonPrefix(ss []string) string {
 	return p
 }
 
-// formatCompletionBar renders a single-line candidate strip that fits cleanly
-// within maxCols (highlighting the active candidate when activeIdx >= 0).
-func formatCompletionBar(labels []string, activeIdx, maxCols int) string {
-	if len(labels) == 0 || maxCols < 16 {
-		return ""
+// formatCompletionMenu renders a borderless vertical completion dropdown (at most
+// 5 visible rows + 1 overflow hint line) with cyan ▸ highlight and dim descriptions.
+func formatCompletionMenu(labels, descs []string, activeIdx, maxCols int) []string {
+	if len(labels) == 0 || maxCols < 20 {
+		return nil
 	}
-	// Keep active candidate visible by sliding the window start if needed.
+	const maxRows = 5
 	start := 0
-	if activeIdx > 3 {
-		start = activeIdx - 2
+	if activeIdx >= maxRows {
+		start = activeIdx - maxRows + 1
 	}
-	var b strings.Builder
-	used := 0
-	shown := 0
-	if start > 0 {
-		b.WriteString(ansiDim)
-		b.WriteString("‹ ")
-		b.WriteString(ansiReset)
-		used += 2
+	end := start + maxRows
+	if end > len(labels) {
+		end = len(labels)
 	}
-	for i := start; i < len(labels); i++ {
-		lbl := labels[i]
-		sep := 0
-		if shown > 0 {
-			sep = 2
+	// Compute aligned label column width within the visible window.
+	labelW := 10
+	for i := start; i < end; i++ {
+		if w := visibleStringWidth(labels[i]); w > labelW {
+			labelW = w
 		}
-		w := visibleStringWidth(lbl)
-		// Reserve room for " +N" suffix if more items follow.
-		reserve := 0
-		if i < len(labels)-1 {
-			reserve = 6
+	}
+	if labelW > maxCols/2 {
+		labelW = maxCols / 2
+	}
+
+	lines := make([]string, 0, (end-start)+1)
+	for i := start; i < end; i++ {
+		lbl := clipCols(labels[i], labelW)
+		pad := labelW - visibleStringWidth(lbl)
+		if pad < 0 {
+			pad = 0
 		}
-		if used+sep+w+reserve > maxCols {
-			break
-		}
-		if shown > 0 {
-			b.WriteString("  ")
-			used += 2
+		desc := ""
+		if i < len(descs) && descs[i] != "" {
+			avail := maxCols - 4 - labelW - 2
+			if avail >= 8 {
+				desc = "  " + clipCols(descs[i], avail)
+			}
 		}
 		if i == activeIdx {
-			b.WriteString(ansiCyan)
-			b.WriteString(lbl)
-			b.WriteString(ansiReset)
+			lines = append(lines, fmt.Sprintf(" %s▸ %s%s%s%s%s%s",
+				ansiCyan, lbl, strings.Repeat(" ", pad), ansiReset, ansiDim, desc, ansiReset))
 		} else {
-			b.WriteString(ansiDim)
-			b.WriteString(lbl)
-			b.WriteString(ansiReset)
+			lines = append(lines, fmt.Sprintf("   %s%s%s%s%s",
+				ansiDim, lbl, strings.Repeat(" ", pad), desc, ansiReset))
 		}
-		used += w
-		shown++
 	}
-	if rem := len(labels) - (start + shown); rem > 0 {
-		b.WriteString(ansiDim)
-		b.WriteString(" +")
-		b.WriteString(itoaSimple(rem))
-		b.WriteString(ansiReset)
+	if len(labels) > maxRows {
+		var parts []string
+		if start > 0 {
+			parts = append(parts, fmt.Sprintf("↑%d", start))
+		}
+		if rem := len(labels) - end; rem > 0 {
+			parts = append(parts, fmt.Sprintf("↓%d", rem))
+		}
+		hint := fmt.Sprintf("   %s… %s  (Tab/↑/↓ · Enter · Esc)%s", ansiDim, strings.Join(parts, " "), ansiReset)
+		if visibleStringWidth(hint) <= maxCols {
+			lines = append(lines, hint)
+		}
 	}
-	return b.String()
-}
-
-func itoaSimple(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits [20]byte
-	i := len(digits)
-	for n > 0 {
-		i--
-		digits[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(digits[i:])
+	return lines
 }

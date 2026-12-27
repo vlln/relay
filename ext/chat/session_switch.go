@@ -118,7 +118,8 @@ func (s *chatSession) startFreshSession(label string) error {
 	}
 	s.resetSessionUsageAndTrackers()
 	if s.ui != nil {
-		printNotice(s.cfg.Out, "✓", ansiGreen, "new session", filepath.Base(newSession))
+		fmt.Fprintln(s.cfg.ErrOut)
+		s.printSessionBanner()
 	} else {
 		fmt.Fprintf(s.cfg.Out, "[%s] new session=%s (fresh context)\n", label, filepath.Base(newSession))
 	}
