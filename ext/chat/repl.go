@@ -38,7 +38,7 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 		s.printSessionBanner()
 	}
 	if lineEd != nil {
-		lineEd.setPrompt(s.promptLabel(useANSIColor(isTTY)))
+		lineEd.setPromptAndFooter(s.promptLabel(useANSIColor(isTTY)), s.footerLabel())
 	}
 
 	var replIn chan string
@@ -116,7 +116,7 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 	}
 	refreshPrompt := func() {
 		if lineEd != nil {
-			lineEd.setPrompt(s.promptLabel(useANSIColor(isTTY)))
+			lineEd.setPromptAndFooter(s.promptLabel(useANSIColor(isTTY)), s.footerLabel())
 		}
 	}
 
@@ -208,9 +208,10 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 				if err != nil && s.runCtx.Err() == nil {
 					fmt.Fprintf(s.cfg.ErrOut, "[chat] turn failed: %v\n", err)
 				}
+				s.advanceTurnNum()
 				if s.runCtx.Err() == nil {
 					if lineEd != nil {
-						lineEd.setPrompt(s.promptLabel(useANSIColor(isTTY)))
+						lineEd.setPromptAndFooter(s.promptLabel(useANSIColor(isTTY)), s.footerLabel())
 					} else {
 						fmt.Fprint(s.cfg.Out, s.promptLabel(useANSIColor(isTTY)))
 					}

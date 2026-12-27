@@ -71,6 +71,10 @@ type chatSession struct {
 
 	turnMu          sync.Mutex
 	turnCancel      context.CancelFunc
+	turnNum         int
+	lastInTok       int
+	mcpCount        int
+	gitBranch       string
 	totalIn         int
 	totalOut        int
 	totalCacheRead  int
@@ -158,11 +162,13 @@ func RunChat(cfg ChatConfig) error {
 	}
 	defer reg.Close()
 
+	mcpCount := 0
 	if !cfg.NoMCP {
 		mcpServers, merr := runtime.LoadMCPServers(compiler.RelayHome(""), cfg.WorkDir)
 		if merr != nil {
 			return merr
 		}
+		mcpCount = len(mcpServers)
 		if len(mcpServers) > 0 {
 			bridgeBin, bridgePrefix := runtime.ResolveMCPBridge(cfg.MCPBin)
 			if cfg.MCPBin == "" && strings.TrimSpace(cfg.BinaryPath) != "" && bridgeBin == "" {
@@ -224,6 +230,7 @@ func RunChat(cfg ChatConfig) error {
 		cfg: cfg, keepLast: keepLast, reg: reg, compOp: compOp,
 		hookRunner: hookRunner, nestedAgents: nestedAgents,
 		runCtx: runCtx, cancelRun: cancelRun,
+		turnNum: 1, mcpCount: mcpCount, gitBranch: detectGitBranch(cfg.WorkDir),
 	}
 	defer s.restoreTerminal()
 	proc, err := s.startSessionRPC()
@@ -337,6 +344,7 @@ func (s *chatSession) resetStreamState() {
 }
 
 func (s *chatSession) runPrompt(line string, beforeDone func()) error {
+	turnStart := time.Now()
 	s.resetStreamState()
 	p := s.getProc()
 	if err := s.appendUserPrompt(p, line); err != nil {
@@ -474,14 +482,16 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 
 	if res.InTokens > 0 || res.OutTokens > 0 || res.CacheReadTokens > 0 || res.CacheWriteTokens > 0 {
 		s.turnMu.Lock()
+		if res.InTokens > 0 {
+			s.lastInTok = res.InTokens
+		}
 		s.totalIn += res.InTokens
 		s.totalOut += res.OutTokens
 		s.totalCacheRead += res.CacheReadTokens
 		s.totalCacheWrite += res.CacheWriteTokens
 		s.turnMu.Unlock()
 		if s.ui != nil {
-			meta := session.InspectProfile(s.cfg.ProfileDir, "", s.cfg.Thinking)
-			s.ui.PrintUsageHUD(meta.ModelID, s.currentThinkingLabel(), res.InTokens, res.OutTokens, res.CacheReadTokens, res.CacheWriteTokens, int(meta.ContextWindow))
+			s.ui.PrintTurnMetrics(time.Since(turnStart), res.InTokens, res.OutTokens, res.CacheReadTokens, res.CacheWriteTokens)
 		} else {
 			fmt.Fprintf(s.cfg.ErrOut, "[usage] %s\n", res.FormatUsage())
 		}
@@ -528,7 +538,25 @@ func styleANSI(color bool, code, text string) string {
 	return "\x1b[" + code + "m" + text + "\x1b[0m"
 }
 
+func (s *chatSession) currentTurnNum() int {
+	s.turnMu.Lock()
+	defer s.turnMu.Unlock()
+	if s.turnNum <= 0 {
+		return 1
+	}
+	return s.turnNum
+}
+
+func (s *chatSession) advanceTurnNum() {
+	s.turnMu.Lock()
+	s.turnNum++
+	s.turnMu.Unlock()
+}
+
 func (s *chatSession) promptLabel(color bool) string {
+	if s.ui != nil && color {
+		return fmt.Sprintf("%s %d> %s ", ansiTurnBadge, s.currentTurnNum(), ansiReset)
+	}
 	branch, leaf := "main", "root"
 	if l, err := store.Open(s.cfg.SessionDir); err == nil {
 		if b := l.ActiveBranch(); b != "" {
@@ -546,19 +574,53 @@ func (s *chatSession) promptLabel(color bool) string {
 	return styleANSI(color, "2", tag) + " " + styleANSI(color, "31", ">") + " "
 }
 
+func (s *chatSession) footerLabel() string {
+	if s.ui == nil {
+		return ""
+	}
+	meta := session.InspectProfile(s.cfg.ProfileDir, "", s.cfg.Thinking)
+	s.turnMu.Lock()
+	inTok := s.lastInTok
+	s.turnMu.Unlock()
+	return FormatFooter(FooterInfo{
+		WorkDir:   shortenHomePath(s.workDirAbs()),
+		GitBranch: s.gitBranch,
+		InTokens:  inTok,
+		CtxWindow: int(meta.ContextWindow),
+		Model:     meta.ModelID,
+		Thinking:  s.currentThinkingLabel(),
+	}, s.ui.cols())
+}
+
 func (s *chatSession) printSessionBanner() {
 	modelDesc := s.cfg.ProfileDir
+	toolCount := 0
 	if prof, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
 		modelDesc = provider.ParseTransport(prof.RawManifest).Protocol + "/" + prof.Manifest.Provider.Model
+		toolCount = len(prof.Manifest.Tools)
 	}
 	sid, leaf := s.getProc().Status()
+	resumedEntries := 0
 	if l, err := store.Open(s.cfg.SessionDir); err == nil {
-		path := l.PathToRoot(leaf)
+		resumedEntries = len(l.PathToRoot(leaf))
 		_ = l.Close()
-		if len(path) > 0 {
-			fmt.Fprintf(s.cfg.ErrOut, "[resumed] session=%s model=%s entries=%d (type /help for commands)\n", sid, modelDesc, len(path))
-			return
-		}
+	}
+	if s.ui != nil {
+		s.ui.PrintBanner(BannerInfo{
+			Model:        modelDesc,
+			Thinking:     s.currentThinkingLabel(),
+			WorkDir:      shortenHomePath(s.workDirAbs()),
+			GitBranch:    s.gitBranch,
+			ToolCount:    toolCount,
+			MCPCount:     s.mcpCount,
+			SessionID:    sid,
+			ResumedCount: resumedEntries,
+		})
+		return
+	}
+	if resumedEntries > 0 {
+		fmt.Fprintf(s.cfg.ErrOut, "[resumed] session=%s model=%s entries=%d (type /help for commands)\n", sid, modelDesc, resumedEntries)
+		return
 	}
 	fmt.Fprintf(s.cfg.ErrOut, "[session] %s model=%s (type /help for commands)\n", sid, modelDesc)
 }
@@ -615,6 +677,9 @@ func (s *chatSession) startSessionRPC() (*rpcclient.Client, error) {
 					} else {
 						fmt.Fprintln(s.cfg.ErrOut, "[thinking...]")
 					}
+				}
+				if s.ui != nil && txt != "" {
+					s.ui.FeedThinking(txt)
 				}
 			case "text":
 				if txt != "" {
@@ -786,4 +851,64 @@ func (s *chatSession) workDirAbs() string {
 		return abs
 	}
 	return wd
+}
+
+func shortenHomePath(p string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if p == home {
+			return "~"
+		}
+		if strings.HasPrefix(p, home+string(os.PathSeparator)) {
+			return "~" + p[len(home):]
+		}
+	}
+	return p
+}
+
+// detectGitBranch reads .git/HEAD without spawning a git subprocess.
+func detectGitBranch(workDir string) string {
+	dir := strings.TrimSpace(workDir)
+	if dir == "" {
+		dir = "."
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	for {
+		gitPath := filepath.Join(abs, ".git")
+		if fi, err := os.Stat(gitPath); err == nil {
+			headPath := filepath.Join(gitPath, "HEAD")
+			if !fi.IsDir() {
+				if raw, rerr := os.ReadFile(gitPath); rerr == nil {
+					line := strings.TrimSpace(string(raw))
+					if strings.HasPrefix(line, "gitdir:") {
+						gd := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+						if !filepath.IsAbs(gd) {
+							gd = filepath.Join(abs, gd)
+						}
+						headPath = filepath.Join(gd, "HEAD")
+					}
+				}
+			}
+			if raw, rerr := os.ReadFile(headPath); rerr == nil {
+				head := strings.TrimSpace(string(raw))
+				if strings.HasPrefix(head, "ref: refs/heads/") {
+					return strings.TrimPrefix(head, "ref: refs/heads/")
+				}
+				if strings.HasPrefix(head, "ref: ") {
+					return filepath.Base(strings.TrimPrefix(head, "ref: "))
+				}
+				if len(head) >= 7 {
+					return head[:7]
+				}
+			}
+			return ""
+		}
+		parent := filepath.Dir(abs)
+		if parent == abs {
+			return ""
+		}
+		abs = parent
+	}
 }

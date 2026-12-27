@@ -25,6 +25,7 @@ type lineEditor struct {
 	active        bool
 	prompt        string
 	promptW       int
+	footer        string
 	buf           []rune
 	pos           int
 	lastCursorRow int
@@ -66,16 +67,24 @@ func (e *lineEditor) addHistory(line string) {
 }
 
 func (e *lineEditor) setPrompt(p string) {
+	e.setPromptAndFooter(p, "")
+}
+
+func (e *lineEditor) setPromptAndFooter(p, f string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.prompt == p {
+	if e.prompt == p && e.footer == f {
 		return
 	}
+	wasActive := e.active && (e.prompt != "" || e.footer != "")
 	e.prompt = p
 	e.promptW = visibleStringWidth(p)
-	e.lastCursorRow = 0
-	e.lastBlockRows = 1
-	if e.active {
+	e.footer = f
+	if !wasActive {
+		e.lastCursorRow = 0
+		e.lastBlockRows = 1
+	}
+	if e.active && (e.prompt != "" || e.footer != "") {
 		_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 	}
 }
@@ -119,13 +128,27 @@ func (e *lineEditor) readLine() (string, error) {
 			e.addHistory(line)
 			// Suppress drawing a next prompt until REPL sets it via setPrompt;
 			// slash output and model streaming must own the rows that follow.
+			hadFooter := e.footer != "" && e.lastBlockRows > 1
+			footerRow := e.lastBlockRows - 1
+			curRow := e.lastCursorRow
 			e.buf = nil
 			e.pos = 0
 			e.prompt = ""
 			e.promptW = 0
+			e.footer = ""
 			e.lastCursorRow = 0
 			e.lastBlockRows = 1
-			_, _ = io.WriteString(e.out, "\r\n")
+			if hadFooter {
+				// Erase the transient footer row below the submitted input so scrollback stays clean.
+				var clr strings.Builder
+				if footerRow > curRow {
+					fmt.Fprintf(&clr, "\x1b[%dB", footerRow-curRow)
+				}
+				clr.WriteString("\r\x1b[2K")
+				_, _ = io.WriteString(e.out, clr.String())
+			} else {
+				_, _ = io.WriteString(e.out, "\r\n")
+			}
 			e.mu.Unlock()
 			return line, nil
 
@@ -197,10 +220,23 @@ func (e *lineEditor) readLine() (string, error) {
 		case 0x04: // Ctrl+D: EOF on empty line, delete-under-cursor otherwise
 			e.mu.Lock()
 			if len(e.buf) == 0 {
+				hadFooter := e.footer != "" && e.lastBlockRows > 1
+				footerRow := e.lastBlockRows - 1
+				curRow := e.lastCursorRow
+				e.footer = ""
 				e.lastCursorRow = 0
 				e.lastBlockRows = 1
 				e.mu.Unlock()
-				_, _ = io.WriteString(e.out, "\r\n")
+				if hadFooter {
+					var clr strings.Builder
+					if footerRow > curRow {
+						fmt.Fprintf(&clr, "\x1b[%dB", footerRow-curRow)
+					}
+					clr.WriteString("\r\x1b[2K")
+					_, _ = io.WriteString(e.out, clr.String())
+				} else {
+					_, _ = io.WriteString(e.out, "\r\n")
+				}
 				return "", io.EOF
 			}
 			if e.pos < len(e.buf) {
@@ -445,12 +481,25 @@ func (e *lineEditor) renderRedrawLocked() string {
 	if exactWrap {
 		b.WriteString(" \r\x1b[K")
 	}
+	drawnLastRow := lastRow
+	if e.footer != "" {
+		fVis := visibleStringWidth(e.footer)
+		if fVis < w {
+			b.WriteString("\r\n")
+			if pad := w - 1 - fVis; pad > 0 {
+				b.WriteString(strings.Repeat(" ", pad))
+			}
+			b.WriteString(e.footer)
+			drawnLastRow = lastRow + 1
+			newRows = lastRow + 2
+		}
+	}
 	// 4. Position cursor at logical cursor cell.
 	b.WriteByte('\r')
-	if lastRow > curRow {
-		fmt.Fprintf(&b, "\x1b[%dA", lastRow-curRow)
-	} else if curRow > lastRow {
-		fmt.Fprintf(&b, "\x1b[%dB", curRow-lastRow)
+	if drawnLastRow > curRow {
+		fmt.Fprintf(&b, "\x1b[%dA", drawnLastRow-curRow)
+	} else if curRow > drawnLastRow {
+		fmt.Fprintf(&b, "\x1b[%dB", curRow-drawnLastRow)
 	}
 	if curCol > 0 {
 		fmt.Fprintf(&b, "\x1b[%dC", curCol)
