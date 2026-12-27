@@ -291,7 +291,7 @@ func TestMalformedToolCallArgsFailClosed(t *testing.T) {
 }
 
 // Regression 4 (P1 from T-shaped audit): OpenAI reasoning + text abort must keep thinking and text separate.
-func TestAudit_OpenAIReasoningAbortSeparatesBlocks(t *testing.T) {
+func TestOpenAIReasoningAbortSeparatesBlocks(t *testing.T) {
 	streamed := make(chan struct{}, 1)
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

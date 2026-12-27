@@ -34,6 +34,7 @@ func main() {
 	check(checkSVGAssets())
 	check(checkLayerDeps())
 	check(checkCLIDocParity())
+	check(checkCoreAndLayoutGuards())
 
 	if len(errs) > 0 {
 		for _, e := range errs {
@@ -41,7 +42,7 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	fmt.Println("check-invariants OK (go-version, applets, fuzzers, release-gate, schema-v3, svg-xml, layer-deps, cli-doc-parity)")
+	fmt.Println("check-invariants OK (go-version, applets, fuzzers, release-gate, schema-v3, svg-xml, layer-deps, cli-doc-parity, core-layout)")
 }
 
 func mustRead(path string) (string, error) {
@@ -141,6 +142,17 @@ func checkMulticallAppletParity() error {
 	}
 	if !slices.Equal(mcKeys, relKeys) {
 		return fmt.Errorf("applet mismatch: multicall.go=%v vs release.yml=%v", mcKeys, relKeys)
+	}
+	ci, err := mustRead(".github/workflows/ci.yml")
+	if err != nil {
+		return err
+	}
+	ciKeys, err := extractWords(ci, `(?m)for p in ([^;]+); do\s*\n\s*go build -o "bin/\$\{p\}\$\{EXT\}"`)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(mcKeys, ciKeys) {
+		return fmt.Errorf("applet mismatch: multicall.go=%v vs ci.yml=%v", mcKeys, ciKeys)
 	}
 	return nil
 }
@@ -493,6 +505,169 @@ func checkCLIDocParity() error {
 	if len(missing) > 0 {
 		slices.Sort(missing)
 		return fmt.Errorf("relay chat flag(s) missing from chatHelpSections in cmd/relay/chat_cli.go: %v", missing)
+	}
+
+	// 3. Verify slash commands referenced in README.md Interactive session highlights exist in ext/chat/commands.go.
+	chatCmdsSrc, err := mustRead("ext/chat/commands.go")
+	if err != nil {
+		return err
+	}
+	slashDefRe := regexp.MustCompile(`"(/[a-z]+)(?:[:\s,][^"]*)?"`)
+	validSlash := map[string]bool{}
+	for _, m := range slashDefRe.FindAllStringSubmatch(chatCmdsSrc, -1) {
+		validSlash[m[1]] = true
+	}
+	if hiLine, err := firstMatch(readme, `(?m)^Interactive session highlights:(.*)$`, "README interactive session highlights"); err == nil {
+		slashUseRe := regexp.MustCompile("`(/(?:[a-z]+))")
+		for _, m := range slashUseRe.FindAllStringSubmatch(hiLine, -1) {
+			if !validSlash[m[1]] {
+				return fmt.Errorf("README.md highlights unknown slash command %q (not in ext/chat/commands.go)", m[1])
+			}
+		}
+	}
+	return nil
+}
+
+func checkCoreAndLayoutGuards() error {
+	// 1. Zero third-party dependencies in go.mod.
+	gomod, err := mustRead("go.mod")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(gomod, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "require") {
+			return fmt.Errorf("go.mod must have zero third-party dependencies")
+		}
+	}
+
+	// 2. No *_test.go outside tests/.
+	for _, root := range []string{"cmd", "ext", "internal", "pkg"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && strings.HasSuffix(path, "_test.go") {
+				return fmt.Errorf("*_test.go must live under tests/: found %s", filepath.ToSlash(path))
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	// 3. AST-based forbidden stdlib imports in Layer 0 (internal/, pkg/) and ext/driver/.
+	fset := token.NewFileSet()
+	forbiddenL0AndDriver := map[string]bool{"os/exec": true, "net/http": true, "os": true, "syscall": true}
+	forbiddenL0Only := map[string]bool{"time": true, "crypto/rand": true}
+	for _, root := range []string{"internal", "pkg", "ext/driver"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+				return err
+			}
+			f, perr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if perr != nil {
+				return fmt.Errorf("parse %s: %w", path, perr)
+			}
+			for _, imp := range f.Imports {
+				p, _ := strconv.Unquote(imp.Path.Value)
+				if forbiddenL0AndDriver[p] {
+					return fmt.Errorf("forbidden import %q in %s (must remain WASM-pure)", p, filepath.ToSlash(path))
+				}
+				if root != "ext/driver" && forbiddenL0Only[p] {
+					return fmt.Errorf("forbidden import %q in %s (Layer 0 must remain deterministic)", p, filepath.ToSlash(path))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	// 4. tests/ layout, matching module dirs, and no hardcoded ../../ paths.
+	validTestDirs := map[string]bool{"unit": true, "integration": true, "conformance": true, "verification": true, "bench": true, "testutil": true}
+	ents, err := os.ReadDir("tests")
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		if e.IsDir() && !validTestDirs[e.Name()] {
+			return fmt.Errorf("invalid tests/ subdir: %s", e.Name())
+		}
+	}
+	unitEnts, err := os.ReadDir("tests/unit")
+	if err != nil {
+		return err
+	}
+	for _, e := range unitEnts {
+		if !e.IsDir() {
+			continue
+		}
+		b := e.Name()
+		m := strings.ReplaceAll(b, "_", "-")
+		if b == "pkg_relay" {
+			m = "pkg/relay"
+		}
+		ok := false
+		for _, cand := range []string{filepath.Join("internal", m), filepath.Join("ext", m), m} {
+			if st, serr := os.Stat(cand); serr == nil && st.IsDir() {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return fmt.Errorf("tests/unit/%s has no matching module", b)
+		}
+	}
+	if err := filepath.WalkDir("tests", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+			return err
+		}
+		src, rerr := mustRead(path)
+		if rerr != nil {
+			return rerr
+		}
+		if strings.Contains(src, `"../../`) {
+			return fmt.Errorf("hardcoded ../../ path forbidden in %s; use testutil.RepoRoot()", filepath.ToSlash(path))
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	// 5. Protocol framing, compaction projection delegation, and ext/ 1000-line file cap.
+	for _, root := range []string{"ext", "cmd"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+				return err
+			}
+			slash := filepath.ToSlash(path)
+			base := filepath.Base(path)
+			src, rerr := mustRead(path)
+			if rerr != nil {
+				return rerr
+			}
+			if base != "toolhost.go" && strings.Contains(src, "<runtime event=") {
+				return fmt.Errorf("%s: construct <runtime event=...> only via ext/toolhost.FormatControlEventAttrs", slash)
+			}
+			if root == "ext" && base != "toolhost.go" && base != "process.go" && strings.Contains(src, `json:"is_error"`) {
+				return fmt.Errorf("%s: resident-jsonl servers must use ext/toolhost.Serve instead of custom framing", slash)
+			}
+			if !strings.HasPrefix(slash, "ext/store/") && !strings.HasPrefix(slash, "ext/rpc/") && strings.Contains(src, "FirstKeptID") {
+				return fmt.Errorf("%s: compaction projection must delegate to trace.Project instead of manual FirstKeptID scans", slash)
+			}
+			if root == "ext" {
+				lines := strings.Count(src, "\n")
+				if lines > 1000 {
+					return fmt.Errorf("%s has %d lines (exceeds 1000-line ext/ file cap)", slash, lines)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }

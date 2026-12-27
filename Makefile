@@ -8,23 +8,9 @@ BUILDFLAGS ?= -trimpath
 LDFLAGS ?= -s -w -X relay/ext/toolhost.Version=$(VERSION)
 
 guard:
-	@! grep -q '^require' go.mod || (echo "ERROR: go.mod must have zero third-party dependencies" && exit 1)
-	@test -z "$$(find cmd ext internal pkg -name '*_test.go' 2>/dev/null)" || (echo "ERROR: *_test.go must live under tests/" && exit 1)
-	@! grep -rn '"os/exec"' internal/ pkg/ ext/driver/ || (echo "ERROR: os/exec is forbidden in Layer 0 Core and ext/driver" && exit 1)
-	@! grep -rn '"net/http"' internal/ pkg/ ext/driver/ || (echo "ERROR: net/http is forbidden in Layer 0 Core and ext/driver" && exit 1)
-	@! grep -rn '"os"' internal/ pkg/ ext/driver/ || (echo "ERROR: os is forbidden in Layer 0 Core and ext/driver (must remain WASM-pure)" && exit 1)
-	@! grep -rn '"syscall"' internal/ pkg/ ext/driver/ || (echo "ERROR: syscall is forbidden in Layer 0 Core and ext/driver (must remain WASM-pure)" && exit 1)
-	@! grep -rn '"time"' internal/ pkg/ || (echo "ERROR: time is forbidden in Layer 0 Core (must remain purely deterministic)" && exit 1)
-	@! grep -rn '"crypto/rand"' internal/ pkg/ || (echo "ERROR: crypto/rand is forbidden in Layer 0 Core (must remain purely deterministic)" && exit 1)
-	@! grep -rnE '"\.\./\.\./' tests/ --include='*.go' || (echo "ERROR: hardcoded ../../ paths forbidden in tests/; use testutil.BuildBinary or testutil.RepoRoot()" && exit 1)
-	@for d in tests/*/; do base=$$(basename "$$d"); case "$$base" in unit|integration|conformance|verification|bench|testutil) ;; *) echo "ERROR: invalid tests/ subdir: $$base" && exit 1;; esac; done
-	@for d in tests/unit/*/; do b=$$(basename "$$d"); m=$$(echo "$$b" | tr '_' '-'); [ "$$b" = "pkg_relay" ] && m="pkg/relay"; [ -d "internal/$$m" ] || [ -d "ext/$$m" ] || [ -d "$$m" ] || (echo "ERROR: tests/unit/$$b has no matching module" && exit 1); done
-	@! grep -rn '<runtime event=' ext/ cmd/ --exclude='toolhost.go' || (echo "ERROR: construct <runtime event=...> only via ext/toolhost.FormatControlEventAttrs" && exit 1)
-	@! grep -rn 'json:"is_error"' ext/ --exclude='toolhost.go' --exclude='process.go' || (echo "ERROR: resident-jsonl servers must use ext/toolhost.Serve instead of custom framing" && exit 1)
-	@! grep -rn 'FirstKeptID' ext/ cmd/ --exclude-dir=store --exclude-dir=rpc || (echo "ERROR: compaction projection must delegate to trace.Project instead of manual FirstKeptID scans" && exit 1)
+	@go run ./tools/check-invariants
 	@sloc=$$(cat internal/kernel/*.go internal/trace/*.go internal/profile/*.go pkg/relay/*.go | grep -cve '^\s*$$' -e '^\s*//' || true); 	test "$$sloc" -le "$(L0_MAX_SLOC)" || (echo "ERROR: Layer 0 L_sloc=$$sloc exceeds ratchet $(L0_MAX_SLOC)" && exit 1)
 	@api_cross=$$(go run ./tools/pareto-l | sed -n 's/.*L_api_cross=\([0-9]*\).*/\1/p'); 	test -n "$$api_cross" && test "$$api_cross" -le "$(L0_MAX_API_CROSS)" || (echo "ERROR: Layer 0 L_api_cross=$$api_cross exceeds ratchet $(L0_MAX_API_CROSS)" && exit 1)
-	@go run ./tools/check-invariants
 
 vet:
 	go vet ./...

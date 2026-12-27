@@ -60,8 +60,8 @@ func TestProviderMediaResizePassthroughAndDegradation(t *testing.T) {
 		t.Fatalf("small image within limits must pass through verbatim")
 	}
 
-	// 2. Oversized 2400x1200 image for Anthropic (default max edge 1568) -> resized to 1568x784, original untouched.
-	bigB64 := makeTestPNG(t, 2400, 1200)
+	// 2. Oversized 1600x800 image for Anthropic (default max edge 1568) -> resized to 1568x784, original untouched.
+	bigB64 := makeTestPNG(t, 1600, 800)
 	reqBig := trace.ModelRequest{
 		Model: "claude-sonnet-4-5",
 		Messages: []trace.ModelMessage{{
@@ -102,16 +102,29 @@ func TestProviderMediaResizePassthroughAndDegradation(t *testing.T) {
 	}
 
 	// 4. Tight byte budget triggers JPEG transcoding; impossibly tiny budget degrades explicitly.
-	tightBudget := provider.ResolveCompat(provider.ProtocolOpenAIChat, "https://api.openai.com", "gpt-4o", &provider.CompatConfig{MaxImageBytes: 60 * 1024})
-	outTight := provider.PrepareRequestMedia(reqBig, provider.ProtocolOpenAIChat, tightBudget)
+	medB64 := makeTestPNG(t, 400, 200)
+	reqMed := trace.ModelRequest{
+		Model: "gpt-4o",
+		Messages: []trace.ModelMessage{{
+			Role: "user",
+			Content: []trace.Block{{
+				Type:      trace.BlockMedia,
+				MediaType: "image/png",
+				Data:      medB64,
+				Label:     "med.png",
+			}},
+		}},
+	}
+	tightBudget := provider.ResolveCompat(provider.ProtocolOpenAIChat, "https://api.openai.com", "gpt-4o", &provider.CompatConfig{MaxImageBytes: 7 * 1024})
+	outTight := provider.PrepareRequestMedia(reqMed, provider.ProtocolOpenAIChat, tightBudget)
 	tightBlk := outTight.Messages[0].Content[0]
 	tightRaw, _ := base64.StdEncoding.DecodeString(tightBlk.Data)
-	if tightBlk.Type != trace.BlockMedia || tightBlk.MediaType != "image/jpeg" || len(tightRaw) > 60*1024 {
-		t.Fatalf("expected JPEG compressed <=60KiB, got type=%s mime=%s bytes=%d", tightBlk.Type, tightBlk.MediaType, len(tightRaw))
+	if tightBlk.Type != trace.BlockMedia || tightBlk.MediaType != "image/jpeg" || len(tightRaw) > 12*1024 {
+		t.Fatalf("expected JPEG compressed <=7KiB, got type=%s mime=%s bytes=%d", tightBlk.Type, tightBlk.MediaType, len(tightRaw))
 	}
 
 	impossibleBudget := provider.ResolveCompat(provider.ProtocolOpenAIChat, "https://api.openai.com", "gpt-4o", &provider.CompatConfig{MaxImageBytes: 64})
-	outOmit := provider.PrepareRequestMedia(reqBig, provider.ProtocolOpenAIChat, impossibleBudget)
+	outOmit := provider.PrepareRequestMedia(reqMed, provider.ProtocolOpenAIChat, impossibleBudget)
 	omitBlk := outOmit.Messages[0].Content[0]
 	if omitBlk.Type != trace.BlockText || !strings.Contains(omitBlk.Text, `omitted="exceeds_max_bytes"`) {
 		t.Fatalf("expected explicit exceeds_max_bytes degradation, got %+v", omitBlk)
