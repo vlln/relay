@@ -41,15 +41,48 @@ func printHelp(out io.Writer, color bool) {
 func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 	switch line {
 	case "/help":
-		printHelp(s.cfg.Out, useANSIColor(s.isTTY))
+		if s.ui != nil {
+			printHelpTTY(s.cfg.Out, s.ui.cols())
+		} else {
+			printHelp(s.cfg.Out, useANSIColor(s.isTTY))
+		}
 	case "/resume":
-		printSessions(s.cfg.Out, s.cfg.SessionDir)
+		if s.ui != nil {
+			printSessionsTTY(s.cfg.Out, s.cfg.SessionDir, s.ui.cols())
+		} else {
+			printSessions(s.cfg.Out, s.cfg.SessionDir)
+		}
 	case "/status":
 		sid, leaf := s.getProc().Status()
 		s.turnMu.Lock()
 		tIn, tOut, tCR, tCW := s.totalIn, s.totalOut, s.totalCacheRead, s.totalCacheWrite
 		s.turnMu.Unlock()
-		if tIn > 0 || tOut > 0 || tCR > 0 || tCW > 0 {
+		if s.ui != nil {
+			branch, willFork := "main", false
+			if l, err := store.Open(s.cfg.SessionDir); err == nil {
+				if b := l.ActiveBranch(); b != "" {
+					branch = b
+				}
+				willFork = l.Header().HEAD.RecordID != nil
+				_ = l.Close()
+			}
+			meta := session.InspectProfile(s.cfg.ProfileDir, s.cfg.ModelSpec, s.cfg.Thinking)
+			printStatusTTY(s.cfg.Out, StatusInfo{
+				SessionID:  sid,
+				Branch:     branch,
+				Leaf:       leaf,
+				WillFork:   willFork,
+				Model:      meta.ModelID,
+				Thinking:   s.currentThinkingLabel(),
+				ProfileFP:  filepath.Base(s.cfg.ProfileDir),
+				CompactAt:  s.cfg.CompactAtInputTokens,
+				KeepSteps:  s.keepLast,
+				InTokens:   tIn,
+				OutTokens:  tOut,
+				CacheRead:  tCR,
+				CacheWrite: tCW,
+			}, s.ui.cols())
+		} else if tIn > 0 || tOut > 0 || tCR > 0 || tCW > 0 {
 			fmt.Fprintf(s.cfg.Out, "[status] session=%s leaf=%s profile=%s compact_at=%d keep_steps=%d usage=(%s)\n",
 				sid, leaf, s.cfg.ProfileDir, s.cfg.CompactAtInputTokens, s.keepLast,
 				session.FormatUsageLine(tIn, tOut, tCR, tCW))
@@ -58,7 +91,11 @@ func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 				sid, leaf, s.cfg.ProfileDir, s.cfg.CompactAtInputTokens, s.keepLast)
 		}
 	case "/tree":
-		printSessionTreeStyled(s.cfg.Out, s.cfg.SessionDir, useANSIColor(s.isTTY))
+		if s.ui != nil {
+			fmt.Fprint(s.cfg.Out, FormatFullTreeTTY(s.cfg.SessionDir, s.ui.cols()))
+		} else {
+			printSessionTreeStyled(s.cfg.Out, s.cfg.SessionDir, useANSIColor(s.isTTY))
+		}
 	case "/verbose":
 		if s.ui == nil {
 			fmt.Fprintln(s.cfg.Out, "[chat] verbose tool output: always on (non-TTY)")
@@ -66,9 +103,9 @@ func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 			next := !s.ui.Verbose()
 			s.ui.SetVerbose(next)
 			if next {
-				fmt.Fprintln(s.cfg.Out, "[chat] verbose tool output: on")
+				printNotice(s.cfg.Out, "·", ansiCyan, "verbose", "on")
 			} else {
-				fmt.Fprintln(s.cfg.Out, "[chat] verbose tool output: off (folded)")
+				printNotice(s.cfg.Out, "·", ansiDim, "verbose", "off (folded)")
 			}
 		}
 	default:
@@ -90,7 +127,13 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 	case "/model":
 		if arg == "" {
 			if meta, err := session.InspectProfileStrict(s.cfg.ProfileDir); err == nil {
-				fmt.Fprintf(s.cfg.Out, "[model] current=%s\n", meta.ModelID)
+				if s.ui != nil {
+					printNotice(s.cfg.Out, "●", ansiMagenta, "model", meta.ModelID)
+				} else {
+					fmt.Fprintf(s.cfg.Out, "[model] current=%s\n", meta.ModelID)
+				}
+			} else if s.ui != nil {
+				printNotice(s.cfg.Out, "✗", ansiRed, "model", err.Error())
 			} else {
 				fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
 			}
@@ -102,27 +145,51 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		res, err := session.DeriveModel(s.cfg.ProfileDir, arg, filepath.Join(baseDir, ".relay", "profiles"), "")
 		if err != nil {
-			fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
+			if s.ui != nil {
+				printNotice(s.cfg.Out, "✗", ansiRed, "model", err.Error())
+			} else {
+				fmt.Fprintf(s.cfg.Out, "[model] error: %v\n", err)
+			}
 			return true, nil
 		}
 		newSession := filepath.Join(filepath.Dir(s.cfg.SessionDir), time.Now().Format("20060102-150405.000")+"-model")
 		forkRes, err := s.forkAndRestart(res.OutDir, newSession, arg)
 		if err != nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[model] error: %v\n", err)
+			if s.ui != nil {
+				printNotice(s.cfg.ErrOut, "✗", ansiRed, "model", err.Error())
+			} else {
+				fmt.Fprintf(s.cfg.ErrOut, "[model] error: %v\n", err)
+			}
 			return true, nil
 		}
-		fmt.Fprintf(s.cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", arg, forkRes.SessionID, forkRes.ProfileFingerprint)
+		if s.ui != nil {
+			printNotice(s.cfg.Out, "✓", ansiGreen, "model", fmt.Sprintf("%s  %s(session %s)%s", arg, ansiDim, shortID12(forkRes.SessionID), ansiReset))
+		} else {
+			fmt.Fprintf(s.cfg.Out, "[model] switched=%s session=%s fingerprint=%s\n", arg, forkRes.SessionID, forkRes.ProfileFingerprint)
+		}
 	case "/compact":
 		kept, err := session.CompactManualWithProfile(s.runCtx, s.getProc(), s.cfg.SessionDir, s.cfg.ProfileDir, s.keepLast, arg)
 		if err != nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[compact] error: %v\n", err)
+			if s.ui != nil {
+				printNotice(s.cfg.ErrOut, "✗", ansiRed, "compact", err.Error())
+			} else {
+				fmt.Fprintf(s.cfg.ErrOut, "[compact] error: %v\n", err)
+			}
 			return true, nil
 		}
 		s.syncUIStateFromSession()
-		fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%s\n", kept)
+		if s.ui != nil {
+			printNotice(s.cfg.ErrOut, "✓", ansiGreen, "compacted", "first_kept "+shortID6(kept))
+		} else {
+			fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%s\n", kept)
+		}
 	case "/checkout":
 		if arg == "" {
-			fmt.Fprintln(s.cfg.Out, "[chat] usage: /checkout <id|root>")
+			if s.ui != nil {
+				printNotice(s.cfg.Out, "·", ansiDim, "usage", "/checkout <id|root>")
+			} else {
+				fmt.Fprintln(s.cfg.Out, "[chat] usage: /checkout <id|root>")
+			}
 			return true, nil
 		}
 		var targetPtr *string
@@ -134,30 +201,50 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 				if rerr == nil {
 					target = resolved
 				} else if strings.Contains(rerr.Error(), "ambiguous") {
-					fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", rerr)
+					if s.ui != nil {
+						printNotice(s.cfg.ErrOut, "✗", ansiRed, "checkout", rerr.Error())
+					} else {
+						fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", rerr)
+					}
 					return true, nil
 				}
 			}
 			targetPtr = &target
 		}
 		if err := s.getProc().Checkout(targetPtr); err != nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", err)
+			if s.ui != nil {
+				printNotice(s.cfg.ErrOut, "✗", ansiRed, "checkout", err.Error())
+			} else {
+				fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", err)
+			}
 		} else {
 			s.syncUIStateFromSession()
 		}
 	case "/new":
 		if err := s.startFreshSession("new"); err != nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[new] error: %v\n", err)
+			if s.ui != nil {
+				printNotice(s.cfg.ErrOut, "✗", ansiRed, "new", err.Error())
+			} else {
+				fmt.Fprintf(s.cfg.ErrOut, "[new] error: %v\n", err)
+			}
 		}
 	case "/resume":
 		if arg == "" {
-			printSessions(s.cfg.Out, s.cfg.SessionDir)
+			if s.ui != nil {
+				printSessionsTTY(s.cfg.Out, s.cfg.SessionDir, s.ui.cols())
+			} else {
+				printSessions(s.cfg.Out, s.cfg.SessionDir)
+			}
 			return true, nil
 		}
 		s.resumeSession(arg)
 	case "/thinking":
 		if arg == "" {
-			fmt.Fprintf(s.cfg.Out, "[thinking] current=%s (options: %s)\n", s.currentThinkingLabel(), strings.Join(session.ThinkingLevels, ", "))
+			if s.ui != nil {
+				printNotice(s.cfg.Out, "●", ansiCyan, "thinking", fmt.Sprintf("%s  %s(%s)%s", s.currentThinkingLabel(), ansiDim, strings.Join(session.ThinkingLevels, " · "), ansiReset))
+			} else {
+				fmt.Fprintf(s.cfg.Out, "[thinking] current=%s (options: %s)\n", s.currentThinkingLabel(), strings.Join(session.ThinkingLevels, ", "))
+			}
 			return true, nil
 		}
 		baseDir := s.cfg.WorkDir
@@ -166,11 +253,19 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		res, norm, err := session.DeriveThinking(s.cfg.ProfileDir, arg, filepath.Join(baseDir, ".relay", "profiles"))
 		if err != nil {
-			fmt.Fprintf(s.cfg.ErrOut, "[thinking] error: %v\n", err)
+			if s.ui != nil {
+				printNotice(s.cfg.ErrOut, "✗", ansiRed, "thinking", err.Error())
+			} else {
+				fmt.Fprintf(s.cfg.ErrOut, "[thinking] error: %v\n", err)
+			}
 			return true, nil
 		}
 		if norm == s.currentThinkingLabel() {
-			fmt.Fprintf(s.cfg.Out, "[thinking] already %s\n", norm)
+			if s.ui != nil {
+				printNotice(s.cfg.Out, "·", ansiDim, "thinking", "already "+norm)
+			} else {
+				fmt.Fprintf(s.cfg.Out, "[thinking] already %s\n", norm)
+			}
 			return true, nil
 		}
 		newSession := newSessionDir(s.cfg.SessionDir, "thinking")
@@ -179,10 +274,18 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		forkRes, err := s.forkAndRestart(res.OutDir, newSession, "")
 		if err != nil {
 			s.cfg.Thinking = oldThinking
-			fmt.Fprintf(s.cfg.ErrOut, "[thinking] error: %v\n", err)
+			if s.ui != nil {
+				printNotice(s.cfg.ErrOut, "✗", ansiRed, "thinking", err.Error())
+			} else {
+				fmt.Fprintf(s.cfg.ErrOut, "[thinking] error: %v\n", err)
+			}
 			return true, nil
 		}
-		fmt.Fprintf(s.cfg.Out, "[thinking] level=%s session=%s fingerprint=%s\n", norm, forkRes.SessionID, forkRes.ProfileFingerprint)
+		if s.ui != nil {
+			printNotice(s.cfg.Out, "✓", ansiGreen, "thinking", fmt.Sprintf("%s  %s(session %s)%s", norm, ansiDim, shortID12(forkRes.SessionID), ansiReset))
+		} else {
+			fmt.Fprintf(s.cfg.Out, "[thinking] level=%s session=%s fingerprint=%s\n", norm, forkRes.SessionID, forkRes.ProfileFingerprint)
+		}
 	default:
 		return false, nil
 	}

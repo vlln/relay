@@ -111,6 +111,20 @@ func (l *Log) Entries() []Entry {
 	return out
 }
 
+// BranchEntries returns a shallow copy of all branches and their ordered entries.
+func (l *Log) BranchEntries() map[string][]Entry {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ensureAllBranchesLoadedLocked()
+	out := make(map[string][]Entry, len(l.branches))
+	for br, ents := range l.branches {
+		cp := make([]Entry, len(ents))
+		copy(cp, ents)
+		out[br] = cp
+	}
+	return out
+}
+
 // ResolveEntryID resolves an exact entry ID or a unique ID prefix across all branches.
 func (l *Log) ResolveEntryID(prefix string) (string, error) {
 	prefix = strings.TrimSpace(prefix)

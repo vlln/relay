@@ -38,6 +38,23 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 		s.printSessionBanner()
 	}
 	if lineEd != nil {
+		if s.ui != nil {
+			lineEd.setInputStyle(ansiUserBg)
+			lineEd.setSteerHooks(
+				ansiSteerAccent+" ↪ "+ansiReset,
+				ansiUserBg,
+				func() { s.ui.PauseForInput() },
+				func() {
+					s.ui.ResumeFromInput()
+					activeMu.Lock()
+					stillActive := active
+					activeMu.Unlock()
+					if !stillActive {
+						lineEd.setPromptAndFooter(s.promptLabel(useANSIColor(isTTY)), s.footerLabel())
+					}
+				},
+			)
+		}
 		lineEd.setPromptAndFooter(s.promptLabel(useANSIColor(isTTY)), s.footerLabel())
 	}
 
@@ -125,18 +142,29 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 		if !ok || s.runCtx.Err() != nil {
 			break
 		}
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			refreshPrompt()
-			continue
-		}
 		activeMu.Lock()
 		isActive, errSoFar := active, activeErr
 		activeMu.Unlock()
 		if errSoFar != nil {
+			if s.ui != nil {
+				s.ui.ResumeFromInput()
+			}
 			return errSoFar
 		}
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			if s.ui != nil {
+				s.ui.ResumeFromInput()
+			}
+			if !isActive {
+				refreshPrompt()
+			}
+			continue
+		}
 		if line == "/quit" || line == "/exit" {
+			if s.ui != nil {
+				s.ui.ResumeFromInput()
+			}
 			if isActive {
 				s.abortTurn()
 				activeWG.Wait()
@@ -145,15 +173,21 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 		}
 		if isActive {
 			if handled, err := s.handleReadOnlySlash(line); handled {
+				if s.ui != nil {
+					s.ui.ResumeFromInput()
+				}
 				if err != nil {
 					return err
 				}
-				refreshPrompt()
 				continue
 			}
 			if isKnownMutatingSlash(line) {
-				fmt.Fprintf(s.cfg.ErrOut, "[chat] wait for turn to finish or press Ctrl+C before %q\n", line)
-				refreshPrompt()
+				if s.ui != nil {
+					printNotice(s.cfg.ErrOut, "·", ansiYellow, "busy", fmt.Sprintf("wait for turn to finish or Ctrl-C before %s", line))
+					s.ui.ResumeFromInput()
+				} else {
+					fmt.Fprintf(s.cfg.ErrOut, "[chat] wait for turn to finish or press Ctrl+C before %q\n", line)
+				}
 				continue
 			}
 			if strings.HasPrefix(line, "//") {
@@ -161,17 +195,30 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 			}
 			p := s.getProc()
 			if err := s.appendUserPrompt(p, line); err != nil {
+				if s.ui != nil {
+					s.ui.ResumeFromInput()
+				}
 				return err
 			}
 			_ = p.Run()
-			fmt.Fprintln(s.cfg.ErrOut, "[steered]")
-			refreshPrompt()
+			if s.ui != nil {
+				s.ui.ResumeFromInput()
+			} else {
+				fmt.Fprintln(s.cfg.ErrOut, "[steered]")
+			}
 			continue
+		}
+		if s.ui != nil {
+			s.ui.ResumeFromInput()
 		}
 		if strings.HasPrefix(line, "/skill:") {
 			expanded, err := compiler.ExpandSkillCommand(s.cfg.WorkDir, "", line)
 			if err != nil {
-				fmt.Fprintf(s.cfg.ErrOut, "[skill] %v\n", err)
+				if s.ui != nil {
+					printNotice(s.cfg.ErrOut, "✗", ansiRed, "skill", err.Error())
+				} else {
+					fmt.Fprintf(s.cfg.ErrOut, "[skill] %v\n", err)
+				}
 				refreshPrompt()
 				continue
 			}

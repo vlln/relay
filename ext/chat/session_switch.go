@@ -117,7 +117,11 @@ func (s *chatSession) startFreshSession(label string) error {
 		return err
 	}
 	s.resetSessionUsageAndTrackers()
-	fmt.Fprintf(s.cfg.Out, "[%s] new session=%s (fresh context)\n", label, filepath.Base(newSession))
+	if s.ui != nil {
+		printNotice(s.cfg.Out, "✓", ansiGreen, "new session", filepath.Base(newSession))
+	} else {
+		fmt.Fprintf(s.cfg.Out, "[%s] new session=%s (fresh context)\n", label, filepath.Base(newSession))
+	}
 	return nil
 }
 
@@ -127,24 +131,40 @@ func (s *chatSession) resumeSession(arg string) {
 	root := filepath.Dir(s.cfg.SessionDir)
 	items, err := compiler.ListSessions(root)
 	if err != nil || len(items) == 0 {
-		fmt.Fprintf(s.cfg.Out, "[resume] no saved sessions in %s\n", root)
+		if s.ui != nil {
+			printNotice(s.cfg.Out, "·", ansiDim, "resume", "no saved sessions")
+		} else {
+			fmt.Fprintf(s.cfg.Out, "[resume] no saved sessions in %s\n", root)
+		}
 		return
 	}
 	targetPath, err := compiler.ResolveSessionSelection(items, arg)
 	if err != nil {
-		fmt.Fprintf(s.cfg.ErrOut, "[resume] error: %v (run /resume to list)\n", err)
+		if s.ui != nil {
+			printNotice(s.cfg.ErrOut, "✗", ansiRed, "resume", fmt.Sprintf("%v (run /resume to list)", err))
+		} else {
+			fmt.Fprintf(s.cfg.ErrOut, "[resume] error: %v (run /resume to list)\n", err)
+		}
 		return
 	}
 	curAbs, _ := filepath.Abs(s.cfg.SessionDir)
 	tgtAbs, _ := filepath.Abs(targetPath)
 	if curAbs == tgtAbs {
-		fmt.Fprintf(s.cfg.Out, "[resume] already on session %s\n", filepath.Base(targetPath))
+		if s.ui != nil {
+			printNotice(s.cfg.Out, "·", ansiDim, "resume", "already on "+filepath.Base(targetPath))
+		} else {
+			fmt.Fprintf(s.cfg.Out, "[resume] already on session %s\n", filepath.Base(targetPath))
+		}
 		return
 	}
 
 	l, err := store.Open(targetPath)
 	if err != nil {
-		fmt.Fprintf(s.cfg.ErrOut, "[resume] error: open target session: %v\n", err)
+		if s.ui != nil {
+			printNotice(s.cfg.ErrOut, "✗", ansiRed, "resume", fmt.Sprintf("open target session: %v", err))
+		} else {
+			fmt.Fprintf(s.cfg.ErrOut, "[resume] error: open target session: %v\n", err)
+		}
 		return
 	}
 	hdr := l.Header()
@@ -152,15 +172,27 @@ func (s *chatSession) resumeSession(arg string) {
 
 	profDir, err := s.profileDirForFingerprint(hdr.ProfileFingerprint, targetPath)
 	if err != nil {
-		fmt.Fprintf(s.cfg.ErrOut, "[resume] error: %v\n", err)
+		if s.ui != nil {
+			printNotice(s.cfg.ErrOut, "✗", ansiRed, "resume", err.Error())
+		} else {
+			fmt.Fprintf(s.cfg.ErrOut, "[resume] error: %v\n", err)
+		}
 		return
 	}
 	if err := s.restartSession(profDir, targetPath); err != nil {
-		fmt.Fprintf(s.cfg.ErrOut, "[resume] error: %v (stayed on current session)\n", err)
+		if s.ui != nil {
+			printNotice(s.cfg.ErrOut, "✗", ansiRed, "resume", fmt.Sprintf("%v (stayed on current session)", err))
+		} else {
+			fmt.Fprintf(s.cfg.ErrOut, "[resume] error: %v (stayed on current session)\n", err)
+		}
 		return
 	}
 	s.resetSessionUsageAndTrackers()
-	fmt.Fprintf(s.cfg.Out, "[resume] switched session=%s\n", filepath.Base(targetPath))
+	if s.ui != nil {
+		printNotice(s.cfg.Out, "✓", ansiGreen, "resumed", filepath.Base(targetPath))
+	} else {
+		fmt.Fprintf(s.cfg.Out, "[resume] switched session=%s\n", filepath.Base(targetPath))
+	}
 	s.printSessionBanner()
 }
 

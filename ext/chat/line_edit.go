@@ -21,15 +21,22 @@ type lineEditor struct {
 	rawFile *os.File
 	widthFn func() int
 
-	mu            sync.Mutex
-	active        bool
-	prompt        string
-	promptW       int
-	footer        string
-	buf           []rune
-	pos           int
-	lastCursorRow int
-	lastBlockRows int
+	mu                sync.Mutex
+	active            bool
+	prompt            string
+	promptW           int
+	footer            string
+	defaultInputStyle string
+	curInputStyle     string
+	steerPrompt       string
+	steerStyle        string
+	steering          bool
+	onSteerStart      func()
+	onSteerCancel     func()
+	buf               []rune
+	pos               int
+	lastCursorRow     int
+	lastBlockRows     int
 
 	completer  lineCompleter
 	compActive bool
@@ -150,20 +157,82 @@ func (e *lineEditor) handleTabLocked() bool {
 	return true
 }
 
+func (e *lineEditor) setInputStyle(style string) {
+	e.mu.Lock()
+	e.defaultInputStyle = style
+	e.mu.Unlock()
+}
+
+func (e *lineEditor) setSteerHooks(prompt, style string, onStart, onCancel func()) {
+	e.mu.Lock()
+	e.steerPrompt = prompt
+	e.steerStyle = style
+	e.onSteerStart = onStart
+	e.onSteerCancel = onCancel
+	e.mu.Unlock()
+}
+
+func (e *lineEditor) maybeEnterSteer() {
+	e.mu.Lock()
+	if e.prompt != "" || e.steering || e.steerPrompt == "" {
+		e.mu.Unlock()
+		return
+	}
+	onStart := e.onSteerStart
+	e.mu.Unlock()
+	if onStart != nil {
+		onStart()
+	}
+	e.mu.Lock()
+	if e.prompt == "" && !e.steering && e.steerPrompt != "" {
+		e.steering = true
+		e.prompt = e.steerPrompt
+		e.promptW = visibleStringWidth(e.steerPrompt)
+		e.curInputStyle = e.steerStyle
+		e.lastCursorRow = 0
+		e.lastBlockRows = 1
+	}
+	e.mu.Unlock()
+}
+
 func (e *lineEditor) setPrompt(p string) {
-	e.setPromptAndFooter(p, "")
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.steering {
+		return
+	}
+	wasActive := e.active && (e.prompt != "" || e.footer != "")
+	e.prompt = p
+	e.promptW = visibleStringWidth(p)
+	e.footer = ""
+	e.curInputStyle = ""
+	if !wasActive {
+		e.lastCursorRow = 0
+		e.lastBlockRows = 1
+	}
+	if e.active && e.prompt != "" {
+		_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+	}
 }
 
 func (e *lineEditor) setPromptAndFooter(p, f string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.prompt == p && e.footer == f {
+	if e.steering {
+		return
+	}
+	if e.prompt == p && e.footer == f && e.curInputStyle == e.defaultInputStyle {
 		return
 	}
 	wasActive := e.active && (e.prompt != "" || e.footer != "")
 	e.prompt = p
 	e.promptW = visibleStringWidth(p)
 	e.footer = f
+	if p != "" {
+		e.curInputStyle = e.defaultInputStyle
+	} else {
+		e.curInputStyle = ""
+	}
 	if !wasActive {
 		e.lastCursorRow = 0
 		e.lastBlockRows = 1
@@ -212,6 +281,7 @@ func (e *lineEditor) readLine() (string, error) {
 			e.addHistory(line)
 			// Suppress drawing a next prompt until REPL sets it via setPrompt;
 			// slash output and model streaming must own the rows that follow.
+			hadPromptOrBuf := e.prompt != "" || len(e.buf) > 0
 			hadFooter := (e.footer != "" || e.compHint != "") && e.lastBlockRows > 1
 			footerRow := e.lastBlockRows - 1
 			curRow := e.lastCursorRow
@@ -221,6 +291,8 @@ func (e *lineEditor) readLine() (string, error) {
 			e.prompt = ""
 			e.promptW = 0
 			e.footer = ""
+			e.curInputStyle = ""
+			e.steering = false
 			e.lastCursorRow = 0
 			e.lastBlockRows = 1
 			if hadFooter {
@@ -234,7 +306,7 @@ func (e *lineEditor) readLine() (string, error) {
 					clr.WriteString("\x1b[1A\r\x1b[2K")
 				}
 				_, _ = io.WriteString(e.out, clr.String())
-			} else {
+			} else if hadPromptOrBuf {
 				_, _ = io.WriteString(e.out, "\r\n")
 			}
 			e.mu.Unlock()
@@ -370,6 +442,7 @@ func (e *lineEditor) readLine() (string, error) {
 			if r < 0x20 || r == 0x7f {
 				continue
 			}
+			e.maybeEnterSteer()
 			e.mu.Lock()
 			e.clearCompletionLocked()
 			e.insertRunesLocked([]rune{r})
@@ -402,7 +475,33 @@ func (e *lineEditor) readSeqByte(timeout time.Duration) (byte, error) {
 func (e *lineEditor) handleEscape() {
 	next, err := e.readSeqByte(35 * time.Millisecond)
 	if err != nil {
-		return // bare ESC
+		// Bare ESC: cancel active mid-turn steer (resuming buffered stream) or dismiss completion bar.
+		e.mu.Lock()
+		if e.steering {
+			clr := e.renderClearBlockLocked()
+			e.clearCompletionLocked()
+			e.buf = nil
+			e.pos = 0
+			e.prompt = ""
+			e.promptW = 0
+			e.curInputStyle = ""
+			e.steering = false
+			e.lastCursorRow = 0
+			e.lastBlockRows = 1
+			onCancel := e.onSteerCancel
+			_, _ = io.WriteString(e.out, clr)
+			e.mu.Unlock()
+			if onCancel != nil {
+				onCancel()
+			}
+			return
+		}
+		if e.compActive || e.compHint != "" {
+			e.clearCompletionLocked()
+			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+		}
+		e.mu.Unlock()
+		return
 	}
 	if next == 'O' { // SS3 (application cursor keys)
 		fin, err := e.readSeqByte(35 * time.Millisecond)
@@ -431,6 +530,9 @@ func (e *lineEditor) handleEscape() {
 	p := params.String()
 	if p == "200" && fin == '~' { // bracketed paste
 		pasted := e.readBracketedPaste()
+		if len(pasted) > 0 {
+			e.maybeEnterSteer()
+		}
 		e.mu.Lock()
 		e.insertRunesLocked(pasted)
 		_, _ = io.WriteString(e.out, e.renderRedrawLocked())
@@ -438,6 +540,29 @@ func (e *lineEditor) handleEscape() {
 		return
 	}
 	e.applyCSIFinal(fin, p)
+}
+
+func (e *lineEditor) renderClearBlockLocked() string {
+	oldRows := e.lastBlockRows
+	if oldRows < 1 {
+		oldRows = 1
+	}
+	var b strings.Builder
+	b.WriteByte('\r')
+	if e.lastCursorRow > 0 {
+		fmt.Fprintf(&b, "\x1b[%dA", e.lastCursorRow)
+	}
+	for i := 0; i < oldRows; i++ {
+		b.WriteString("\x1b[2K")
+		if i < oldRows-1 {
+			b.WriteString("\x1b[B")
+		}
+	}
+	if oldRows > 1 {
+		fmt.Fprintf(&b, "\x1b[%dA", oldRows-1)
+	}
+	b.WriteByte('\r')
+	return b.String()
 }
 
 func (e *lineEditor) readBracketedPaste() []rune {
@@ -579,7 +704,16 @@ func (e *lineEditor) renderRedrawLocked() string {
 	b.WriteByte('\r')
 	// 3. Draw fresh prompt and buffer.
 	b.WriteString(e.prompt)
+	if e.curInputStyle != "" {
+		b.WriteString(e.curInputStyle)
+	}
 	b.WriteString(string(e.buf))
+	if e.curInputStyle != "" {
+		if !exactWrap {
+			b.WriteString("\x1b[K")
+		}
+		b.WriteString(ansiReset)
+	}
 	if exactWrap {
 		b.WriteString(" \r\x1b[K")
 	}

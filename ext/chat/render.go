@@ -66,6 +66,7 @@ var spinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦",
 type TTYRenderer struct {
 	out     io.Writer
 	errOut  io.Writer
+	gate    *pauseGate
 	colsFn  func() int
 	verbose bool
 
@@ -93,12 +94,14 @@ type TTYRenderer struct {
 }
 
 func NewTTYRenderer(out, errOut io.Writer, colsFn func() int) *TTYRenderer {
+	gate := newPauseGate(out, errOut)
 	r := &TTYRenderer{
-		out:    out,
-		errOut: errOut,
+		out:    gate.outWriter(),
+		errOut: gate.errWriter(),
+		gate:   gate,
 		colsFn: colsFn,
 	}
-	r.md = newStreamMarkdown(out, r.cols)
+	r.md = newStreamMarkdown(r.out, r.cols)
 	return r
 }
 
@@ -167,6 +170,9 @@ func (r *TTYRenderer) startTickerLocked() {
 }
 
 func (r *TTYRenderer) redrawLocked() {
+	if r.gate != nil && r.gate.IsPaused() {
+		return
+	}
 	cols := r.cols()
 	r.clearLiveLocked()
 	spin := spinnerFrames[r.spinIdx%len(spinnerFrames)]
@@ -407,6 +413,36 @@ func (r *TTYRenderer) ResumeAfterApproval() {
 		r.redrawLocked()
 		r.startTickerLocked()
 	}
+}
+
+// PauseForInput clears the live spinner and buffers subsequent terminal writes
+// so the user can compose a mid-turn steer message without cursor collision.
+func (r *TTYRenderer) PauseForInput() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopTickerLocked()
+	r.clearLiveLocked()
+	if r.gate != nil && r.gate.Pause() {
+		_, _ = io.WriteString(r.gate.out, "\r\n")
+	}
+}
+
+// ResumeFromInput flushes any buffered stream/tool output and resumes the live spinner.
+func (r *TTYRenderer) ResumeFromInput() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gate != nil {
+		r.gate.ResumeAndFlush()
+	}
+	if r.mode != "" && !r.verbose {
+		r.redrawLocked()
+		r.startTickerLocked()
+	}
+}
+
+// IsPausedForInput reports whether output is currently buffered for mid-turn input.
+func (r *TTYRenderer) IsPausedForInput() bool {
+	return r.gate != nil && r.gate.IsPaused()
 }
 
 // FeedToolProgress ingests a live stdout/stderr chunk from an executing tool.

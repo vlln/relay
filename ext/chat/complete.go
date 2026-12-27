@@ -233,6 +233,12 @@ func formatCompletionBar(labels []string, activeIdx, maxCols int) string {
 	var b strings.Builder
 	used := 0
 	shown := 0
+	if start > 0 {
+		b.WriteString(ansiDim)
+		b.WriteString("‹ ")
+		b.WriteString(ansiReset)
+		used += 2
+	}
 	for i := start; i < len(labels); i++ {
 		lbl := labels[i]
 		sep := 0

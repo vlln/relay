@@ -474,7 +474,11 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 		},
 		OnCompacted: func(firstKeptID string) {
 			s.syncUIStateFromSession()
-			fmt.Fprintf(s.cfg.ErrOut, "[compact] auto-compacted on context_overflow (first_kept_id=%s)\n", firstKeptID)
+			if s.ui != nil {
+				printNotice(s.cfg.ErrOut, "✓", ansiGreen, "compacted", "auto · first_kept "+shortID6(firstKeptID))
+			} else {
+				fmt.Fprintf(s.cfg.ErrOut, "[compact] auto-compacted on context_overflow (first_kept_id=%s)\n", firstKeptID)
+			}
 		},
 	})
 
@@ -498,6 +502,8 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 		} else {
 			fmt.Fprintf(s.cfg.ErrOut, "[usage] %s\n", res.FormatUsage())
 		}
+	} else if s.ui != nil {
+		fmt.Fprintln(s.cfg.ErrOut)
 	}
 	if beforeDone != nil {
 		beforeDone()
@@ -527,7 +533,11 @@ func (s *chatSession) applyCompactions(p *rpcclient.Client, wait time.Duration) 
 	for _, frame := range s.compOp.drainFrames(wait) {
 		if err := p.Send(frame); err == nil {
 			s.syncUIStateFromSession()
-			fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
+			if s.ui != nil {
+				printNotice(s.cfg.ErrOut, "✓", ansiGreen, "compacted", "first_kept "+shortID6(fmt.Sprint(frame["first_kept_id"])))
+			} else {
+				fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
+			}
 		}
 	}
 }
@@ -558,21 +568,27 @@ func (s *chatSession) advanceTurnNum() {
 }
 
 func (s *chatSession) promptLabel(color bool) string {
-	if s.ui != nil && color {
-		return fmt.Sprintf("%s %d> %s ", ansiTurnBadge, s.currentTurnNum(), ansiReset)
-	}
 	branch, leaf := "main", "root"
+	willFork := false
 	if l, err := store.Open(s.cfg.SessionDir); err == nil {
 		if b := l.ActiveBranch(); b != "" {
 			branch = b
 		}
 		if lf := l.ActiveLeafID(); lf != "" {
-			leaf = lf
-			if len(leaf) > 6 {
-				leaf = leaf[:6]
-			}
+			leaf = shortID6(lf)
 		}
+		willFork = l.Header().HEAD.RecordID != nil
 		_ = l.Close()
+	}
+	if s.ui != nil && color {
+		switch {
+		case willFork:
+			return fmt.Sprintf("%s @%s › %s", ansiForkAccent, leaf, ansiReset)
+		case branch != "main":
+			return fmt.Sprintf("%s %s › %s", ansiPromptAccent, branch, ansiReset)
+		default:
+			return ansiPromptAccent + " › " + ansiReset
+		}
 	}
 	tag := fmt.Sprintf("[%s@%s]", branch, leaf)
 	return styleANSI(color, "2", tag) + " " + styleANSI(color, "31", ">") + " "
@@ -705,11 +721,17 @@ func (s *chatSession) startSessionRPC() (*rpcclient.Client, error) {
 			}
 		},
 		OnCheckout: func(branch, leaf string) {
+			if s.ui != nil {
+				printNotice(s.cfg.Out, "✓", ansiGreen, "checkout", fmt.Sprintf("%s @ %s", branch, shortID6(leaf)))
+				return
+			}
 			fmt.Fprintf(s.cfg.Out, "[checkout] branch=%s leaf=%s\n", branch, leaf)
 		},
 		OnError: func(code, msg string, _ bool) {
 			if s.ui != nil {
 				s.ui.ClearLive()
+				printNotice(s.cfg.ErrOut, "✗", ansiRed, code, msg)
+				return
 			}
 			fmt.Fprintf(s.cfg.ErrOut, "[error:%s] %s\n", code, msg)
 		},
