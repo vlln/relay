@@ -622,16 +622,29 @@ func checkCoreAndLayoutGuards() error {
 			return fmt.Errorf("tests/unit/%s has no matching module", b)
 		}
 	}
+	processLeakRe := regexp.MustCompile(`(?i)(phi_?metrology|phi_?observer|pareto_?opt|round[0-9]+)`)
+	testFuncRe := regexp.MustCompile(`(?m)^func\s+((?:Test|Benchmark|Fuzz)[A-Za-z0-9_]*)\s*\(`)
 	if err := filepath.WalkDir("tests", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
 			return err
+		}
+		slash := filepath.ToSlash(path)
+		if strings.HasSuffix(path, "_test.go") && processLeakRe.MatchString(filepath.Base(path)) {
+			return fmt.Errorf("test file %s leaks process/workflow name; name tests after the domain or contract", slash)
 		}
 		src, rerr := mustRead(path)
 		if rerr != nil {
 			return rerr
 		}
 		if strings.Contains(src, `"../../`) {
-			return fmt.Errorf("hardcoded ../../ path forbidden in %s; use testutil.RepoRoot()", filepath.ToSlash(path))
+			return fmt.Errorf("hardcoded ../../ path forbidden in %s; use testutil.RepoRoot()", slash)
+		}
+		if strings.HasSuffix(path, "_test.go") {
+			for _, m := range testFuncRe.FindAllStringSubmatch(src, -1) {
+				if processLeakRe.MatchString(m[1]) {
+					return fmt.Errorf("test function %s in %s leaks process/workflow name; name tests after the domain or contract", m[1], slash)
+				}
+			}
 		}
 		return nil
 	}); err != nil {

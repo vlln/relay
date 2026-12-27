@@ -69,10 +69,9 @@ func seedOfflineSession(t *testing.T, sessionsRoot, name, fp, userPrompt string,
 	return dir
 }
 
-// Observer 6 [Dynamic · Internal/External · Temporal · Physical/Logical · Adversarial]:
-// Verifies session_switch.go offline: OS exclusive lock rollback on /resume failure,
+// Verifies session switching offline: OS exclusive lock rollback on /resume failure,
 // profileDirForFingerprint lookup, successful /resume switch, and /new fresh session.
-func TestPhiObserverSessionSwitchLockRollbackAndFingerprint(t *testing.T) {
+func TestSessionSwitchLockRollbackAndFingerprint(t *testing.T) {
 	bin := testutil.BuildRelay(t)
 	t.Setenv("TEST_KEY", "test-key")
 
@@ -243,11 +242,10 @@ sys.stdout.buffer.write(json.dumps({"rc": rc, "out": buf.decode("utf-8", "replac
 	return res.Out, res.RC
 }
 
-// Observer 7 [Dynamic · External · Temporal · Physical · Adversarial]:
 // Drives the real compiled `./relay chat` binary inside a POSIX PTY (60x24) to verify
 // raw-mode termios lifecycle, bracketed paste (>8 lines) folding to `[pasted N lines]`,
 // multiline input (`\` + Enter and Shift+Enter CSI u) with CJK wide chars, and clean exit.
-func TestPhiObserverRealPTYLineEditMultilineAndPaste(t *testing.T) {
+func TestRealPTYLineEditMultilineAndPaste(t *testing.T) {
 	bin := testutil.BuildRelay(t)
 	workDir := t.TempDir()
 	srcProf := testutil.WriteCLITestProfile(t, "")
@@ -286,12 +284,11 @@ func TestPhiObserverRealPTYLineEditMultilineAndPaste(t *testing.T) {
 	}
 }
 
-// Observer 8 [Dynamic · External · Temporal · Physical · Adversarial]:
 // Drives real compiled `./relay` in a POSIX PTY to verify:
 //  1. REPL `/resume` opens the inline picker, switches live to the selected session, and
 //     hands stdin cleanly back via `readCtrl` so subsequent `/status` & `/quit` work.
 //  2. CLI `relay resume` (no target, real TTY) opens the picker and exits 0 cleanly on Esc.
-func TestPhiObserverRealPTYResumePickerAndReadCtrlHandoff(t *testing.T) {
+func TestRealPTYResumePickerAndReadCtrlHandoff(t *testing.T) {
 	bin := testutil.BuildRelay(t)
 	workDir := t.TempDir()
 	srcProf := testutil.WriteCLITestProfile(t, "")

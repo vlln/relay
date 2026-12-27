@@ -17,11 +17,10 @@ import (
 	"relay/internal/trace"
 )
 
-// Observer 1 [Dynamic · External · Temporal · Physical/Logical · Adversarial]:
-// Exercises session picker window scrolling (>8 sessions), wrap-around navigation,
+// Verifies session picker window scrolling (>8 sessions), wrap-around navigation,
 // zero-match filter + Backspace/Ctrl+U recovery, CJK wide-char preview clipping on
 // narrow terminals, corrupted session directory resilience, and non-TTY fallback.
-func TestPhiObserverSessionPickerAdversarialBoundaries(t *testing.T) {
+func TestSessionPickerAdversarialBoundaries(t *testing.T) {
 	workDir := t.TempDir()
 	root := filepath.Join(workDir, ".relay", "sessions")
 	now := time.Now()
@@ -47,7 +46,6 @@ func TestPhiObserverSessionPickerAdversarialBoundaries(t *testing.T) {
 	}
 
 	// 1. Scroll down 9 times (past 8-row window) using mixed Down arrow and Ctrl+N, then Enter.
-	// Newest-first order: index 0 = dirs[11], index 9 = dirs[2] (corruptDir may appear if ListSessions includes it, so assert valid selection & overflow hint).
 	var out bytes.Buffer
 	seq := strings.Repeat("\x1b[B", 5) + strings.Repeat("\x0e", 4) + "\r"
 	chosen, ok := chat.PickSessionFromReader(root, dirs[11], strings.NewReader(seq), &out, 48)
@@ -95,9 +93,8 @@ func TestPhiObserverSessionPickerAdversarialBoundaries(t *testing.T) {
 	}
 }
 
-// Observer 2 [Dynamic · External · Instant · Logical · Adversarial]:
-// Exercises `/checkout` completion across multiple branches, deduplication, and `root` reset.
-func TestPhiObserverCheckoutCompletionMultiBranch(t *testing.T) {
+// Verifies `/checkout` completion across multiple branches, deduplication, and `root` reset.
+func TestCheckoutCompletionMultiBranch(t *testing.T) {
 	workDir := t.TempDir()
 	sessDir := filepath.Join(workDir, ".relay", "sessions", "20261227-080000-multi")
 	l, err := store.OpenOrCreate(sessDir, "20261227-080000-multi", "fp-test")
@@ -154,9 +151,8 @@ func TestPhiObserverCheckoutCompletionMultiBranch(t *testing.T) {
 	}
 }
 
-// Observer 3a [Dynamic · External · Temporal · Physical · Adversarial]:
 // Verifies the StartWaiting 200ms grace-period contract (must render by 260ms).
-func TestPhiObserverStartWaiting200msContract(t *testing.T) {
+func TestStartWaiting200msGracePeriod(t *testing.T) {
 	var out, errOut bytes.Buffer
 	r := chat.NewTTYRenderer(&out, &errOut, func() int { return 72 })
 
@@ -171,10 +167,9 @@ func TestPhiObserverStartWaiting200msContract(t *testing.T) {
 	}
 }
 
-// Observer 3b [Dynamic · Internal/External · Temporal · Physical · Adversarial]:
 // Exercises TTYRenderer under `-race` with waiting spinner firing (360ms),
 // concurrent streaming writes, and repeated PauseForInput/ResumeFromInput interleavings.
-func TestPhiObserverTTYRendererConcurrencyAndPauseInterleaving(t *testing.T) {
+func TestTTYRendererConcurrencyAndPauseInterleaving(t *testing.T) {
 	var out, errOut bytes.Buffer
 	r := chat.NewTTYRenderer(&out, &errOut, func() int { return 72 })
 
@@ -235,10 +230,9 @@ func TestPhiObserverTTYRendererConcurrencyAndPauseInterleaving(t *testing.T) {
 	}
 }
 
-// Observer 4 [Dynamic · External · Instant · Logical/Physical · Adversarial]:
 // Verifies long-history (>28 entries) `/tree` folding, compaction entry (`≈`),
 // and strict line-width clamping on narrow terminals with CJK text.
-func TestPhiObserverLongTreeFoldingAndNarrowWidth(t *testing.T) {
+func TestLongTreeFoldingAndNarrowWidth(t *testing.T) {
 	sessDir := filepath.Join(t.TempDir(), "20261227-081500-long")
 	l, err := store.OpenOrCreate(sessDir, "20261227-081500-long", "fp-test")
 	if err != nil {
@@ -290,9 +284,8 @@ func TestPhiObserverLongTreeFoldingAndNarrowWidth(t *testing.T) {
 	}
 }
 
-// Observer 5 [Dynamic · External · Instant · Logical · Adversarial]:
-// Black-box CLI contract probe against the compiled `./relay` binary in non-TTY mode.
-func TestPhiObserverCLIBinaryResumeContract(t *testing.T) {
+// Black-box CLI contract check against the compiled `./relay` binary in non-TTY mode.
+func TestCLIBinaryResumeContract(t *testing.T) {
 	binPath := filepath.Join("..", "..", "..", "relay")
 	if _, err := os.Stat(binPath); err != nil {
 		t.Skipf("compiled relay binary not present at %s: %v", binPath, err)

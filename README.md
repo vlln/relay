@@ -49,14 +49,14 @@ export OPENAI_API_KEY="sk-..."        # or ANTHROPIC_API_KEY / DEEPSEEK_API_KEY
 ./relay -p "Fix the failing tests"          # -p boolean one-shot mode (never swallows trailing flags)
 git diff | ./relay -p                       # bare -p (or `relay -p -`) reads the prompt from piped stdin
 ./relay chat "Fix the failing tests" -m openai_chat/gpt-4o   # -m/--model and flags may follow positional prompt
-./relay resume                              # continue most recent session in .relay/sessions
+./relay resume                              # interactive session picker on TTY (auto-resumes latest in non-TTY / -p)
 ./relay --resume task-alpha "Continue this" # resume by number / exact name / prefix (or `relay resume [target]`)
 ./relay chat --session task-alpha           # --session also accepts saved session number/name (paths still work)
 ./relay chat -C ./sub --thinking medium     # -C alias for --cwd; default Relay prompt + 4-tool minimal preset
 ./relay help chat                           # grouped help (also `relay help <command>`)
 ```
 
-Interactive session highlights: `/new` starts a genuinely fresh session (resetting context), `/resume [#|name]` lists or switches saved sessions, `/model [proto/]model` and `/thinking [level]` (`off|low|medium|high`) switch model or reasoning effort on a forked session, `/compact [focus]` runs structured LLM handoff compaction (pluggable via `$RELAY_COMPACT`, with heuristic fallback), `/tree` inspects branches, and `/checkout <id|root>` moves HEAD across branches. With `--approve ask`, answering `always` auto-approves only the exact shell command (or that specific non-shell tool) for the current session — never all future shell commands.
+Interactive session highlights: `/new` starts a genuinely fresh session (resetting context), `/resume [#|name]` opens an inline filterable session picker with summaries (and Tab completion) or switches directly with OS-lock rollback on failure, `/model [proto/]model` and `/thinking [level]` (`off|low|medium|high`) switch model or reasoning effort on a forked session, `/compact [focus]` runs structured LLM handoff compaction (pluggable via `$RELAY_COMPACT`, with heuristic fallback), `/tree` renders the full branch tree (preserving future nodes after `/checkout`), and `/checkout <id|root>` moves HEAD across branches. On a TTY, the minimal reference REPL also supports multiline input, dropdown Tab completion, mid-turn steer output buffering, and a 200ms waiting indicator while preserving native terminal scrollback. With `--approve ask`, answering `always` auto-approves only the exact shell command (or that specific non-shell tool) for the current session — never all future shell commands.
 
 Zero-config startup defaults to a self-contained Relay system prompt (`operating inside relay`, date + CWD only) plus the minimal 4-tool preset (`read`, `bash`, `edit`, `write`). It never probes `PATH` for or references external agent installations such as pi. Auto-discovers `AGENTS.md` (including nested subdirectory `AGENTS.md` on first file access) and zero-copy skills from `~/.agents/skills/`, `.agents/skills/`, or `.relay/skills/` (project overrides global; symlinks supported; indexed by path + SHA-256 without copying into cached profiles; invoke explicitly with `/skill:<name>`). Composable `--tool-sets`: `fs,shell,pty,subagent,web,pi` (pass `--tool-sets` explicitly to override the default `pi` tool set).
 
@@ -200,7 +200,7 @@ _, _, _ = drv.Checkout(earlierEntryID)
 
 ## Specs & verification
 
-- Specs: [Kernel Model](docs/spec/01-kernel-model.md) · [Wire & Trace](docs/spec/02-wire-and-trace.md) · [Binary Layout](docs/spec/03-binary-and-ecosystem.md) · [Acceptance](docs/spec/04-acceptance-criteria.md)
+- Specs: [Kernel Model](docs/spec/01-kernel-model.md) · [Wire & Trace](docs/spec/02-wire-and-trace.md) · [Binary Layout](docs/spec/03-binary-and-ecosystem.md) · [Acceptance](docs/spec/04-acceptance-criteria.md) · [Chat REPL](docs/spec/05-chat-repl.md)
 - Formal: [`kernel.tla`](docs/spec/kernel.tla) · [`KernelMutants.tla`](docs/spec/KernelMutants.tla) · [`KernelTrace.tla`](docs/spec/KernelTrace.tla) · [`driver_policy.tla`](docs/spec/driver_policy.tla) · [`tlc-latest.log`](docs/spec/tlc-latest.log) · [`store_diff_test.go`](tests/verification/store_diff_test.go)
 - Gate: `make guard vet test fuzz tlc cross-check`
 
