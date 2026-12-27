@@ -31,7 +31,7 @@
 
 ```bash
 make build                            # single static binary (all built-in tools included)
-export ANTHROPIC_API_KEY="sk-ant-..." # or OPENAI_API_KEY / DEEPSEEK_API_KEY
+export OPENAI_API_KEY="sk-..."        # or ANTHROPIC_API_KEY / DEEPSEEK_API_KEY
 ./relay                               # interactive session (auto-loads AGENTS.md & skills)
 ./relay "Fix the failing tests"       # one-shot prompt
 ```
