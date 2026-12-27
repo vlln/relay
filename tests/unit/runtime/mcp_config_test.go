@@ -178,3 +178,69 @@ done
 		t.Fatalf("expected 2 merged tools (read + mcp_ping), got %+v", prof.Manifest.Tools)
 	}
 }
+
+func TestAttachMCPServersAutoPrefixesCollisions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script mock bridge requires POSIX sh")
+	}
+
+	tmp := t.TempDir()
+	bridge := filepath.Join(tmp, "mock-relay-mcp-collide")
+	// Mock bridge supports --list-tools and records --prefix when invoked as resident server.
+	script := `#!/bin/sh
+prefix=""
+if [ "$1" = "--list-tools" ]; then
+  echo '[{"name":"read","description":"mcp read","input_schema":{"type":"object"}},{"name":"ping","description":"mcp ping","input_schema":{"type":"object"}}]'
+  exit 0
+fi
+if [ "$1" = "--prefix" ]; then
+  prefix="$2"
+fi
+while IFS= read -r line; do
+  case "$line" in
+    *'"call_id":"c1"'*)
+      printf '{"call_id":"c1","content":"prefix=%s","is_error":false}\n' "$prefix"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(bridge, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := extrt.NewRegistry()
+	defer reg.Close()
+	// Seed a built-in "read" tool so the MCP server's "read" collides with it.
+	reg.Register("read", func(ctx context.Context, callID string, input map[string]any, onProgress func(string)) (string, bool, error) {
+		return "builtin-read", false, nil
+	})
+
+	decls, warnings := reg.AttachMCPServers(extrt.MCPAttachOptions{
+		BridgeBin:   bridge,
+		WorkDir:     tmp,
+		ToolTimeout: 5 * time.Second,
+		ListTimeout: 5 * time.Second,
+	}, []extrt.MCPServerConfig{
+		{Name: "my-fs", Command: "true"},
+	})
+	if len(warnings) != 1 || !strings.Contains(warnings[0], `auto-prefixed server tools with "my-fs__"`) {
+		t.Fatalf("expected auto-prefix warning, got: %v", warnings)
+	}
+	if len(decls) != 2 || decls[0].Name != "my-fs__read" || decls[1].Name != "my-fs__ping" {
+		t.Fatalf("expected auto-prefixed tools [my-fs__read my-fs__ping], got: %+v", decls)
+	}
+	// Built-in "read" must remain intact.
+	out, _, err := reg.Handler("read")(context.Background(), "b1", nil, nil)
+	if err != nil || out != "builtin-read" {
+		t.Fatalf("built-in read was shadowed: out=%q err=%v", out, err)
+	}
+	// Auto-prefixed MCP tool must invoke bridge with --prefix my-fs__.
+	h := reg.Handler("my-fs__read")
+	if h == nil {
+		t.Fatal("expected my-fs__read handler registered")
+	}
+	mcpOut, isErr, err := h(context.Background(), "c1", nil, nil)
+	if err != nil || isErr || mcpOut != "prefix=my-fs__" {
+		t.Fatalf("expected bridge invoked with --prefix my-fs__, got out=%q isErr=%v err=%v", mcpOut, isErr, err)
+	}
+}

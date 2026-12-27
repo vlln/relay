@@ -20,6 +20,7 @@ import (
 	"relay/ext/hooks"
 	"relay/ext/rpcclient"
 	"relay/ext/runtime"
+	"relay/ext/session"
 	"relay/ext/toolhost"
 	"relay/internal/profile"
 	"relay/internal/trace"
@@ -410,7 +411,8 @@ func Run(args []string) error {
 	fs.Var(&toolSets, "tool-sets", "built-in tool sets for zero-config mode: fs, shell, pty, subagent, web, pi (repeatable or comma-separated)")
 	sessionsDir := fs.String("sessions-dir", defaultACPSessionsDir(), "directory to store Relay session traces")
 	toolsCfg := fs.String("tools", "", "optional external resident-jsonl tools JSON config")
-	autoApprove := fs.Bool("auto-approve", false, "skip ACP session/request_permission prompts and auto-approve tools")
+	approve := fs.String("approve", "", "tool approval policy: ask, auto (matches relay chat --approve)")
+	autoApprove := fs.Bool("auto-approve", false, "shorthand for --approve auto (skip ACP session/request_permission prompts)")
 	daemonSock := fs.String("daemon", os.Getenv("RELAY_DAEMON"), "optional relay serve Unix socket path (defaults to $RELAY_DAEMON)")
 	toolTimeout := fs.Duration("tool-timeout", 60*time.Second, "default timeout for built-in and session MCP tools")
 	cancelGrace := fs.Duration("cancel-grace", 300*time.Millisecond, "soft cancel grace period for session MCP tools")
@@ -424,6 +426,14 @@ func Run(args []string) error {
 	if _, _, err := compiler.ParseThinking(*thinking); err != nil {
 		return err
 	}
+	resolvedAutoApprove := *autoApprove
+	if strings.TrimSpace(*approve) != "" {
+		mode, err := session.NormalizeMode(*approve)
+		if err != nil {
+			return fmt.Errorf("--approve: %w", err)
+		}
+		resolvedAutoApprove = (mode == session.ModeAuto)
+	}
 	if *profileDir != "" && (*modelSpec != "" || *thinking != "" || len(toolSets) > 0) {
 		fmt.Fprintf(os.Stderr, "relay-acp: warning: --profile is set; ignoring zero-config flags (--model/--thinking/--tool-sets)\n")
 	}
@@ -433,7 +443,7 @@ func Run(args []string) error {
 	srv := &acpServer{
 		ctx: srvCtx, relayBin: *relayBin, daemonSocket: *daemonSock, mcpBin: resolvedMCPBin, mcpPrefixArgs: mcpPrefixArgs, noMCP: *noMCP, profileDir: *profileDir, modelSpec: *modelSpec, thinking: *thinking,
 		toolSets: toolSets, sessionsDir: *sessionsDir,
-		toolsCfg: *toolsCfg, autoApprove: *autoApprove, toolTimeout: *toolTimeout, cancelGrace: *cancelGrace, idleTTL: *idleTTL,
+		toolsCfg: *toolsCfg, autoApprove: resolvedAutoApprove, toolTimeout: *toolTimeout, cancelGrace: *cancelGrace, idleTTL: *idleTTL,
 		pending: make(map[string]chan jsonRPCMsg), sessions: make(map[string]*acpSession), hibernated: make(map[string]hibernatedSession),
 	}
 	defer srv.closeAll()

@@ -239,6 +239,13 @@ func (r *Registry) AttachMCPServers(opts MCPAttachOptions, servers []MCPServerCo
 		cancelGrace = 300 * time.Millisecond
 	}
 
+	used := make(map[string]bool)
+	r.mu.RLock()
+	for name := range r.handlers {
+		used[name] = true
+	}
+	r.mu.RUnlock()
+
 	var discovered []profile.ToolDeclaration
 	var warnings []string
 
@@ -298,8 +305,33 @@ func (r *Registry) AttachMCPServers(opts MCPAttachOptions, servers []MCPServerCo
 			}
 			continue
 		}
+		colliding := firstCollidingTool(decls, used)
+		if colliding != "" {
+			if ms.Prefix == "" {
+				autoPrefix := pickNonCollidingMCPPrefix(ms.Name, decls, used)
+				bridgeArgs = append([]string{"--prefix", autoPrefix}, bridgeArgs...)
+				for i := range decls {
+					decls[i].Name = autoPrefix + decls[i].Name
+				}
+				warnings = append(warnings, fmt.Sprintf("mcp server %q tool %q collided with an existing tool; auto-prefixed server tools with %q", ms.Name, colliding, autoPrefix))
+			} else {
+				filtered := decls[:0]
+				for _, d := range decls {
+					if used[d.Name] {
+						warnings = append(warnings, fmt.Sprintf("mcp server %q tool %q skipped because it collides with an existing tool", ms.Name, d.Name))
+						continue
+					}
+					filtered = append(filtered, d)
+				}
+				decls = filtered
+				if len(decls) == 0 {
+					continue
+				}
+			}
+		}
 		toolNames := make([]string, 0, len(decls))
 		for _, d := range decls {
+			used[d.Name] = true
 			toolNames = append(toolNames, d.Name)
 			discovered = append(discovered, d)
 		}
@@ -381,4 +413,49 @@ func PrepareSessionProfile(baseProfileDir, sessDir string, extraTools []profile.
 		}
 	}
 	return sessProfileDir, nil
+}
+
+func firstCollidingTool(decls []profile.ToolDeclaration, used map[string]bool) string {
+	for _, d := range decls {
+		if used[d.Name] {
+			return d.Name
+		}
+	}
+	return ""
+}
+
+func sanitizeMCPPrefix(name string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(name) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		return "mcp"
+	}
+	return out
+}
+
+func pickNonCollidingMCPPrefix(serverName string, decls []profile.ToolDeclaration, used map[string]bool) string {
+	base := sanitizeMCPPrefix(serverName)
+	for n := 1; ; n++ {
+		cand := base + "__"
+		if n > 1 {
+			cand = fmt.Sprintf("%s_%d__", base, n)
+		}
+		conflict := false
+		for _, d := range decls {
+			if used[cand+d.Name] {
+				conflict = true
+				break
+			}
+		}
+		if !conflict {
+			return cand
+		}
+	}
 }
