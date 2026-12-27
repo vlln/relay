@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -30,13 +31,20 @@ func TestDaemonMultiSessionNoHeadOfLineBlocking(t *testing.T) {
 		fl := w.(http.Flusher)
 
 		if strings.Contains(bodyStr, "SLOW_STREAM_A") {
+			// Windows CI (NTFS + race detector) has noticeably higher per-append
+			// latency; stretch Session A's stream so Session B's budget stays
+			// meaningful without becoming a timing flake.
+			chunkDelay := 80 * time.Millisecond
+			if runtime.GOOS == "windows" {
+				chunkDelay = 150 * time.Millisecond
+			}
 			for i := 0; i < 6; i++ {
 				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"chunk%d \"}}]}\n\n", i)
 				fl.Flush()
 				if i == 0 {
 					aOnce.Do(func() { aStreaming <- struct{}{} })
 				}
-				time.Sleep(80 * time.Millisecond)
+				time.Sleep(chunkDelay)
 			}
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			fl.Flush()
@@ -117,8 +125,12 @@ func TestDaemonMultiSessionNoHeadOfLineBlocking(t *testing.T) {
 		t.Fatalf("Session A already finished before Session B completed (bElapsed=%v, endA=%+v)", bElapsed, endA)
 	default:
 	}
-	if bElapsed > 250*time.Millisecond {
-		t.Fatalf("Session B (20 appends + 1 run) took %v during Session A stream (want <= 250ms)", bElapsed)
+	bBudget := 250 * time.Millisecond
+	if runtime.GOOS == "windows" {
+		bBudget = 500 * time.Millisecond
+	}
+	if bElapsed > bBudget {
+		t.Fatalf("Session B (20 appends + 1 run) took %v during Session A stream (want <= %v)", bElapsed, bBudget)
 	}
 
 	select {

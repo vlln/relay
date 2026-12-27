@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -251,20 +252,25 @@ func TestCompactExternalOperatorAndRelayCompactOnce(t *testing.T) {
 	}
 
 	// 2. Verify $RELAY_COMPACT external operator override via SummarizeOrExternal.
-	fakeBin := filepath.Join(t.TempDir(), "custom-compact.sh")
-	script := "#!/bin/sh\ncat <<'JSON'\n{\"summary\":\"<runtime kind=\\\"compaction\\\">\\n## Goal\\nExternal operator summary\\n</runtime>\",\"first_kept_id\":\"e7\",\"used_llm\":true}\nJSON\n"
-	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake compact bin: %v", err)
-	}
-	t.Setenv("RELAY_COMPACT", fakeBin)
-	extRes, ok := compact.SummarizeOrExternal(context.Background(), compact.Request{
-		SessionDir: sessDir,
-		KeepSteps:  1,
+	t.Run("external operator", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("external operator fixture uses POSIX sh")
+		}
+		fakeBin := filepath.Join(t.TempDir(), "custom-compact.sh")
+		script := "#!/bin/sh\ncat <<'JSON'\n{\"summary\":\"<runtime kind=\\\"compaction\\\">\\n## Goal\\nExternal operator summary\\n</runtime>\",\"first_kept_id\":\"e7\",\"used_llm\":true}\nJSON\n"
+		if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake compact bin: %v", err)
+		}
+		t.Setenv("RELAY_COMPACT", fakeBin)
+		extRes, ok := compact.SummarizeOrExternal(context.Background(), compact.Request{
+			SessionDir: sessDir,
+			KeepSteps:  1,
+		})
+		if !ok {
+			t.Fatalf("expected SummarizeOrExternal to succeed")
+		}
+		if !strings.Contains(extRes.Summary, "External operator summary") || extRes.KeepFromID != "e7" {
+			t.Fatalf("unexpected external operator result: %+v", extRes)
+		}
 	})
-	if !ok {
-		t.Fatalf("expected SummarizeOrExternal to succeed")
-	}
-	if !strings.Contains(extRes.Summary, "External operator summary") || extRes.KeepFromID != "e7" {
-		t.Fatalf("unexpected external operator result: %+v", extRes)
-	}
 }
