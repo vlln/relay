@@ -60,7 +60,7 @@ func TestDaemonMultiSessionNoHeadOfLineBlocking(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "test-key")
 	profDir := buildOpenAIProfile(t, srv.URL)
 
-	sock := filepath.Join(t.TempDir(), "daemon.sock")
+	sock := filepath.Join(shortSocketDir(t), "daemon.sock")
 	ds := daemon.NewServer(daemon.Config{SocketPath: sock, IdleTTL: time.Minute})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
