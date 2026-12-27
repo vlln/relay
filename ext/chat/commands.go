@@ -22,7 +22,7 @@ func printHelp(out io.Writer, color bool) {
 		{"/status", "show session, leaf, profile, compaction settings"},
 		{"/model [proto/]model", "show or switch model on a forked session"},
 		{"/thinking [level]", "show or set thinking level (off|low|medium|high)"},
-		{"/compact [summary]", "append a manual summary snapshot"},
+		{"/compact [focus]", "compact context with optional focus instructions"},
 		{"/new", "start a new session with current profile (resets context)"},
 		{"/resume [#|name]", "list sessions or switch to a saved session"},
 		{"/tree", "show branches and recent entries with HEAD"},
