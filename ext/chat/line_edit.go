@@ -139,12 +139,15 @@ func (e *lineEditor) readLine() (string, error) {
 			e.lastCursorRow = 0
 			e.lastBlockRows = 1
 			if hadFooter {
-				// Erase the transient footer row below the submitted input so scrollback stays clean.
+				// Erase the blank gap + transient footer row below the submitted input so scrollback stays clean.
 				var clr strings.Builder
 				if footerRow > curRow {
 					fmt.Fprintf(&clr, "\x1b[%dB", footerRow-curRow)
 				}
 				clr.WriteString("\r\x1b[2K")
+				if footerRow > curRow+1 {
+					clr.WriteString("\x1b[1A\r\x1b[2K")
+				}
 				_, _ = io.WriteString(e.out, clr.String())
 			} else {
 				_, _ = io.WriteString(e.out, "\r\n")
@@ -233,6 +236,9 @@ func (e *lineEditor) readLine() (string, error) {
 						fmt.Fprintf(&clr, "\x1b[%dB", footerRow-curRow)
 					}
 					clr.WriteString("\r\x1b[2K")
+					if footerRow > curRow+1 {
+						clr.WriteString("\x1b[1A\r\x1b[2K")
+					}
 					_, _ = io.WriteString(e.out, clr.String())
 				} else {
 					_, _ = io.WriteString(e.out, "\r\n")
@@ -485,13 +491,14 @@ func (e *lineEditor) renderRedrawLocked() string {
 	if e.footer != "" {
 		fVis := visibleStringWidth(e.footer)
 		if fVis < w {
-			b.WriteString("\r\n")
+			// Leave 1 blank breathing row between the input line and the bottom HUD.
+			b.WriteString("\r\n\r\n")
 			if pad := w - 1 - fVis; pad > 0 {
 				b.WriteString(strings.Repeat(" ", pad))
 			}
 			b.WriteString(e.footer)
-			drawnLastRow = lastRow + 1
-			newRows = lastRow + 2
+			drawnLastRow = lastRow + 2
+			newRows = lastRow + 3
 		}
 	}
 	// 4. Position cursor at logical cursor cell.

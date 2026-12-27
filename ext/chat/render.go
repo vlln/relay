@@ -3,6 +3,7 @@ package chat
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,9 +26,8 @@ const (
 	ansiBrightWhite = "\x1b[97m"
 	ansiTurnBadge   = "\x1b[48;5;236;38;5;111m"
 
-	maxThinkingPreviewLines = 4
-	maxToolPreviewLines     = 4
-	maxErrorTailLines       = 8
+	maxShortThinkingLines = 3
+	maxErrorTailLines     = 8
 )
 
 // BannerInfo holds startup session metadata for the borderless jcode-style header.
@@ -55,50 +55,51 @@ type FooterInfo struct {
 var spinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // TTYRenderer provides a zero-dependency, native-scrollback ANSI UI layer for
-// interactive `relay chat` sessions: in-place folded tool execution with a
-// bounded 4-line live tail, collapsible thinking timer, lightweight fenced
-// code-block styling, and a compact per-turn HUD line.
-//
-// When stdout/stderr is not a color-capable TTY, chatSession leaves ui == nil
-// and falls back to plain-text output for full script/pipe compatibility.
+// interactive `relay chat` sessions:
+//   - strictly single-line live status refresh (\r\x1b[2K) so scrollback never
+//     accumulates orphaned preview lines,
+//   - consistent dim-italic thinking display (short <=3 lines kept in full,
+//     longer thoughts cleanly collapsed to a 1-line summary),
+//   - streaming Markdown (**bold**, `code`, # headings, ``` fences) with
+//     ANSI/CJK-aware word wrapping,
+//   - accurate exit-code error detection and vertical breathing room.
 type TTYRenderer struct {
 	out     io.Writer
 	errOut  io.Writer
 	colsFn  func() int
 	verbose bool
 
-	mu             sync.Mutex
-	liveRows       int       // number of live ANSI rows currently drawn on errOut (excluding current cursor line)
-	liveActive     bool      // whether a live block is currently drawn on errOut
-	mode           string    // "", "thinking", "prepare", "tools"
-	spinIdx        int
-	startedAt      time.Time
-	prepareName    string
+	mu                sync.Mutex
+	liveActive        bool   // single-line transient status currently drawn on errOut
+	mode              string // "", "thinking", "prepare", "tools"
+	spinIdx           int
+	startedAt         time.Time
+	prepareName       string
 	activeCalls       []trace.Block
-	previewLines      []string
+	lastPreviewLine   string
 	previewPartial    string
 	totalLines        int
-	thinkingLines     []string
+	thinkingHead      []string // first <= maxShortThinkingLines lines (never mid-sentence)
+	thinkingLatest    string
 	thinkingPartial   string
 	thinkingTotal     int
 	thinkingHasOutput bool
+	needProseGap      bool // insert 1 blank line before next assistant text after tool/thinking
 	lastDraw          time.Time
 	stopTick          chan struct{}
 
-	// Lightweight streaming Markdown state for assistant text on out.
-	mdMu        sync.Mutex
-	inFence     bool
-	atLineStart bool
-	lineBuf     strings.Builder
+	mdMu sync.Mutex
+	md   *streamMarkdown
 }
 
 func NewTTYRenderer(out, errOut io.Writer, colsFn func() int) *TTYRenderer {
-	return &TTYRenderer{
-		out:         out,
-		errOut:      errOut,
-		colsFn:      colsFn,
-		atLineStart: true,
+	r := &TTYRenderer{
+		out:    out,
+		errOut: errOut,
+		colsFn: colsFn,
 	}
+	r.md = newStreamMarkdown(out, r.cols)
+	return r
 }
 
 func (r *TTYRenderer) SetVerbose(v bool) {
@@ -122,19 +123,15 @@ func (r *TTYRenderer) cols() int {
 	return 80
 }
 
-// clearLiveLocked erases the currently drawn live block on errOut so the cursor
-// returns to column 0 of the block's first line.
+// clearLiveLocked erases the single-line transient status on errOut.
+// Because live indicators never exceed 1 physical row, \r\x1b[2K cannot leave
+// ghost lines in terminal scrollback even when the viewport scrolls.
 func (r *TTYRenderer) clearLiveLocked() {
 	if !r.liveActive {
 		return
 	}
-	if r.liveRows > 0 {
-		fmt.Fprintf(r.errOut, "\x1b[%dA\r\x1b[J", r.liveRows)
-	} else {
-		fmt.Fprint(r.errOut, "\r\x1b[J")
-	}
+	fmt.Fprint(r.errOut, "\r\x1b[2K")
 	r.liveActive = false
-	r.liveRows = 0
 }
 
 func (r *TTYRenderer) stopTickerLocked() {
@@ -180,62 +177,40 @@ func (r *TTYRenderer) redrawLocked() {
 		if r.verbose {
 			return
 		}
-		rows := 0
-		preview := r.thinkingPreviewLinesLocked(cols)
-		if len(preview) > 0 {
-			for i, pl := range preview {
-				if i > 0 {
-					fmt.Fprint(r.errOut, "\n")
-					rows++
-				}
-				fmt.Fprintf(r.errOut, "%s%s%s", ansiDimItalic, clipCols(pl, cols-1), ansiReset)
-			}
-			status := clipCols(fmt.Sprintf("%s thinking · %s", spin, elapsed), cols-1)
-			fmt.Fprintf(r.errOut, "\n%s%s%s", ansiDim, status, ansiReset)
-			rows++
-		} else {
-			line := clipCols(fmt.Sprintf("%s thinking · %s  (Ctrl-C to abort)", spin, elapsed), cols-1)
-			fmt.Fprintf(r.errOut, "%s%s%s", ansiDim, line, ansiReset)
+		snippet := strings.TrimSpace(r.thinkingLatest)
+		if snippet == "" {
+			snippet = strings.TrimSpace(r.thinkingPartial)
 		}
+		var line string
+		if snippet != "" {
+			line = clipCols(fmt.Sprintf("%s thinking · %s · %s", spin, elapsed, snippet), cols-1)
+		} else {
+			line = clipCols(fmt.Sprintf("%s thinking · %s  (Ctrl-C to abort)", spin, elapsed), cols-1)
+		}
+		fmt.Fprintf(r.errOut, "%s%s%s", ansiDimItalic, line, ansiReset)
 		r.liveActive = true
-		r.liveRows = rows
 	case "prepare":
-		line := clipCols(fmt.Sprintf("  %s preparing %s…  %s", spin, r.prepareName, elapsed), cols-1)
+		line := clipCols(fmt.Sprintf("%s preparing %s… · %s", spin, r.prepareName, elapsed), cols-1)
 		fmt.Fprintf(r.errOut, "%s%s%s", ansiDim, line, ansiReset)
 		r.liveActive = true
-		r.liveRows = 0
 	case "tools":
 		if r.verbose {
 			return
 		}
 		header := formatCallsHeader(r.activeCalls)
-		hdrLine := clipCols(fmt.Sprintf("  %s %s  (%s · Ctrl-C to abort)", spin, header, elapsed), cols-1)
-		fmt.Fprintf(r.errOut, "%s%s%s", ansiCyan, hdrLine, ansiReset)
-		rows := 0
-		for _, pl := range r.previewLines {
-			trimmed := clipCols(pl, cols-6)
-			fmt.Fprintf(r.errOut, "\n%s    │ %s%s", ansiDim, trimmed, ansiReset)
-			rows++
+		var line string
+		if r.lastPreviewLine != "" {
+			line = clipCols(fmt.Sprintf("%s %s · %s · %s", spin, header, elapsed, r.lastPreviewLine), cols-1)
+		} else {
+			line = clipCols(fmt.Sprintf("%s %s · %s  (Ctrl-C to abort)", spin, header, elapsed), cols-1)
 		}
+		fmt.Fprintf(r.errOut, "%s%s%s", ansiCyan, line, ansiReset)
 		r.liveActive = true
-		r.liveRows = rows
 	}
 	r.lastDraw = time.Now()
 }
 
-func (r *TTYRenderer) thinkingPreviewLinesLocked(cols int) []string {
-	var all []string
-	all = append(all, r.thinkingLines...)
-	if t := strings.TrimSpace(r.thinkingPartial); t != "" {
-		all = append(all, t)
-	}
-	if len(all) > maxThinkingPreviewLines {
-		all = all[len(all)-maxThinkingPreviewLines:]
-	}
-	return all
-}
-
-// StartThinking begins the live dim-italic thinking stream.
+// StartThinking begins the single-line live thinking indicator.
 func (r *TTYRenderer) StartThinking() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -247,7 +222,8 @@ func (r *TTYRenderer) StartThinking() {
 	r.mode = "thinking"
 	r.startedAt = time.Now()
 	r.spinIdx = 0
-	r.thinkingLines = nil
+	r.thinkingHead = nil
+	r.thinkingLatest = ""
 	r.thinkingPartial = ""
 	r.thinkingTotal = 0
 	r.thinkingHasOutput = false
@@ -258,7 +234,7 @@ func (r *TTYRenderer) StartThinking() {
 	r.startTickerLocked()
 }
 
-// FeedThinking streams reasoning tokens into the dim-italic thinking block.
+// FeedThinking ingests streaming reasoning tokens.
 func (r *TTYRenderer) FeedThinking(chunk string) {
 	if chunk == "" {
 		return
@@ -277,8 +253,7 @@ func (r *TTYRenderer) FeedThinking(chunk string) {
 		r.thinkingHasOutput = true
 		return
 	}
-	cols := r.cols()
-	wrapAt := cols - 2
+	wrapAt := r.cols() - 2
 	if wrapAt < 20 {
 		wrapAt = 20
 	}
@@ -287,13 +262,12 @@ func (r *TTYRenderer) FeedThinking(chunk string) {
 	for _, rawLine := range parts[:len(parts)-1] {
 		for _, wrapped := range wrapCols(strings.TrimSpace(rawLine), wrapAt) {
 			r.thinkingTotal++
-			r.thinkingLines = append(r.thinkingLines, wrapped)
-			if len(r.thinkingLines) > maxThinkingPreviewLines {
-				r.thinkingLines = r.thinkingLines[len(r.thinkingLines)-maxThinkingPreviewLines:]
+			r.thinkingLatest = wrapped
+			if len(r.thinkingHead) <= maxShortThinkingLines {
+				r.thinkingHead = append(r.thinkingHead, wrapped)
 			}
 		}
 	}
-	// Soft-wrap long single-paragraph thinking streams so live preview stays readable.
 	rem := parts[len(parts)-1]
 	for visibleStringWidth(rem) > wrapAt {
 		head, tail := splitWrapOnce(rem, wrapAt)
@@ -301,14 +275,14 @@ func (r *TTYRenderer) FeedThinking(chunk string) {
 			break
 		}
 		r.thinkingTotal++
-		r.thinkingLines = append(r.thinkingLines, head)
-		if len(r.thinkingLines) > maxThinkingPreviewLines {
-			r.thinkingLines = r.thinkingLines[len(r.thinkingLines)-maxThinkingPreviewLines:]
+		r.thinkingLatest = head
+		if len(r.thinkingHead) <= maxShortThinkingLines {
+			r.thinkingHead = append(r.thinkingHead, head)
 		}
 		rem = tail
 	}
 	r.thinkingPartial = rem
-	if time.Since(r.lastDraw) >= 60*time.Millisecond {
+	if time.Since(r.lastDraw) >= 80*time.Millisecond {
 		r.redrawLocked()
 	}
 }
@@ -318,15 +292,19 @@ func (r *TTYRenderer) finishThinkingLocked() {
 	verbose := r.verbose
 	hasVerboseOut := r.thinkingHasOutput
 	cols := r.cols()
-	lines := r.thinkingPreviewLinesLocked(cols)
+	headLines := append([]string(nil), r.thinkingHead...)
 	total := r.thinkingTotal
-	if strings.TrimSpace(r.thinkingPartial) != "" {
+	if t := strings.TrimSpace(r.thinkingPartial); t != "" {
 		total++
+		if len(headLines) <= maxShortThinkingLines {
+			headLines = append(headLines, t)
+		}
 	}
 	r.stopTickerLocked()
 	r.clearLiveLocked()
 	r.mode = ""
-	r.thinkingLines = nil
+	r.thinkingHead = nil
+	r.thinkingLatest = ""
 	r.thinkingPartial = ""
 	r.thinkingTotal = 0
 	r.thinkingHasOutput = false
@@ -334,27 +312,28 @@ func (r *TTYRenderer) finishThinkingLocked() {
 	if verbose {
 		if hasVerboseOut {
 			fmt.Fprintln(r.errOut)
+			r.needProseGap = true
 		}
 		return
 	}
-	if len(lines) > 0 {
-		// Short thoughts stay cleanly visible in dim italic (jcode style);
-		// long thoughts keep the last 3 lines plus a single compact summary.
-		display := lines
-		if total > maxThinkingPreviewLines && len(display) > 3 {
-			display = display[len(display)-3:]
-		}
-		for _, l := range display {
+	// Single consistent rule:
+	// - Complete short thoughts (<= 3 lines) render cleanly from the start in dim italic.
+	// - Longer thoughts collapse cleanly to 1 dim summary line (never a mid-sentence tail).
+	if total > 0 && total <= maxShortThinkingLines && len(headLines) == total {
+		for _, l := range headLines {
 			fmt.Fprintf(r.errOut, "%s%s%s\n", ansiDimItalic, clipCols(l, cols-1), ansiReset)
 		}
-		if total > maxThinkingPreviewLines {
-			fmt.Fprintf(r.errOut, "%s· thought %s (%d lines · /verbose for full)%s\n", ansiDim, formatElapsed(elapsed), total, ansiReset)
-		}
-		fmt.Fprintln(r.errOut)
+		r.needProseGap = true
+		return
+	}
+	if total > maxShortThinkingLines {
+		fmt.Fprintf(r.errOut, "%s· thought %s (%d lines · /verbose for full)%s\n", ansiDim, formatElapsed(elapsed), total, ansiReset)
+		r.needProseGap = true
 		return
 	}
 	if elapsed >= 250*time.Millisecond {
 		fmt.Fprintf(r.errOut, "%s· thought %s%s\n", ansiDim, formatElapsed(elapsed), ansiReset)
+		r.needProseGap = true
 	}
 }
 
@@ -388,29 +367,31 @@ func (r *TTYRenderer) StartToolPrepare(name string) {
 	r.startTickerLocked()
 }
 
-// StartTools begins a folded live tool execution block (or raw header in verbose mode).
+// StartTools begins a single-line live tool status (or raw stream in verbose mode).
 func (r *TTYRenderer) StartTools(calls []trace.Block) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.mode == "thinking" {
+		r.finishThinkingLocked()
+	}
 	r.stopTickerLocked()
 	r.clearLiveLocked()
 	r.mode = "tools"
 	r.activeCalls = append([]trace.Block(nil), calls...)
-	r.previewLines = nil
+	r.lastPreviewLine = ""
 	r.previewPartial = ""
 	r.totalLines = 0
 	r.startedAt = time.Now()
 	r.spinIdx = 0
 	if r.verbose {
-		fmt.Fprintf(r.errOut, "%s  ▸ %s%s\n", ansiCyan, formatCallsHeader(calls), ansiReset)
+		fmt.Fprintf(r.errOut, "%s▸ %s%s\n", ansiCyan, formatCallsHeader(calls), ansiReset)
 		return
 	}
 	r.redrawLocked()
 	r.startTickerLocked()
 }
 
-// PauseForApproval temporarily clears the live spinner block so interactive
-// approval prompts render cleanly on a fresh line.
+// PauseForApproval temporarily clears the live spinner so approval prompts render cleanly.
 func (r *TTYRenderer) PauseForApproval() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -448,22 +429,17 @@ func (r *TTYRenderer) FeedToolProgress(chunk string) {
 	r.previewPartial = parts[len(parts)-1]
 	for _, line := range parts[:len(parts)-1] {
 		r.totalLines++
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		r.previewLines = append(r.previewLines, trimmed)
-		if len(r.previewLines) > maxToolPreviewLines {
-			r.previewLines = r.previewLines[len(r.previewLines)-maxToolPreviewLines:]
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			r.lastPreviewLine = trimmed
 		}
 	}
-	if time.Since(r.lastDraw) >= 60*time.Millisecond {
+	if time.Since(r.lastDraw) >= 80*time.Millisecond {
 		r.redrawLocked()
 	}
 }
 
-// FinishTools collapses the live tool preview into 1 concise summary line per
-// tool call (expanding up to 8 error tail lines on failure).
+// FinishTools collapses the live tool indicator into 1 concise summary line per
+// tool call (marking non-zero exit codes with red ✗ and up to 8 error tail lines).
 func (r *TTYRenderer) FinishTools(calls []trace.Block, results []trace.Block, aborted bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -477,7 +453,7 @@ func (r *TTYRenderer) FinishTools(calls []trace.Block, results []trace.Block, ab
 	r.clearLiveLocked()
 	r.mode = ""
 	r.activeCalls = nil
-	r.previewLines = nil
+	r.lastPreviewLine = ""
 	r.previewPartial = ""
 
 	if verbose && totalLines > 0 {
@@ -494,30 +470,49 @@ func (r *TTYRenderer) FinishTools(calls []trace.Block, results []trace.Block, ab
 		res, hasRes := byID[c.ID]
 		if aborted {
 			line := clipCols(fmt.Sprintf("%s  (aborted · %s)", summary, elapsed), cols-5)
-			fmt.Fprintf(r.errOut, "  %s✗%s %s%s%s\n", ansiYellow, ansiReset, ansiDim, line, ansiReset)
+			fmt.Fprintf(r.errOut, "%s✗%s %s%s%s\n", ansiYellow, ansiReset, ansiDim, line, ansiReset)
 			continue
 		}
-		if hasRes && res.IsError {
-			line := clipCols(fmt.Sprintf("%s  (error · %s)", summary, elapsed), cols-5)
-			fmt.Fprintf(r.errOut, "  %s✗%s %s%s%s\n", ansiRed, ansiReset, ansiRed, line, ansiReset)
-			for _, el := range tailNonEmptyLines(stripANSIAndControls(res.Content), maxErrorTailLines) {
-				fmt.Fprintf(r.errOut, "%s    │ %s%s\n", ansiDim, clipCols(el, cols-6), ansiReset)
-			}
-			continue
+		exitCode := 0
+		if hasRes {
+			exitCode = extractExitCode(res.Content)
 		}
+		isErr := (hasRes && res.IsError) || exitCode > 0
 		lineCount := totalLines
 		if len(calls) > 1 && hasRes {
 			lineCount = countNonEmptyLines(res.Content)
 		} else if lineCount == 0 && hasRes {
 			lineCount = countNonEmptyLines(res.Content)
 		}
+		if isErr {
+			var metaParts []string
+			if exitCode > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("exit %d", exitCode))
+			} else {
+				metaParts = append(metaParts, "error")
+			}
+			if lineCount > 0 {
+				metaParts = append(metaParts, fmt.Sprintf("%d lines", lineCount))
+			}
+			metaParts = append(metaParts, elapsed)
+			meta := strings.Join(metaParts, " · ")
+			head := clipCols(summary, cols-len(meta)-8)
+			fmt.Fprintf(r.errOut, "%s✗%s %s%s%s %s(%s)%s\n", ansiRed, ansiReset, ansiRed, head, ansiReset, ansiDim, meta, ansiReset)
+			if hasRes {
+				for _, el := range tailNonEmptyLines(stripANSIAndControls(res.Content), maxErrorTailLines) {
+					fmt.Fprintf(r.errOut, "%s  │ %s%s\n", ansiDim, clipCols(el, cols-5), ansiReset)
+				}
+			}
+			continue
+		}
 		meta := elapsed
 		if lineCount > 0 {
 			meta = fmt.Sprintf("%d lines · %s", lineCount, elapsed)
 		}
-		head := clipCols(summary, cols-len(meta)-10)
-		fmt.Fprintf(r.errOut, "  %s✓%s %s %s(%s)%s\n", ansiGreen, ansiReset, head, ansiDim, meta, ansiReset)
+		head := clipCols(summary, cols-len(meta)-8)
+		fmt.Fprintf(r.errOut, "%s✓%s %s %s(%s)%s\n", ansiGreen, ansiReset, head, ansiDim, meta, ansiReset)
 	}
+	r.needProseGap = true
 }
 
 // ClearLive stops any active live spinner/timer cleanly (used on retry, error, or turn end).
@@ -529,80 +524,33 @@ func (r *TTYRenderer) ClearLive() {
 	r.mode = ""
 }
 
-// WriteText streams assistant text with lightweight fenced code-block styling
-// and zero buffering delay for normal prose tokens.
+// WriteText streams assistant text with lightweight Markdown styling (**bold**,
+// `code`, # headings, ``` fences) and ANSI/CJK-aware word wrapping.
 func (r *TTYRenderer) WriteText(chunk string) {
 	if chunk == "" {
 		return
 	}
+	r.mu.Lock()
+	needGap := r.needProseGap
+	r.needProseGap = false
+	r.mu.Unlock()
+
 	r.mdMu.Lock()
 	defer r.mdMu.Unlock()
-
-	for i := 0; i < len(chunk); {
-		nl := strings.IndexByte(chunk[i:], '\n')
-		var seg string
-		hasNL := false
-		if nl >= 0 {
-			seg = chunk[i : i+nl]
-			hasNL = true
-			i += nl + 1
-		} else {
-			seg = chunk[i:]
-			i = len(chunk)
-		}
-
-		// Buffer only while we might still be matching a ``` fence prefix at line start.
-		if r.atLineStart && r.lineBuf.Len() == 0 && !hasNL {
-			trimmed := strings.TrimLeft(seg, " \t")
-			if trimmed == "" || strings.HasPrefix("```", trimmed) || strings.HasPrefix(trimmed, "```") {
-				r.lineBuf.WriteString(seg)
-				continue
-			}
-		}
-		if r.lineBuf.Len() > 0 {
-			r.lineBuf.WriteString(seg)
-			if !hasNL {
-				continue
-			}
-			seg = r.lineBuf.String()
-			r.lineBuf.Reset()
-		}
-
-		if r.atLineStart && strings.HasPrefix(strings.TrimSpace(seg), "```") {
-			r.inFence = !r.inFence
-			fmt.Fprintf(r.out, "%s%s%s", ansiDim, seg, ansiReset)
-		} else if r.inFence {
-			if r.atLineStart {
-				fmt.Fprintf(r.out, "%s  │ %s", ansiDim, ansiReset)
-			}
-			fmt.Fprintf(r.out, "%s%s%s", ansiCyan, seg, ansiReset)
-		} else {
-			fmt.Fprint(r.out, seg)
-		}
-		if hasNL {
-			fmt.Fprint(r.out, "\n")
-			r.atLineStart = true
-		} else {
-			r.atLineStart = false
-		}
+	if needGap {
+		fmt.Fprint(r.out, "\n")
 	}
+	r.md.Write(chunk)
 }
 
-// FlushText flushes any buffered partial line at the end of a turn and resets fence state.
+// FlushText flushes any buffered partial line at the end of a turn and resets markdown state.
 func (r *TTYRenderer) FlushText() {
 	r.mdMu.Lock()
 	defer r.mdMu.Unlock()
-	if r.lineBuf.Len() > 0 {
-		seg := r.lineBuf.String()
-		r.lineBuf.Reset()
-		if r.inFence {
-			fmt.Fprintf(r.out, "%s  │ %s%s%s%s", ansiDim, ansiReset, ansiCyan, seg, ansiReset)
-		} else {
-			fmt.Fprint(r.out, seg)
-		}
-	}
-	r.inFence = false
-	r.atLineStart = true
+	r.md.Flush()
+	r.mu.Lock()
+	r.needProseGap = false
+	r.mu.Unlock()
 }
 
 // PrintUsageHUD renders a compact dim per-turn status strip.
@@ -628,7 +576,189 @@ func (r *TTYRenderer) PrintUsageHUD(model, thinking string, inTok, outTok, cache
 	} else if cacheWrite > 0 {
 		parts = append(parts, fmt.Sprintf("cache +%s", formatCompactTokens(cacheWrite)))
 	}
-	fmt.Fprintf(r.errOut, "%s  %s%s\n", ansiDim, strings.Join(parts, " · "), ansiReset)
+	fmt.Fprintf(r.errOut, "%s%s%s\n\n", ansiDim, strings.Join(parts, " · "), ansiReset)
+}
+
+// PrintBanner renders a borderless 3-line jcode-style startup snapshot.
+func (r *TTYRenderer) PrintBanner(info BannerInfo) {
+	var head strings.Builder
+	fmt.Fprintf(&head, "%s%srelay%s", ansiBold, ansiBrightWhite, ansiReset)
+	if info.Model != "" {
+		fmt.Fprintf(&head, " %s·%s %s%s%s", ansiDim, ansiReset, ansiBold+ansiMagenta, info.Model, ansiReset)
+	}
+	if info.Thinking != "" && info.Thinking != "off" {
+		fmt.Fprintf(&head, " %s[%s]%s", ansiDim, info.Thinking, ansiReset)
+	}
+	fmt.Fprintln(r.errOut, head.String())
+
+	var meta []string
+	if info.WorkDir != "" {
+		loc := info.WorkDir
+		if info.GitBranch != "" {
+			loc += " (" + info.GitBranch + ")"
+		}
+		meta = append(meta, loc)
+	}
+	if info.ToolCount > 0 {
+		meta = append(meta, fmt.Sprintf("%d tools", info.ToolCount))
+	}
+	if info.MCPCount > 0 {
+		meta = append(meta, fmt.Sprintf("%d mcp", info.MCPCount))
+	}
+	if info.SessionID != "" {
+		sid := info.SessionID
+		if len(sid) > 12 {
+			sid = sid[:12]
+		}
+		if info.ResumedCount > 0 {
+			meta = append(meta, fmt.Sprintf("resumed %s (%d entries)", sid, info.ResumedCount))
+		} else {
+			meta = append(meta, "session "+sid)
+		}
+	}
+	if len(meta) > 0 {
+		fmt.Fprintf(r.errOut, "%s●%s %s%s%s\n", ansiGreen, ansiReset, ansiDim, strings.Join(meta, " · "), ansiReset)
+	}
+	fmt.Fprintf(r.errOut, "%s/help · /model · /thinking · /verbose%s\n\n", ansiDim, ansiReset)
+}
+
+// PrintTurnMetrics renders a quiet jcode-style per-turn metrics strip followed
+// by 1 blank breathing line before the next prompt.
+func (r *TTYRenderer) PrintTurnMetrics(elapsed time.Duration, inTok, outTok, cacheRead, cacheWrite int) {
+	var parts []string
+	if elapsed > 0 {
+		parts = append(parts, formatElapsed(elapsed))
+	}
+	if outTok > 0 && elapsed >= 50*time.Millisecond {
+		tps := float64(outTok) / elapsed.Seconds()
+		parts = append(parts, fmt.Sprintf("%.1f tps", tps))
+	}
+	if inTok > 0 || outTok > 0 {
+		parts = append(parts, fmt.Sprintf("↑%s ↓%s", formatCompactTokens(inTok), formatCompactTokens(outTok)))
+	}
+	if cacheRead > 0 {
+		denom := inTok + cacheRead
+		if denom > 0 {
+			parts = append(parts, fmt.Sprintf("cache %d%%", (cacheRead*100)/denom))
+		}
+	} else if cacheWrite > 0 {
+		parts = append(parts, fmt.Sprintf("cache +%s", formatCompactTokens(cacheWrite)))
+	}
+	if len(parts) == 0 {
+		return
+	}
+	fmt.Fprintf(r.errOut, "%s%s%s\n\n", ansiDim, strings.Join(parts, " · "), ansiReset)
+}
+
+// FormatFooter builds a single-line right-aligned status strip for the input footer:
+// `~/relay  main  28k/200k ━━────── 14%  claude-sonnet · medium`
+func FormatFooter(info FooterInfo, cols int) string {
+	if cols < 24 {
+		return ""
+	}
+	maxW := cols - 1
+
+	var ctxPart string
+	if info.CtxWindow > 0 && info.InTokens > 0 {
+		pct := (info.InTokens * 100) / info.CtxWindow
+		if pct > 100 {
+			pct = 100
+		}
+		bar := formatContextBar(pct, 8)
+		pctColor := ansiGreen
+		if pct >= 90 {
+			pctColor = ansiRed
+		} else if pct >= 70 {
+			pctColor = ansiYellow
+		}
+		ctxPart = fmt.Sprintf("%s%s/%s%s %s %s%d%%%s",
+			ansiDim, formatCompactTokens(info.InTokens), formatCompactTokens(info.CtxWindow), ansiReset,
+			bar, pctColor, pct, ansiReset)
+	}
+
+	var modelPart string
+	if info.Model != "" {
+		modelPart = ansiMagenta + info.Model + ansiReset
+		if info.Thinking != "" && info.Thinking != "off" {
+			modelPart += " " + ansiDim + info.Thinking + ansiReset
+		}
+	}
+
+	dirPart := ""
+	if info.WorkDir != "" {
+		dirPart = ansiDim + info.WorkDir + ansiReset
+	}
+	branchPart := ""
+	if info.GitBranch != "" {
+		branchPart = ansiDim + info.GitBranch + ansiReset
+	}
+
+	joinNonEmpty := func(xs ...string) string {
+		var out []string
+		for _, x := range xs {
+			if x != "" {
+				out = append(out, x)
+			}
+		}
+		return strings.Join(out, "  ")
+	}
+
+	candidates := []string{
+		joinNonEmpty(dirPart, branchPart, ctxPart, modelPart),
+		joinNonEmpty(branchPart, ctxPart, modelPart),
+		joinNonEmpty(ctxPart, modelPart),
+		modelPart,
+	}
+	for _, cand := range candidates {
+		if cand != "" && visibleStringWidth(cand) <= maxW {
+			return cand
+		}
+	}
+	return ""
+}
+
+func formatContextBar(pct, width int) string {
+	filled := (pct * width) / 100
+	if pct > 0 && filled == 0 {
+		filled = 1
+	}
+	if filled > width {
+		filled = width
+	}
+	fillColor := ansiGreen
+	if pct >= 90 {
+		fillColor = ansiRed
+	} else if pct >= 70 {
+		fillColor = ansiYellow
+	}
+	var b strings.Builder
+	if filled > 0 {
+		b.WriteString(fillColor)
+		b.WriteString(strings.Repeat("━", filled))
+		b.WriteString(ansiReset)
+	}
+	if width-filled > 0 {
+		b.WriteString(ansiDim)
+		b.WriteString(strings.Repeat("─", width-filled))
+		b.WriteString(ansiReset)
+	}
+	return b.String()
+}
+
+func extractExitCode(content string) int {
+	for _, line := range tailNonEmptyLines(stripANSIAndControls(content), 3) {
+		for _, prefix := range []string{"Command exited with code ", "exit status "} {
+			if strings.HasPrefix(line, prefix) {
+				numStr := strings.Fields(strings.TrimPrefix(line, prefix))
+				if len(numStr) > 0 {
+					if n, err := strconv.Atoi(strings.TrimRight(numStr[0], ".,:)")); err == nil && n > 0 {
+						return n
+					}
+				}
+			}
+		}
+	}
+	return 0
 }
 
 func formatCallsHeader(calls []trace.Block) string {
@@ -753,173 +883,6 @@ func tailNonEmptyLines(s string, max int) []string {
 		return all
 	}
 	return all[len(all)-max:]
-}
-
-// PrintBanner renders a borderless 3-line jcode-style startup snapshot.
-func (r *TTYRenderer) PrintBanner(info BannerInfo) {
-	var head strings.Builder
-	fmt.Fprintf(&head, "%s%srelay%s", ansiBold, ansiBrightWhite, ansiReset)
-	if info.Model != "" {
-		fmt.Fprintf(&head, " %s·%s %s%s%s", ansiDim, ansiReset, ansiBold+ansiMagenta, info.Model, ansiReset)
-	}
-	if info.Thinking != "" && info.Thinking != "off" {
-		fmt.Fprintf(&head, " %s[%s]%s", ansiDim, info.Thinking, ansiReset)
-	}
-	fmt.Fprintln(r.errOut, head.String())
-
-	var meta []string
-	if info.WorkDir != "" {
-		loc := info.WorkDir
-		if info.GitBranch != "" {
-			loc += " (" + info.GitBranch + ")"
-		}
-		meta = append(meta, loc)
-	}
-	if info.ToolCount > 0 {
-		meta = append(meta, fmt.Sprintf("%d tools", info.ToolCount))
-	}
-	if info.MCPCount > 0 {
-		meta = append(meta, fmt.Sprintf("%d mcp", info.MCPCount))
-	}
-	if info.SessionID != "" {
-		sid := info.SessionID
-		if len(sid) > 12 {
-			sid = sid[:12]
-		}
-		if info.ResumedCount > 0 {
-			meta = append(meta, fmt.Sprintf("resumed %s (%d entries)", sid, info.ResumedCount))
-		} else {
-			meta = append(meta, "session "+sid)
-		}
-	}
-	if len(meta) > 0 {
-		fmt.Fprintf(r.errOut, "%s●%s %s%s%s\n", ansiGreen, ansiReset, ansiDim, strings.Join(meta, " · "), ansiReset)
-	}
-	fmt.Fprintf(r.errOut, "%s/help · /model · /thinking · /verbose%s\n\n", ansiDim, ansiReset)
-}
-
-// PrintTurnMetrics renders a quiet jcode-style per-turn metrics strip
-// (`5.8s · 138.7 tps · ↑346 ↓455 · cache 99%`).
-func (r *TTYRenderer) PrintTurnMetrics(elapsed time.Duration, inTok, outTok, cacheRead, cacheWrite int) {
-	var parts []string
-	if elapsed > 0 {
-		parts = append(parts, formatElapsed(elapsed))
-	}
-	if outTok > 0 && elapsed >= 50*time.Millisecond {
-		tps := float64(outTok) / elapsed.Seconds()
-		parts = append(parts, fmt.Sprintf("%.1f tps", tps))
-	}
-	if inTok > 0 || outTok > 0 {
-		parts = append(parts, fmt.Sprintf("↑%s ↓%s", formatCompactTokens(inTok), formatCompactTokens(outTok)))
-	}
-	if cacheRead > 0 {
-		denom := inTok + cacheRead
-		if denom > 0 {
-			parts = append(parts, fmt.Sprintf("cache %d%%", (cacheRead*100)/denom))
-		}
-	} else if cacheWrite > 0 {
-		parts = append(parts, fmt.Sprintf("cache +%s", formatCompactTokens(cacheWrite)))
-	}
-	if len(parts) == 0 {
-		return
-	}
-	fmt.Fprintf(r.errOut, "%s%s%s\n", ansiDim, strings.Join(parts, " · "), ansiReset)
-}
-
-// FormatFooter builds a single-line right-aligned status strip for the input footer:
-// `~/relay  main  28k/200k ━━────── 14%  claude-sonnet · medium`
-func FormatFooter(info FooterInfo, cols int) string {
-	if cols < 24 {
-		return ""
-	}
-	maxW := cols - 1
-
-	var ctxPart string
-	if info.CtxWindow > 0 && info.InTokens > 0 {
-		pct := (info.InTokens * 100) / info.CtxWindow
-		if pct > 100 {
-			pct = 100
-		}
-		bar := formatContextBar(pct, 8)
-		pctColor := ansiGreen
-		if pct >= 90 {
-			pctColor = ansiRed
-		} else if pct >= 70 {
-			pctColor = ansiYellow
-		}
-		ctxPart = fmt.Sprintf("%s%s/%s%s %s %s%d%%%s",
-			ansiDim, formatCompactTokens(info.InTokens), formatCompactTokens(info.CtxWindow), ansiReset,
-			bar, pctColor, pct, ansiReset)
-	}
-
-	var modelPart string
-	if info.Model != "" {
-		modelPart = ansiMagenta + info.Model + ansiReset
-		if info.Thinking != "" && info.Thinking != "off" {
-			modelPart += " " + ansiDim + info.Thinking + ansiReset
-		}
-	}
-
-	dirPart := ""
-	if info.WorkDir != "" {
-		dirPart = ansiDim + info.WorkDir + ansiReset
-	}
-	branchPart := ""
-	if info.GitBranch != "" {
-		branchPart = ansiDim + info.GitBranch + ansiReset
-	}
-
-	joinNonEmpty := func(xs ...string) string {
-		var out []string
-		for _, x := range xs {
-			if x != "" {
-				out = append(out, x)
-			}
-		}
-		return strings.Join(out, "  ")
-	}
-
-	// Progressive graceful degradation for narrow terminals so the footer never wraps.
-	candidates := []string{
-		joinNonEmpty(dirPart, branchPart, ctxPart, modelPart),
-		joinNonEmpty(branchPart, ctxPart, modelPart),
-		joinNonEmpty(ctxPart, modelPart),
-		modelPart,
-	}
-	for _, cand := range candidates {
-		if cand != "" && visibleStringWidth(cand) <= maxW {
-			return cand
-		}
-	}
-	return ""
-}
-
-func formatContextBar(pct, width int) string {
-	filled := (pct * width) / 100
-	if pct > 0 && filled == 0 {
-		filled = 1
-	}
-	if filled > width {
-		filled = width
-	}
-	fillColor := ansiGreen
-	if pct >= 90 {
-		fillColor = ansiRed
-	} else if pct >= 70 {
-		fillColor = ansiYellow
-	}
-	var b strings.Builder
-	if filled > 0 {
-		b.WriteString(fillColor)
-		b.WriteString(strings.Repeat("━", filled))
-		b.WriteString(ansiReset)
-	}
-	if width-filled > 0 {
-		b.WriteString(ansiDim)
-		b.WriteString(strings.Repeat("─", width-filled))
-		b.WriteString(ansiReset)
-	}
-	return b.String()
 }
 
 func wrapCols(s string, maxCols int) []string {

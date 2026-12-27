@@ -35,21 +35,23 @@ func TestTTYRendererFoldsLargeToolOutputAndExpandsErrors(t *testing.T) {
 	}}, false)
 
 	got := errOut.String()
-	// Collapsed summary line must report line count and check mark, without dumping early lines after collapse.
+	// Single-line live refresh must never emit upward multi-line cursor jumps (\x1b[NA).
+	if strings.Contains(got, "\x1b[1A") || strings.Contains(got, "\x1b[2A") || strings.Contains(got, "\x1b[3A") {
+		t.Fatalf("expected strictly single-line live refresh with no upward cursor jump, got:\n%q", got)
+	}
 	if !strings.Contains(got, "✓") || !strings.Contains(got, "100 lines") {
 		t.Fatalf("expected collapsed summary with ✓ and 100 lines, got:\n%q", got)
 	}
-	// After the final clear escape, the collapsed output must NOT dump all 100 lines.
-	lastClear := strings.LastIndex(got, "\x1b[J")
+	lastClear := strings.LastIndex(got, "\r\x1b[2K")
 	if lastClear < 0 {
-		t.Fatalf("expected ANSI clear sequence before collapsed summary, got:\n%q", got)
+		t.Fatalf("expected single-line ANSI clear before collapsed summary, got:\n%q", got)
 	}
 	tail := got[lastClear:]
 	if strings.Contains(tail, "stdout-line-001") || strings.Contains(tail, "stdout-line-050") {
 		t.Fatalf("expected folded summary after clear, but raw lines leaked:\n%s", tail)
 	}
 
-	// Error tool call must show ✗ and at most the last 8 lines.
+	// Non-zero exit code in output must render red ✗ + exit code even if IsError was false.
 	errOut.Reset()
 	errCall := trace.Block{Type: trace.BlockToolUse, ID: "c2", Name: "bash", Input: map[string]any{"command": "go test ./..."}}
 	ui.StartTools([]trace.Block{errCall})
@@ -57,15 +59,19 @@ func TestTTYRendererFoldsLargeToolOutputAndExpandsErrors(t *testing.T) {
 	for i := 1; i <= 15; i++ {
 		fmt.Fprintf(&errBody, "err-detail-%02d\n", i)
 	}
+	errBody.WriteString("Command exited with code 1\n")
 	ui.FinishTools([]trace.Block{errCall}, []trace.Block{{
 		Type:      trace.BlockToolResult,
 		ToolUseID: "c2",
-		IsError:   true,
+		IsError:   false,
 		Content:   errBody.String(),
 	}}, false)
 	egot := errOut.String()
-	if !strings.Contains(egot, "✗") || !strings.Contains(egot, "err-detail-15") {
-		t.Fatalf("expected error summary with ✗ and tail error line, got:\n%q", egot)
+	if !strings.Contains(egot, "✗") || !strings.Contains(egot, "exit 1") || !strings.Contains(egot, "err-detail-15") {
+		t.Fatalf("expected non-zero exit code summary with ✗ and exit 1, got:\n%q", egot)
+	}
+	if strings.Contains(egot, "✓") {
+		t.Fatalf("non-zero exit code must never render green ✓, got:\n%q", egot)
 	}
 	if strings.Contains(egot, "err-detail-01") {
 		t.Fatalf("expected error tail capped at 8 lines, got:\n%s", egot)
@@ -74,7 +80,7 @@ func TestTTYRendererFoldsLargeToolOutputAndExpandsErrors(t *testing.T) {
 
 func TestTTYRendererVerboseModeAndFencedMarkdownAndHUD(t *testing.T) {
 	var out, errOut bytes.Buffer
-	ui := chat.NewTTYRenderer(&out, &errOut, func() int { return 80 })
+	ui := chat.NewTTYRenderer(&out, &errOut, func() int { return 60 })
 
 	// 1. Verbose mode streams raw chunks verbatim.
 	ui.SetVerbose(true)
@@ -86,13 +92,19 @@ func TestTTYRendererVerboseModeAndFencedMarkdownAndHUD(t *testing.T) {
 		t.Fatalf("expected verbose mode to print raw chunk, got:\n%q", errOut.String())
 	}
 
-	// 2. Streaming fenced code block styling.
-	ui.WriteText("Hello ")
-	ui.WriteText("world\n``")
+	// 2. Streaming Markdown (**bold**, `code`, ## heading, ``` fences) + word-boundary wrapping.
+	ui.WriteText("## Research / papers\n")
+	ui.WriteText("**Skills** include `deep-research`, `academic-figure-designer`, and `pareto-optimizer` for kernel optimization work.\n``")
 	ui.WriteText("`go\nfmt.Println(1)\n```\nDone.")
 	ui.FlushText()
 	textOut := out.String()
-	if !strings.Contains(textOut, "Hello world\n") || !strings.Contains(textOut, "│ ") || !strings.Contains(textOut, "fmt.Println(1)") || !strings.Contains(textOut, "Done.") {
+	if strings.Contains(textOut, "**Skills**") || strings.Contains(textOut, "`deep-research`") || strings.Contains(textOut, "## Research") {
+		t.Fatalf("expected raw markdown markers stripped and styled, got:\n%q", textOut)
+	}
+	if !strings.Contains(textOut, "academic-figure-designer") || !strings.Contains(textOut, "kernel") {
+		t.Fatalf("expected words to stay intact without mid-word wrapping, got:\n%q", textOut)
+	}
+	if !strings.Contains(textOut, "│ ") || !strings.Contains(textOut, "fmt.Println(1)") || !strings.Contains(textOut, "Done.") {
 		t.Fatalf("unexpected fenced markdown output:\n%q", textOut)
 	}
 
@@ -126,7 +138,7 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 		}
 	}
 
-	// 2. Short thinking stays visible in dim italic without fold notice.
+	// 2. Short thinking (<= 3 lines) stays completely visible from the start in dim italic.
 	errOut.Reset()
 	ui.StartThinking()
 	ui.FeedThinking("Check the renderer layout.\nKeep scrollback native.")
@@ -139,7 +151,7 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 		t.Fatalf("short thinking should not show fold notice, got:\n%q", shortThink)
 	}
 
-	// 3. Long thinking folds to tail 3 lines + compact summary.
+	// 3. Long thinking (> 3 lines) collapses cleanly to 1 summary line with zero truncated tail.
 	errOut.Reset()
 	ui.StartThinking()
 	for i := 1; i <= 10; i++ {
@@ -147,16 +159,16 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 	}
 	ui.EndThinking()
 	longThink := errOut.String()
-	lastClear := strings.LastIndex(longThink, "\x1b[J")
+	lastClear := strings.LastIndex(longThink, "\r\x1b[2K")
 	if lastClear < 0 {
-		t.Fatalf("expected clear before folded thinking, got:\n%q", longThink)
+		t.Fatalf("expected single-line clear before folded thinking, got:\n%q", longThink)
 	}
 	tail := longThink[lastClear:]
-	if !strings.Contains(tail, "reasoning-step-10") || strings.Contains(tail, "reasoning-step-01") || !strings.Contains(tail, "10 lines · /verbose for full") {
-		t.Fatalf("unexpected folded thinking tail:\n%q", tail)
+	if strings.Contains(tail, "reasoning-step-10") || strings.Contains(tail, "reasoning-step-01") || !strings.Contains(tail, "10 lines · /verbose for full") {
+		t.Fatalf("long thinking must collapse cleanly to 1 summary line without leaking tail:\n%q", tail)
 	}
 
-	// 4. Compact jcode-style turn metrics.
+	// 4. Compact jcode-style turn metrics with trailing blank line.
 	errOut.Reset()
 	ui.PrintTurnMetrics(2500*time.Millisecond, 12000, 350, 9000, 0)
 	metrics := errOut.String()
@@ -164,6 +176,9 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 		if !strings.Contains(metrics, want) {
 			t.Fatalf("turn metrics missing %q, got:\n%q", want, metrics)
 		}
+	}
+	if !strings.HasSuffix(metrics, "\n\n") {
+		t.Fatalf("expected trailing blank breathing line after turn metrics, got:\n%q", metrics)
 	}
 
 	// 5. Right-aligned footer HUD & narrow-terminal graceful degradation.
