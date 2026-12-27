@@ -1,11 +1,27 @@
 <p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@8e7e0ebb6aaaed456194b9493706255ea77ac4be/docs/assets/relay-logo.svg" alt="relay" width="520" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/relay-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/relay-logo.svg" />
+    <img src="docs/assets/relay-logo.svg" alt="relay" width="320" />
+  </picture>
 </p>
 <p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/vlln/relay@8e7e0ebb6aaaed456194b9493706255ea77ac4be/docs/assets/kpi-strip.svg" alt="0 deps, 8.5 MiB static, 1.2k-line core, TLA+ verified" width="560" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kpi-strip-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/kpi-strip.svg" />
+    <img src="docs/assets/kpi-strip.svg" alt="0 deps, 8.5 MiB static, 1.2k-line core, TLA+ verified" width="570" />
+  </picture>
 </p>
-
-**relay** is an embeddable, deterministic AI agent microkernel in pure Go with **zero dependencies**. Embed the **1.2k-line** WASM-ready Go core, or ship a single **~8.5 MiB** static binary (use `-tags no_ext` for a core-only build).
+<p align="center">
+  An embeddable AI agent microkernel in pure Go with <strong>zero dependencies</strong>.<br />
+  Embed the <strong>1.2k-line</strong> WASM-ready core, or ship a single <strong>~8.5 MiB</strong> static binary (<code>-tags no_ext</code> for core-only).
+</p>
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#specs--verification">Specs</a>
+</p>
 
 <p align="center">
   <img src="https://cdn.jsdelivr.net/gh/vlln/relay@8e7e0ebb6aaaed456194b9493706255ea77ac4be/docs/assets/bench-summary.svg" alt="relay vs jcode, fx, dsh, and pi: 3x2 orthogonal performance matrix (install size, CLI startup, 1-session and per-extra-session RAM, 10^6 cold disk open, and fork disk delta)" width="100%" />

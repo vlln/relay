@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 104" width="320" height="104">
+  <defs>
+    <radialGradient id="relayGlowDark" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g>
+  <polygon points="66.0,30.08 111.48,56.34 66.0,82.6 20.52,56.34" fill="rgba(0,0,0,0.28)"/>
+  <polygon points="20.97,44.12 66.0,70.12 66.0,80.0 20.97,54.0" fill="#9CA3AF" stroke="#020617" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="111.03,44.12 66.0,70.12 66.0,80.0 111.03,54.0" fill="#6B7280" stroke="#020617" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="66.0,18.12 111.03,44.12 66.0,70.12 20.97,44.12" fill="#D1D5DB" stroke="#020617" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="66.0,21.24 105.63,44.12 66.0,67.0 26.37,44.12" fill="#E5E7EB" stroke="#9CA3AF" stroke-width="0.8" stroke-linejoin="round"/>
+  <polygon points="53.84,32.42 79.96,47.5 71.85,52.18 45.74,37.1" fill="#374151" stroke="#1F2937" stroke-width="0.8" stroke-linejoin="round"/>
+  <polygon points="55.42,34.37 57.67,35.67 51.36,39.31 49.11,38.01" fill="#1F2937"/>
+  <polygon points="61.72,38.01 63.97,39.31 57.67,42.95 55.42,41.65" fill="#1F2937"/>
+  <polygon points="68.03,41.65 70.28,42.95 63.97,46.59 61.72,45.29" fill="#1F2937"/>
+  <polygon points="74.33,45.29 76.58,46.59 70.28,50.23 68.03,48.93" fill="#1F2937"/>
+  <polygon points="70.5,33.2 77.71,50.88 47.09,46.72 63.3,42.56" fill="#DC2626" stroke="#991B1B" stroke-width="0.6" stroke-linejoin="round"/>
+  <polygon points="53.39,33.72 76.81,47.24 71.4,50.36 47.99,36.84" fill="#374151"/>
+  <polygon points="45.74,29.82 52.94,33.98 48.44,36.58 41.23,32.42" fill="#EF4444"/>
+  <polygon points="83.56,51.66 90.77,55.82 86.26,58.42 79.06,54.26" fill="#EF4444"/>
+  <polygon points="56.09,33.82 64.47,38.66 56.09,43.5 47.72,38.66" fill="rgba(0,0,0,0.28)"/>
+  <polygon points="49.97,24.36 56.09,27.9 56.09,41.94 49.97,38.4" fill="#92400E" stroke="#020617" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="62.22,24.36 56.09,27.9 56.09,41.94 62.22,38.4" fill="#78350F" stroke="#020617" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="56.09,20.82 62.22,24.36 56.09,27.9 49.97,24.36" fill="#B45309" stroke="#020617" stroke-width="1.0" stroke-linejoin="round"/>
+  <circle cx="56.09" cy="19.68" r="14.0" fill="url(#relayGlowDark)"/>
+  <polygon points="48.17,15.0 56.09,19.58 56.09,28.94 48.17,24.36" fill="#EF4444" stroke="#020617" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="64.02,15.0 56.09,19.58 56.09,28.94 64.02,24.36" fill="#B91C1C" stroke="#020617" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="56.09,10.42 64.02,15.0 56.09,19.58 48.17,15.0" fill="#FCA5A5" stroke="#020617" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="56.09,12.82 59.88,15.0 56.09,17.18 52.31,15.0" fill="#FEE2E2"/>
+  <polygon points="79.51,47.34 87.89,52.18 79.51,57.02 71.13,52.18" fill="rgba(0,0,0,0.28)"/>
+  <polygon points="73.39,37.88 79.51,41.42 79.51,55.46 73.39,51.92" fill="#92400E" stroke="#020617" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="85.63,37.88 79.51,41.42 79.51,55.46 85.63,51.92" fill="#78350F" stroke="#020617" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="79.51,34.34 85.63,37.88 79.51,41.42 73.39,37.88" fill="#B45309" stroke="#020617" stroke-width="1.0" stroke-linejoin="round"/>
+  <circle cx="79.51" cy="33.2" r="14.0" fill="url(#relayGlowDark)"/>
+  <polygon points="71.58,28.52 79.51,33.1 79.51,42.46 71.58,37.88" fill="#EF4444" stroke="#020617" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="87.44,28.52 79.51,33.1 79.51,42.46 87.44,37.88" fill="#B91C1C" stroke="#020617" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="79.51,23.94 87.44,28.52 79.51,33.1 71.58,28.52" fill="#FCA5A5" stroke="#020617" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="79.51,26.34 83.29,28.52 79.51,30.7 75.73,28.52" fill="#FEE2E2"/>
+  </g>
+  <text x="136" y="70" font-family="'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="58" font-weight="800" letter-spacing="-2.2" fill="#F3F4F6">relay</text>
+</svg>

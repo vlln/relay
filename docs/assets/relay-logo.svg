@@ -1,20 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 148" width="640" height="148" role="img" aria-label="relay — deterministic zero-dep AI agent microkernel">
-  <path d="M9 1H631V3H637V5H639V143H637V145H631V147H9V145H3V143H1V5H3V3H9Z" fill="#F8F9FB" stroke="#2B2F36" stroke-width="2"/>
-
-  <!-- Redstone Repeater emblem (pixel-art stone slab with twin inline redstone nodes) -->
-  <g transform="translate(82, 26) scale(6)" shape-rendering="crispEdges">
-    <g fill="#2B2F36"><rect x="3" y="0" width="10" height="1"/><rect x="1" y="1" width="14" height="1"/><rect x="1" y="2" width="2" height="1"/><rect x="13" y="2" width="2" height="1"/><rect x="0" y="3" width="2" height="1"/><rect x="14" y="3" width="2" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="14" y="4" width="2" height="1"/><rect x="0" y="5" width="2" height="1"/><rect x="14" y="5" width="2" height="1"/><rect x="0" y="6" width="2" height="1"/><rect x="14" y="6" width="2" height="1"/><rect x="0" y="7" width="2" height="1"/><rect x="14" y="7" width="2" height="1"/><rect x="0" y="8" width="2" height="1"/><rect x="14" y="8" width="2" height="1"/><rect x="0" y="9" width="2" height="1"/><rect x="3" y="9" width="4" height="1"/><rect x="9" y="9" width="4" height="1"/><rect x="14" y="9" width="2" height="1"/><rect x="0" y="10" width="2" height="1"/><rect x="14" y="10" width="2" height="1"/><rect x="0" y="11" width="2" height="1"/><rect x="14" y="11" width="2" height="1"/><rect x="0" y="12" width="2" height="1"/><rect x="14" y="12" width="2" height="1"/><rect x="1" y="13" width="2" height="1"/><rect x="13" y="13" width="2" height="1"/><rect x="1" y="14" width="14" height="1"/><rect x="3" y="15" width="10" height="1"/></g>
-    <g fill="#D8DCE2"><rect x="3" y="2" width="10" height="1"/><rect x="2" y="3" width="12" height="1"/><rect x="2" y="4" width="12" height="1"/><rect x="2" y="5" width="12" height="1"/><rect x="2" y="6" width="1" height="1"/><rect x="7" y="6" width="2" height="1"/><rect x="13" y="6" width="1" height="1"/><rect x="2" y="9" width="1" height="1"/><rect x="7" y="9" width="2" height="1"/><rect x="13" y="9" width="1" height="1"/><rect x="2" y="10" width="12" height="1"/><rect x="2" y="11" width="12" height="1"/><rect x="2" y="12" width="12" height="1"/><rect x="3" y="13" width="10" height="1"/></g>
-    <g fill="#DC2626"><rect x="2" y="7" width="1" height="1"/><rect x="7" y="7" width="2" height="1"/><rect x="13" y="7" width="1" height="1"/><rect x="2" y="8" width="1" height="1"/><rect x="7" y="8" width="2" height="1"/><rect x="13" y="8" width="1" height="1"/></g>
-    <g fill="#FF3B3B"><rect x="3" y="6" width="4" height="1"/><rect x="9" y="6" width="4" height="1"/><rect x="3" y="7" width="4" height="1"/><rect x="9" y="7" width="4" height="1"/><rect x="3" y="8" width="4" height="1"/><rect x="9" y="8" width="4" height="1"/></g>
-    </g>
-
-  <!-- Pixel-block "relay" wordmark (5x7/8x8 pixel glyphs on a 6x grid) -->
-  <g fill="#1F2328" shape-rendering="crispEdges"><rect x="210" y="54" width="30" height="6"/><rect x="210" y="60" width="12" height="6"/><rect x="234" y="60" width="6" height="6"/><rect x="210" y="66" width="12" height="6"/><rect x="210" y="72" width="12" height="6"/><rect x="210" y="78" width="12" height="6"/><rect x="210" y="84" width="12" height="6"/><rect x="210" y="90" width="12" height="6"/><rect x="252" y="48" width="36" height="6"/><rect x="246" y="54" width="12" height="6"/><rect x="282" y="54" width="12" height="6"/><rect x="246" y="60" width="12" height="6"/><rect x="282" y="60" width="12" height="6"/><rect x="246" y="66" width="48" height="6"/><rect x="246" y="72" width="12" height="6"/><rect x="246" y="78" width="12" height="6"/><rect x="246" y="84" width="12" height="6"/><rect x="282" y="84" width="12" height="6"/><rect x="252" y="90" width="36" height="6"/><rect x="300" y="36" width="18" height="6"/><rect x="300" y="42" width="18" height="6"/><rect x="300" y="48" width="18" height="6"/><rect x="300" y="54" width="18" height="6"/><rect x="300" y="60" width="18" height="6"/><rect x="300" y="66" width="18" height="6"/><rect x="300" y="72" width="18" height="6"/><rect x="300" y="78" width="18" height="6"/><rect x="300" y="84" width="18" height="6"/><rect x="300" y="90" width="18" height="6"/><rect x="330" y="48" width="36" height="6"/><rect x="324" y="54" width="12" height="6"/><rect x="360" y="54" width="12" height="6"/><rect x="360" y="60" width="12" height="6"/><rect x="330" y="66" width="42" height="6"/><rect x="324" y="72" width="12" height="6"/><rect x="360" y="72" width="12" height="6"/><rect x="324" y="78" width="12" height="6"/><rect x="360" y="78" width="12" height="6"/><rect x="324" y="84" width="12" height="6"/><rect x="360" y="84" width="12" height="6"/><rect x="330" y="90" width="36" height="6"/><rect x="378" y="48" width="12" height="6"/><rect x="414" y="48" width="12" height="6"/><rect x="378" y="54" width="12" height="6"/><rect x="414" y="54" width="12" height="6"/><rect x="378" y="60" width="12" height="6"/><rect x="414" y="60" width="12" height="6"/><rect x="384" y="66" width="12" height="6"/><rect x="408" y="66" width="12" height="6"/><rect x="384" y="72" width="12" height="6"/><rect x="408" y="72" width="12" height="6"/><rect x="390" y="78" width="24" height="6"/><rect x="390" y="84" width="18" height="6"/><rect x="390" y="90" width="12" height="6"/><rect x="384" y="96" width="12" height="6"/><rect x="378" y="102" width="18" height="6"/></g>
-
-  <path d="M444 43H562V45H564V66H562V68H444V66H442V45H444Z" fill="#FEF2F2" stroke="#DC2626" stroke-width="2"/>
-  <rect x="451" y="53" width="7" height="7" fill="#DC2626"/>
-  <text x="465" y="61" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="11.5" font-weight="700" fill="#991B1B">AGENT KERNEL</text>
-
-  <text x="211" y="123" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="15.5" font-weight="500" letter-spacing="0.3" fill="#6B7280">deterministic · zero-dep · Go / WASM</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 104" width="320" height="104">
+  <defs>
+    <radialGradient id="relayGlowLight" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g>
+  <polygon points="66.0,30.08 111.48,56.34 66.0,82.6 20.52,56.34" fill="rgba(15,23,42,0.12)"/>
+  <polygon points="20.97,44.12 66.0,70.12 66.0,80.0 20.97,54.0" fill="#9CA3AF" stroke="#0F172A" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="111.03,44.12 66.0,70.12 66.0,80.0 111.03,54.0" fill="#6B7280" stroke="#0F172A" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="66.0,18.12 111.03,44.12 66.0,70.12 20.97,44.12" fill="#D1D5DB" stroke="#0F172A" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="66.0,21.24 105.63,44.12 66.0,67.0 26.37,44.12" fill="#E5E7EB" stroke="#9CA3AF" stroke-width="0.8" stroke-linejoin="round"/>
+  <polygon points="53.84,32.42 79.96,47.5 71.85,52.18 45.74,37.1" fill="#374151" stroke="#1F2937" stroke-width="0.8" stroke-linejoin="round"/>
+  <polygon points="55.42,34.37 57.67,35.67 51.36,39.31 49.11,38.01" fill="#1F2937"/>
+  <polygon points="61.72,38.01 63.97,39.31 57.67,42.95 55.42,41.65" fill="#1F2937"/>
+  <polygon points="68.03,41.65 70.28,42.95 63.97,46.59 61.72,45.29" fill="#1F2937"/>
+  <polygon points="74.33,45.29 76.58,46.59 70.28,50.23 68.03,48.93" fill="#1F2937"/>
+  <polygon points="70.5,33.2 77.71,50.88 47.09,46.72 63.3,42.56" fill="#DC2626" stroke="#991B1B" stroke-width="0.6" stroke-linejoin="round"/>
+  <polygon points="53.39,33.72 76.81,47.24 71.4,50.36 47.99,36.84" fill="#374151"/>
+  <polygon points="45.74,29.82 52.94,33.98 48.44,36.58 41.23,32.42" fill="#EF4444"/>
+  <polygon points="83.56,51.66 90.77,55.82 86.26,58.42 79.06,54.26" fill="#EF4444"/>
+  <polygon points="56.09,33.82 64.47,38.66 56.09,43.5 47.72,38.66" fill="rgba(0,0,0,0.28)"/>
+  <polygon points="49.97,24.36 56.09,27.9 56.09,41.94 49.97,38.4" fill="#92400E" stroke="#0F172A" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="62.22,24.36 56.09,27.9 56.09,41.94 62.22,38.4" fill="#78350F" stroke="#0F172A" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="56.09,20.82 62.22,24.36 56.09,27.9 49.97,24.36" fill="#B45309" stroke="#0F172A" stroke-width="1.0" stroke-linejoin="round"/>
+  <circle cx="56.09" cy="19.68" r="14.0" fill="url(#relayGlowLight)"/>
+  <polygon points="48.17,15.0 56.09,19.58 56.09,28.94 48.17,24.36" fill="#EF4444" stroke="#0F172A" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="64.02,15.0 56.09,19.58 56.09,28.94 64.02,24.36" fill="#B91C1C" stroke="#0F172A" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="56.09,10.42 64.02,15.0 56.09,19.58 48.17,15.0" fill="#FCA5A5" stroke="#0F172A" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="56.09,12.82 59.88,15.0 56.09,17.18 52.31,15.0" fill="#FEE2E2"/>
+  <polygon points="79.51,47.34 87.89,52.18 79.51,57.02 71.13,52.18" fill="rgba(0,0,0,0.28)"/>
+  <polygon points="73.39,37.88 79.51,41.42 79.51,55.46 73.39,51.92" fill="#92400E" stroke="#0F172A" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="85.63,37.88 79.51,41.42 79.51,55.46 85.63,51.92" fill="#78350F" stroke="#0F172A" stroke-width="1.0" stroke-linejoin="round"/>
+  <polygon points="79.51,34.34 85.63,37.88 79.51,41.42 73.39,37.88" fill="#B45309" stroke="#0F172A" stroke-width="1.0" stroke-linejoin="round"/>
+  <circle cx="79.51" cy="33.2" r="14.0" fill="url(#relayGlowLight)"/>
+  <polygon points="71.58,28.52 79.51,33.1 79.51,42.46 71.58,37.88" fill="#EF4444" stroke="#0F172A" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="87.44,28.52 79.51,33.1 79.51,42.46 87.44,37.88" fill="#B91C1C" stroke="#0F172A" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="79.51,23.94 87.44,28.52 79.51,33.1 71.58,28.52" fill="#FCA5A5" stroke="#0F172A" stroke-width="1.1" stroke-linejoin="round"/>
+  <polygon points="79.51,26.34 83.29,28.52 79.51,30.7 75.73,28.52" fill="#FEE2E2"/>
+  </g>
+  <text x="136" y="70" font-family="'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="58" font-weight="800" letter-spacing="-2.2" fill="#111827">relay</text>
 </svg>
