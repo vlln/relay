@@ -234,7 +234,8 @@ func (e *lineEditor) refreshAutoCompletionLocked() {
 	shouldOpen := (before == "" && strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, "//")) ||
 		strings.HasPrefix(tok, "@") ||
 		before == "/thinking" ||
-		before == "/checkout"
+		before == "/checkout" ||
+		before == "/resume"
 	if !shouldOpen {
 		e.clearCompletionLocked()
 		return

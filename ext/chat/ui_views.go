@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
-	"relay/ext/compiler"
 	"relay/ext/store"
 	"relay/internal/trace"
 )
@@ -144,30 +144,33 @@ func printStatusTTY(out io.Writer, info StatusInfo, cols int) {
 }
 
 func printSessionsTTY(out io.Writer, currentSessionDir string, cols int) {
-	root := filepath.Dir(currentSessionDir)
-	curAbs, _ := filepath.Abs(currentSessionDir)
-	items, err := compiler.ListSessions(root)
-	if err != nil {
-		printNotice(out, "·", ansiDim, "sessions", fmt.Sprintf("none (%v)", err))
-		return
+	if cols < 24 {
+		cols = 80
 	}
+	root := filepath.Dir(currentSessionDir)
+	items := loadSessionItems(root, currentSessionDir, 20)
 	if len(items) == 0 {
 		printNotice(out, "·", ansiDim, "sessions", "none")
 		return
 	}
+	now := time.Now()
+	maxCols := cols - 1
 	for i, it := range items {
-		isCur := false
-		if absDir, _ := filepath.Abs(it.Path); absDir == curAbs {
-			isCur = true
+		meta := formatSessionMeta(it, now)
+		preview := ""
+		used := 8 + 22 + 2 + visibleStringWidth(meta)
+		if it.Preview != "" && maxCols-used-2 >= 8 {
+			preview = "  " + clipCols(it.Preview, maxCols-used-2)
 		}
-		ts := it.ModTime.Format("2006-01-02 15:04")
-		if isCur {
-			fmt.Fprintf(out, "  %s●%s %s%2d%s  %s%-22s%s  %s%s%s\n",
+		name := clipCols(it.Name, 22)
+		pad := strings.Repeat(" ", max(0, 22-visibleStringWidth(name)))
+		if it.Current {
+			fmt.Fprintf(out, "  %s●%s %s%2d%s  %s%s%s%s  %s%s%s%s\n",
 				ansiGreen, ansiReset, ansiDim, i+1, ansiReset,
-				ansiBold, it.Name, ansiReset, ansiDim, ts, ansiReset)
+				ansiBold, name, ansiReset, pad, ansiDim, meta, ansiReset, preview)
 		} else {
-			fmt.Fprintf(out, "    %s%2d%s  %-22s  %s%s%s\n",
-				ansiDim, i+1, ansiReset, it.Name, ansiDim, ts, ansiReset)
+			fmt.Fprintf(out, "    %s%2d%s  %s%s  %s%s%s%s\n",
+				ansiDim, i+1, ansiReset, name, pad, ansiDim, meta, ansiReset, preview)
 		}
 	}
 	fmt.Fprintf(out, "  %s/resume <#|name> to switch%s\n", ansiDim, ansiReset)

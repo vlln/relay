@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"relay/ext/compiler"
 	"relay/ext/session"
@@ -57,6 +58,13 @@ func CompleteLine(workDir, line string) []string {
 	return newChatCompleter(workDir, nil)(rs, len(rs)).Candidates
 }
 
+// CompleteLineWithSession returns completion candidates including session-aware
+// completions such as `/checkout` and `/resume`.
+func CompleteLineWithSession(workDir, sessionDir, line string) []string {
+	rs := []rune(line)
+	return newChatCompleter(workDir, func() string { return sessionDir })(rs, len(rs)).Candidates
+}
+
 // newChatCompleter returns a zero-dependency completer for:
 //   - `/` built-in commands (with descriptions)
 //   - `/skill:<name>` discovered skills
@@ -88,6 +96,13 @@ func newChatCompleter(workDir string, sessionDirFn func() string) lineCompleter 
 		if before == "/checkout" && sessionDirFn != nil {
 			if sd := sessionDirFn(); sd != "" {
 				return completeCheckout(start, pos, token, sd)
+			}
+		}
+
+		// 2b. `/resume <#|name>` argument completion.
+		if before == "/resume" && sessionDirFn != nil {
+			if sd := sessionDirFn(); sd != "" {
+				return completeResume(start, pos, token, sd)
 			}
 		}
 
@@ -176,6 +191,29 @@ func completeCheckout(start, end int, token, sessionDir string) completionResult
 				return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
 			}
 		}
+	}
+	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
+}
+
+func completeResume(start, end int, token, sessionDir string) completionResult {
+	root := filepath.Dir(sessionDir)
+	items := filterSessionItems(loadSessionItems(root, sessionDir, 20), token)
+	if len(items) == 0 {
+		return completionResult{}
+	}
+	now := time.Now()
+	var cands, labels, descs []string
+	for _, it := range items {
+		desc := formatSessionMeta(it, now)
+		if it.Current {
+			desc += " · current"
+		}
+		if it.Preview != "" {
+			desc += "  " + it.Preview
+		}
+		cands = append(cands, it.Name)
+		labels = append(labels, it.Name)
+		descs = append(descs, desc)
 	}
 	return completionResult{Start: start, End: end, Candidates: cands, Labels: labels, Descriptions: descs}
 }

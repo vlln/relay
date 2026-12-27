@@ -115,6 +115,10 @@ func (s *chatSession) handleReadOnlySlash(line string) (bool, error) {
 }
 
 func (s *chatSession) handleSlash(line string) (bool, error) {
+	if line == "/resume" && s.ui != nil && s.lineEd != nil {
+		s.resumeSessionInteractive()
+		return true, nil
+	}
 	if handled, err := s.handleReadOnlySlash(line); handled {
 		return true, err
 	}

@@ -317,11 +317,26 @@ func cmdChatWithOptions(args []string, resumeLatest bool) error {
 		cont = true
 	} else if strings.TrimSpace(*sessionDir) == "" {
 		if cont {
-			latest, err := compiler.LatestSession(sessionsRoot)
-			if err != nil {
-				return err
+			stdoutIsTTY := false
+			if fi, serr := os.Stdout.Stat(); serr == nil {
+				stdoutIsTTY = fi.Mode()&os.ModeCharDevice != 0
 			}
-			*sessionDir = latest
+			if prompt == "" && !printMode && stdinIsCharDevice && stdoutIsTTY {
+				picked, ok, err := cli.PickSessionInteractive(sessionsRoot, os.Stdin, os.Stdout)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return nil
+				}
+				*sessionDir = picked
+			} else {
+				latest, err := compiler.LatestSession(sessionsRoot)
+				if err != nil {
+					return err
+				}
+				*sessionDir = latest
+			}
 		} else {
 			*sessionDir = filepath.Join(sessionsRoot, fmt.Sprintf("%s-%s", time.Now().Format("20060102-150405"), store.NewID()[:4]))
 		}

@@ -59,23 +59,36 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 	}
 
 	var replIn chan string
+	var readCtrl chan struct{}
 	var scanErrCh chan error
 	var pendingApproval *approvalSlot
 	if isTTY {
 		replIn = make(chan string)
+		readCtrl = make(chan struct{})
 		scanErrCh = make(chan error, 1)
 		pendingApproval = &approvalSlot{}
-		dispatch := func(line string) bool {
+		// dispatch returns (cont, deliveredToRepl). When deliveredToRepl is true, the
+		// reader goroutine waits on readCtrl before starting the next readLine so modal
+		// TTY commands (like `/resume` picker) can read stdin exclusively without racing.
+		dispatch := func(line string) (bool, bool) {
 			pendingApproval.mu.Lock()
 			replyCh := pendingApproval.reply
 			pendingApproval.reply = nil
 			pendingApproval.mu.Unlock()
 			if replyCh != nil {
 				replyCh <- line
-				return true
+				return true, false
 			}
 			select {
 			case replIn <- line:
+				return true, true
+			case <-s.runCtx.Done():
+				return false, false
+			}
+		}
+		waitForNextRead := func() bool {
+			select {
+			case <-readCtrl:
 				return true
 			case <-s.runCtx.Done():
 				return false
@@ -84,6 +97,9 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 		go func() {
 			defer close(replIn)
 			defer close(scanErrCh)
+			if !waitForNextRead() {
+				return
+			}
 			if lineEd != nil {
 				for {
 					line, err := lineEd.readLine()
@@ -93,13 +109,21 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 						}
 						return
 					}
-					if !dispatch(line) {
+					cont, toRepl := dispatch(line)
+					if !cont {
+						return
+					}
+					if toRepl && !waitForNextRead() {
 						return
 					}
 				}
 			}
 			for scanner.Scan() {
-				if !dispatch(scanner.Text()) {
+				cont, toRepl := dispatch(scanner.Text())
+				if !cont {
+					return
+				}
+				if toRepl && !waitForNextRead() {
 					return
 				}
 			}
@@ -122,6 +146,11 @@ func (s *chatSession) runREPL(isTTY bool, lineEd *lineEditor) error {
 				if !busy {
 					fmt.Fprint(s.cfg.Out, s.promptLabel(useANSIColor(isTTY)))
 				}
+			}
+			select {
+			case readCtrl <- struct{}{}:
+			case <-s.runCtx.Done():
+				return "", false
 			}
 			v, ok := <-replIn
 			return v, ok

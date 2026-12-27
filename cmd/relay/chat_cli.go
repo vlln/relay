@@ -298,10 +298,11 @@ func printResumeUsage(w io.Writer) {
 
 Resume an existing session and enter interactive chat (or run a prompt once if given).
 [target] may be a 1-based number from 'relay chat' /resume list, an exact session name,
-a unique name prefix, or a session directory path. With no target, resumes the most
-recent session in .relay/sessions. Remaining flags and optional trailing prompt are
-forwarded to 'relay chat'. When -p is given, a leading word is treated as [target] only
-if it names an existing session; otherwise all positional words form the prompt on the
-most recent session.
+a unique name prefix, or a session directory path. With no target on an interactive TTY,
+opens a session picker (with the most recent session highlighted); in -p or non-TTY mode,
+resumes the most recent session in .relay/sessions automatically. Remaining flags and
+optional trailing prompt are forwarded to 'relay chat'. When -p is given, a leading word
+is treated as [target] only if it names an existing session; otherwise all positional
+words form the prompt on the most recent session.
 `)
 }
