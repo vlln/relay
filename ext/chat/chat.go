@@ -238,6 +238,7 @@ func RunChat(cfg ChatConfig) error {
 		return err
 	}
 	s.setProc(proc)
+	s.syncUIStateFromSession()
 	defer func() {
 		if p := s.getProc(); p != nil {
 			p.Stop()
@@ -277,6 +278,7 @@ func RunChat(cfg ChatConfig) error {
 			lineEd = newLineEditor(cfg.In, cfg.Out, func() int {
 				return terminalColumns(os.Stdin.Fd())
 			})
+			lineEd.setCompleter(newChatCompleter(cfg.WorkDir))
 		} else {
 			s.restoreTTYFn = enableUTF8InputTermios(os.Stdin)
 		}
@@ -471,6 +473,7 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 			return session.BuildCompactionSummaryWithProfile(s.runCtx, s.cfg.SessionDir, s.cfg.ProfileDir, s.keepLast, "")
 		},
 		OnCompacted: func(firstKeptID string) {
+			s.syncUIStateFromSession()
 			fmt.Fprintf(s.cfg.ErrOut, "[compact] auto-compacted on context_overflow (first_kept_id=%s)\n", firstKeptID)
 		},
 	})
@@ -523,6 +526,7 @@ func (s *chatSession) applyCompactions(p *rpcclient.Client, wait time.Duration) 
 	}
 	for _, frame := range s.compOp.drainFrames(wait) {
 		if err := p.Send(frame); err == nil {
+			s.syncUIStateFromSession()
 			fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%v\n", frame["first_kept_id"])
 		}
 	}
@@ -584,7 +588,7 @@ func (s *chatSession) footerLabel() string {
 	s.turnMu.Unlock()
 	return FormatFooter(FooterInfo{
 		WorkDir:   shortenHomePath(s.workDirAbs()),
-		GitBranch: s.gitBranch,
+		GitBranch: detectGitBranch(s.cfg.WorkDir),
 		InTokens:  inTok,
 		CtxWindow: int(meta.ContextWindow),
 		Model:     meta.ModelID,

@@ -8,6 +8,7 @@ import (
 
 	"relay/ext/compiler"
 	"relay/ext/store"
+	"relay/internal/trace"
 )
 
 func newSessionDir(sessionDir, tag string) string {
@@ -71,10 +72,38 @@ func (s *chatSession) restartSession(newProfile, newSession string) error {
 	return nil
 }
 
+func (s *chatSession) syncUIStateFromSession() {
+	turnNum := 1
+	lastIn := 0
+	if l, err := store.Open(s.cfg.SessionDir); err == nil {
+		path := l.PathToRoot(l.ActiveLeafID())
+		_ = l.Close()
+		for _, e := range path {
+			switch e.Type {
+			case trace.TypeObservation:
+				if e.Source == trace.SourceUser {
+					turnNum++
+				}
+			case trace.TypeAction:
+				if e.Usage != nil && e.Usage.Input > 0 {
+					lastIn = e.Usage.Input
+				}
+			case trace.TypeCompaction:
+				lastIn = 0
+			}
+		}
+	}
+	s.turnMu.Lock()
+	s.turnNum = turnNum
+	s.lastInTok = lastIn
+	s.turnMu.Unlock()
+}
+
 func (s *chatSession) resetSessionUsageAndTrackers() {
 	s.turnMu.Lock()
 	s.totalIn, s.totalOut, s.totalCacheRead, s.totalCacheWrite = 0, 0, 0, 0
 	s.turnMu.Unlock()
+	s.syncUIStateFromSession()
 	s.nestedAgents = compiler.NewNestedAgentsTracker(s.cfg.WorkDir)
 	if ctxFiles, _ := compiler.DiscoverContextAndSkills(s.cfg.WorkDir, ""); len(ctxFiles) > 0 {
 		s.nestedAgents.MarkSeen(ctxFiles...)

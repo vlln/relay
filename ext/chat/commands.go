@@ -118,6 +118,7 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 			fmt.Fprintf(s.cfg.ErrOut, "[compact] error: %v\n", err)
 			return true, nil
 		}
+		s.syncUIStateFromSession()
 		fmt.Fprintf(s.cfg.ErrOut, "[compact] first_kept_id=%s\n", kept)
 	case "/checkout":
 		if arg == "" {
@@ -141,6 +142,8 @@ func (s *chatSession) handleSlash(line string) (bool, error) {
 		}
 		if err := s.getProc().Checkout(targetPtr); err != nil {
 			fmt.Fprintf(s.cfg.ErrOut, "[checkout] error: %v\n", err)
+		} else {
+			s.syncUIStateFromSession()
 		}
 	case "/new":
 		if err := s.startFreshSession("new"); err != nil {

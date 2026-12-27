@@ -31,6 +31,15 @@ type lineEditor struct {
 	lastCursorRow int
 	lastBlockRows int
 
+	completer  lineCompleter
+	compActive bool
+	compStart  int
+	compEnd    int
+	compCands  []string
+	compLabels []string
+	compIdx    int
+	compHint   string
+
 	history   []string
 	histIdx   int
 	histSaved []rune
@@ -64,6 +73,81 @@ func (e *lineEditor) addHistory(line string) {
 	if len(e.history) > 500 {
 		e.history = e.history[len(e.history)-500:]
 	}
+}
+
+func (e *lineEditor) setCompleter(c lineCompleter) {
+	e.mu.Lock()
+	e.completer = c
+	e.mu.Unlock()
+}
+
+func (e *lineEditor) clearCompletionLocked() {
+	e.compActive = false
+	e.compCands = nil
+	e.compLabels = nil
+	e.compIdx = -1
+	e.compHint = ""
+}
+
+func (e *lineEditor) replaceRangeLocked(start, end int, rep string) {
+	rs := []rune(rep)
+	tail := append([]rune(nil), e.buf[end:]...)
+	e.buf = append(e.buf[:start], rs...)
+	e.buf = append(e.buf, tail...)
+	e.pos = start + len(rs)
+}
+
+func (e *lineEditor) handleTabLocked() bool {
+	if e.completer == nil {
+		return false
+	}
+	w := e.widthFn()
+	if w < 20 {
+		w = 80
+	}
+	if e.compActive && len(e.compCands) > 1 && e.compStart >= 0 && e.compEnd <= len(e.buf) && e.pos == e.compEnd {
+		e.compIdx = (e.compIdx + 1) % len(e.compCands)
+		cand := e.compCands[e.compIdx]
+		e.replaceRangeLocked(e.compStart, e.compEnd, cand)
+		e.compEnd = e.pos
+		e.compHint = formatCompletionBar(e.compLabels, e.compIdx, w-1)
+		return true
+	}
+	res := e.completer(e.buf, e.pos)
+	if len(res.Candidates) == 0 {
+		if e.compActive || e.compHint != "" {
+			e.clearCompletionLocked()
+			return true
+		}
+		return false
+	}
+	labels := res.Labels
+	if len(labels) != len(res.Candidates) {
+		labels = res.Candidates
+	}
+	if len(res.Candidates) == 1 {
+		e.replaceRangeLocked(res.Start, res.End, res.Candidates[0])
+		e.clearCompletionLocked()
+		return true
+	}
+	orig := string(e.buf[res.Start:res.End])
+	lcp := commonPrefix(res.Candidates)
+	e.compActive = true
+	e.compStart = res.Start
+	e.compCands = res.Candidates
+	e.compLabels = labels
+	if len(lcp) > len(orig) {
+		e.replaceRangeLocked(res.Start, res.End, lcp)
+		e.compEnd = e.pos
+		e.compIdx = -1
+		e.compHint = formatCompletionBar(labels, -1, w-1)
+		return true
+	}
+	e.compIdx = 0
+	e.replaceRangeLocked(res.Start, res.End, res.Candidates[0])
+	e.compEnd = e.pos
+	e.compHint = formatCompletionBar(labels, 0, w-1)
+	return true
 }
 
 func (e *lineEditor) setPrompt(p string) {
@@ -128,9 +212,10 @@ func (e *lineEditor) readLine() (string, error) {
 			e.addHistory(line)
 			// Suppress drawing a next prompt until REPL sets it via setPrompt;
 			// slash output and model streaming must own the rows that follow.
-			hadFooter := e.footer != "" && e.lastBlockRows > 1
+			hadFooter := (e.footer != "" || e.compHint != "") && e.lastBlockRows > 1
 			footerRow := e.lastBlockRows - 1
 			curRow := e.lastCursorRow
+			e.clearCompletionLocked()
 			e.buf = nil
 			e.pos = 0
 			e.prompt = ""
@@ -155,8 +240,16 @@ func (e *lineEditor) readLine() (string, error) {
 			e.mu.Unlock()
 			return line, nil
 
+		case 0x09: // Tab completion
+			e.mu.Lock()
+			if e.handleTabLocked() {
+				_, _ = io.WriteString(e.out, e.renderRedrawLocked())
+			}
+			e.mu.Unlock()
+
 		case 0x03: // Ctrl+C (normally intercepted by ISIG -> SIGINT)
 			e.mu.Lock()
+			e.clearCompletionLocked()
 			e.buf = nil
 			e.pos = 0
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
@@ -164,6 +257,7 @@ func (e *lineEditor) readLine() (string, error) {
 
 		case 0x7f, 0x08: // Backspace
 			e.mu.Lock()
+			e.clearCompletionLocked()
 			if e.pos > 0 {
 				e.buf = append(e.buf[:e.pos-1], e.buf[e.pos:]...)
 				e.pos--
@@ -277,6 +371,7 @@ func (e *lineEditor) readLine() (string, error) {
 				continue
 			}
 			e.mu.Lock()
+			e.clearCompletionLocked()
 			e.insertRunesLocked([]rune{r})
 			_, _ = io.WriteString(e.out, e.renderRedrawLocked())
 			e.mu.Unlock()
@@ -396,6 +491,7 @@ func (e *lineEditor) readBracketedPaste() []rune {
 func (e *lineEditor) applyCSIFinal(fin byte, params string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.clearCompletionLocked()
 	switch {
 	case fin == 'A': // Up: previous history
 		if len(e.history) > 0 && e.histIdx > 0 {
@@ -488,7 +584,15 @@ func (e *lineEditor) renderRedrawLocked() string {
 		b.WriteString(" \r\x1b[K")
 	}
 	drawnLastRow := lastRow
-	if e.footer != "" {
+	if e.compHint != "" {
+		hVis := visibleStringWidth(e.compHint)
+		if hVis < w {
+			b.WriteString("\r\n\r\n")
+			b.WriteString(e.compHint)
+			drawnLastRow = lastRow + 2
+			newRows = lastRow + 3
+		}
+	} else if e.footer != "" {
 		fVis := visibleStringWidth(e.footer)
 		if fVis < w {
 			// Leave 1 blank breathing row between the input line and the bottom HUD.
