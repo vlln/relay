@@ -50,7 +50,9 @@ func mustRead(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
-	return string(b), nil
+	// Windows checkouts may normalize text files to CRLF; normalize to LF so
+	// line-anchored invariant patterns behave identically across platforms.
+	return strings.ReplaceAll(string(b), "\r\n", "\n"), nil
 }
 
 func firstMatch(s, pattern, label string) (string, error) {

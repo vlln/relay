@@ -115,12 +115,14 @@ func TestProviderMediaResizePassthroughAndDegradation(t *testing.T) {
 			}},
 		}},
 	}
-	tightBudget := provider.ResolveCompat(provider.ProtocolOpenAIChat, "https://api.openai.com", "gpt-4o", &provider.CompatConfig{MaxImageBytes: 7 * 1024})
+	// 5KiB is below the PNG re-encode size (7081 bytes) but above the JPEG
+	// transcode size, so this deterministically exercises the JPEG path.
+	tightBudget := provider.ResolveCompat(provider.ProtocolOpenAIChat, "https://api.openai.com", "gpt-4o", &provider.CompatConfig{MaxImageBytes: 5 * 1024})
 	outTight := provider.PrepareRequestMedia(reqMed, provider.ProtocolOpenAIChat, tightBudget)
 	tightBlk := outTight.Messages[0].Content[0]
 	tightRaw, _ := base64.StdEncoding.DecodeString(tightBlk.Data)
-	if tightBlk.Type != trace.BlockMedia || tightBlk.MediaType != "image/jpeg" || len(tightRaw) > 12*1024 {
-		t.Fatalf("expected JPEG compressed <=7KiB, got type=%s mime=%s bytes=%d", tightBlk.Type, tightBlk.MediaType, len(tightRaw))
+	if tightBlk.Type != trace.BlockMedia || tightBlk.MediaType != "image/jpeg" || len(tightRaw) > 5*1024 {
+		t.Fatalf("expected JPEG compressed <=5KiB, got type=%s mime=%s bytes=%d", tightBlk.Type, tightBlk.MediaType, len(tightRaw))
 	}
 
 	impossibleBudget := provider.ResolveCompat(provider.ProtocolOpenAIChat, "https://api.openai.com", "gpt-4o", &provider.CompatConfig{MaxImageBytes: 64})
