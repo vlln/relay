@@ -516,3 +516,26 @@ func (g *pauseGate) ResumeAndFlush() {
 	}
 	g.mu.Unlock()
 }
+
+func countNonEmptyLines(s string) int {
+	n := 0
+	for _, line := range strings.Split(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+func tailNonEmptyLines(s string, max int) []string {
+	var all []string
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			all = append(all, t)
+		}
+	}
+	if len(all) <= max {
+		return all
+	}
+	return all[len(all)-max:]
+}

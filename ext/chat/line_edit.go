@@ -652,10 +652,9 @@ func (e *lineEditor) insertRunesLocked(rs []rune) {
 
 func (e *lineEditor) readSeqByte(timeout time.Duration) (byte, error) {
 	if e.in.Buffered() == 0 && e.rawFile != nil && timeout > 0 {
-		_ = e.rawFile.SetReadDeadline(time.Now().Add(timeout))
-		b, err := e.in.ReadByte()
-		_ = e.rawFile.SetReadDeadline(time.Time{})
-		return b, err
+		if !waitTTYReadable(e.rawFile, timeout) {
+			return 0, os.ErrDeadlineExceeded
+		}
 	}
 	return e.in.ReadByte()
 }

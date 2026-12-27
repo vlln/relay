@@ -313,10 +313,9 @@ func runSessionPicker(in *bufio.Reader, rawFile *os.File, out io.Writer, widthFn
 
 	readSeqByte := func(timeout time.Duration) (byte, error) {
 		if in.Buffered() == 0 && rawFile != nil && timeout > 0 {
-			_ = rawFile.SetReadDeadline(time.Now().Add(timeout))
-			b, err := in.ReadByte()
-			_ = rawFile.SetReadDeadline(time.Time{})
-			return b, err
+			if !waitTTYReadable(rawFile, timeout) {
+				return 0, os.ErrDeadlineExceeded
+			}
 		}
 		return in.ReadByte()
 	}

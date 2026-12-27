@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -43,4 +44,35 @@ func terminalColumns(fd uintptr) int {
 		return 0
 	}
 	return int(ws.Col)
+}
+
+// waitTTYReadable polls f with select(2) up to timeout because Go's os.File
+// SetReadDeadline does not support non-pollable TTY fds on Darwin.
+func waitTTYReadable(f *os.File, timeout time.Duration) bool {
+	if f == nil {
+		return false
+	}
+	fd := int(f.Fd())
+	if fd < 0 || fd >= 1024 {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return false
+		}
+		var rfds syscall.FdSet
+		bits := 8 * int(unsafe.Sizeof(rfds.Bits[0]))
+		rfds.Bits[fd/bits] |= 1 << (uint(fd) % uint(bits))
+		tv := syscall.NsecToTimeval(rem.Nanoseconds())
+		err := syscall.Select(fd+1, &rfds, nil, nil, &tv)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return false
+		}
+		return (rfds.Bits[fd/bits] & (1 << (uint(fd) % uint(bits)))) != 0
+	}
 }

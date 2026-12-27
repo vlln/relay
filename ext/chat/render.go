@@ -148,7 +148,24 @@ func (r *TTYRenderer) startTickerLocked() {
 	r.stopTickerLocked()
 	ch := make(chan struct{})
 	r.stopTick = ch
+	waitFirst := r.mode == "waiting"
 	go func() {
+		if waitFirst {
+			t := time.NewTimer(200 * time.Millisecond)
+			select {
+			case <-ch:
+				t.Stop()
+				return
+			case <-t.C:
+				r.mu.Lock()
+				if r.stopTick != ch || r.mode != "waiting" {
+					r.mu.Unlock()
+					return
+				}
+				r.redrawLocked()
+				r.mu.Unlock()
+			}
+		}
 		tk := time.NewTicker(150 * time.Millisecond)
 		defer tk.Stop()
 		for {
@@ -922,29 +939,6 @@ func stripANSIAndControls(s string) string {
 		i++
 	}
 	return b.String()
-}
-
-func countNonEmptyLines(s string) int {
-	n := 0
-	for _, line := range strings.Split(s, "\n") {
-		if strings.TrimSpace(line) != "" {
-			n++
-		}
-	}
-	return n
-}
-
-func tailNonEmptyLines(s string, max int) []string {
-	var all []string
-	for _, line := range strings.Split(s, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			all = append(all, t)
-		}
-	}
-	if len(all) <= max {
-		return all
-	}
-	return all[len(all)-max:]
 }
 
 func wrapCols(s string, maxCols int) []string {
