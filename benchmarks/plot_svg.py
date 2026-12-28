@@ -175,9 +175,9 @@ def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict, 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="relay vs jcode, fx, dsh, and pi: 3x2 orthogonal performance matrix">',
         f'  <g font-family="{SANS}">',
-        f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" rx="12" fill="{p["frame_bg"]}" stroke="{p["frame_stroke"]}" stroke-width="1.2"/>',
-        f'  <text x="20" y="26" font-size="13" font-weight="800" fill="{p["text"]}">relay vs. jcode · fx · dsh · pi</text>',
-        f'  <text x="{w-20}" y="25" text-anchor="end" font-family="{MONO}" font-size="10" fill="{p["muted"]}">3×2 matrix · log scale · lower is better</text>',
+        f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" fill="{p["frame_bg"]}" stroke="{p["frame_stroke"]}" stroke-width="1.5" shape-rendering="crispEdges"/>',
+        f'  <rect x="20" y="17" width="6" height="6" fill="{p["red"]}" shape-rendering="crispEdges"/>',
+        f'  <text x="33" y="24.5" font-family="{MONO}" font-size="12.5" font-weight="700" fill="{p["text"]}">relay vs. jcode · fx · dsh · pi</text>',
     ]
 
     for idx, (title, vals, formatter, lo, hi, timeout_ids) in enumerate(panels):
@@ -186,7 +186,7 @@ def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict, 
         cx = x0_start + col * (card_w + gap_x)
         cy = y0_start + row * (card_h + gap_y)
 
-        lines.append(f'  <rect x="{cx}" y="{cy}" width="{card_w}" height="{card_h}" rx="7" fill="{p["card_bg"]}" stroke="{p["card_stroke"]}" stroke-width="1"/>')
+        lines.append(f'  <rect x="{cx}" y="{cy}" width="{card_w}" height="{card_h}" fill="{p["card_bg"]}" stroke="{p["card_stroke"]}" stroke-width="1" shape-rendering="crispEdges"/>')
         lines.append(f'  <text x="{cx+12}" y="{cy+20}" font-size="11.5" font-weight="700" fill="{p["text"]}">{escape(title)}</text>')
 
         order = sorted(harnesses, key=lambda item: vals[item[0]])
@@ -208,9 +208,9 @@ def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict, 
             val_str = ">60 s (TO)" if is_to else formatter(val, "")
 
             lines.append(f'  <text x="{cx+44}" y="{by+9.5:.1f}" text-anchor="end" font-family="{MONO}" font-size="10.5" font-weight="{lbl_weight}" fill="{lbl_fill}">{escape(tlabel)}</text>')
-            lines.append(f'  <rect x="{track_x}" y="{by}" width="{track_w:.1f}" height="{bh}" rx="2" fill="{p["track"]}"/>')
+            lines.append(f'  <rect x="{track_x}" y="{by}" width="{track_w:.1f}" height="{bh}" fill="{p["track"]}" shape-rendering="crispEdges"/>')
             # Keep consistent harness color across all 6 panels (timeout noted via label).
-            lines.append(f'  <rect x="{track_x}" y="{by}" width="{bw:.1f}" height="{bh}" rx="2" fill="{color}"/>')
+            lines.append(f'  <rect x="{track_x}" y="{by}" width="{bw:.1f}" height="{bh}" fill="{color}" shape-rendering="crispEdges"/>')
             lines.append(f'  <text x="{val_x:.1f}" y="{by+9.5:.1f}" font-family="{MONO}" font-size="9.8" font-weight="{lbl_weight}" fill="{lbl_fill}">{escape(val_str)}</text>')
 
     lines.append("  </g>")
@@ -226,8 +226,8 @@ def render_scaling(data: dict, rhead: dict, jpss: dict, dark: bool = False) -> s
 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="Session Open Scaling across relay, fx, dsh, jcode, and pi">',
-        f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" rx="12" fill="{p["frame_bg"]}" stroke="{p["frame_stroke"]}" stroke-width="1.2"/>',
-        f'  <rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" rx="4" fill="{p["card_bg"]}" stroke="{p["card_stroke"]}" stroke-width="1"/>',
+        f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" fill="{p["frame_bg"]}" stroke="{p["frame_stroke"]}" stroke-width="1.5" shape-rendering="crispEdges"/>',
+        f'  <rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="{p["card_bg"]}" stroke="{p["card_stroke"]}" stroke-width="1" shape-rendering="crispEdges"/>',
     ]
 
     scales = [100, 10000, 100000, 1000000]
@@ -285,7 +285,7 @@ def render_scaling(data: dict, rhead: dict, jpss: dict, dark: bool = False) -> s
         lines.append(f'  <path d="{d}" fill="none" stroke="{color}" stroke-width="{sw}"{dash_attr} stroke-linejoin="round"/>')
         for n, ms in pts:
             r = 3.8 if not dashed else 2.8
-            lines.append(f'  <rect x="{px(n)-r:.1f}" y="{py(ms)-r:.1f}" width="{r*2:.1f}" height="{r*2:.1f}" rx="1" fill="{color}" stroke="{p["dot_stroke"]}" stroke-width="1"/>')
+            lines.append(f'  <rect x="{px(n)-r:.1f}" y="{py(ms)-r:.1f}" width="{r*2:.1f}" height="{r*2:.1f}" fill="{color}" stroke="{p["dot_stroke"]}" stroke-width="1" shape-rendering="crispEdges"/>')
 
     pi_1m = data["targets"]["pi"]["session_scaling"]["scales"].get("1000000", {})
     if pi_1m.get("status") != "ok":
