@@ -73,7 +73,8 @@ type chatSession struct {
 	turnCancel      context.CancelFunc
 	turnNum         int
 	lastInTok       int
-	mcpCount        int
+	mcpServers      []string
+	contextFiles    []string
 	gitBranch       string
 	totalIn         int
 	totalOut        int
@@ -162,13 +163,15 @@ func RunChat(cfg ChatConfig) error {
 	}
 	defer reg.Close()
 
-	mcpCount := 0
+	var mcpNames []string
 	if !cfg.NoMCP {
 		mcpServers, merr := runtime.LoadMCPServers(compiler.RelayHome(""), cfg.WorkDir)
 		if merr != nil {
 			return merr
 		}
-		mcpCount = len(mcpServers)
+		for _, ms := range mcpServers {
+			mcpNames = append(mcpNames, ms.Name)
+		}
 		if len(mcpServers) > 0 {
 			bridgeBin, bridgePrefix := runtime.ResolveMCPBridge(cfg.MCPBin)
 			if cfg.MCPBin == "" && strings.TrimSpace(cfg.BinaryPath) != "" && bridgeBin == "" {
@@ -230,7 +233,7 @@ func RunChat(cfg ChatConfig) error {
 		cfg: cfg, keepLast: keepLast, reg: reg, compOp: compOp,
 		hookRunner: hookRunner, nestedAgents: nestedAgents,
 		runCtx: runCtx, cancelRun: cancelRun,
-		turnNum: 1, mcpCount: mcpCount, gitBranch: detectGitBranch(cfg.WorkDir),
+		turnNum: 1, mcpServers: mcpNames, contextFiles: initCtxFiles, gitBranch: detectGitBranch(cfg.WorkDir),
 	}
 	defer s.restoreTerminal()
 	proc, err := s.startSessionRPC()
@@ -632,10 +635,12 @@ func (s *chatSession) footerLabel() string {
 
 func (s *chatSession) printSessionBanner() {
 	modelDesc := s.cfg.ProfileDir
-	toolCount := 0
+	var toolNames []string
 	if prof, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
 		modelDesc = provider.ParseTransport(prof.RawManifest).Protocol + "/" + prof.Manifest.Provider.Model
-		toolCount = len(prof.Manifest.Tools)
+		for _, t := range prof.Manifest.Tools {
+			toolNames = append(toolNames, t.Name)
+		}
 	}
 	sid, leaf := s.getProc().Status()
 	resumedEntries := 0
@@ -644,13 +649,23 @@ func (s *chatSession) printSessionBanner() {
 		_ = l.Close()
 	}
 	if s.ui != nil {
+		workAbs := s.workDirAbs()
+		ctxPaths := make([]string, 0, len(s.contextFiles))
+		for _, p := range s.contextFiles {
+			ctxPaths = append(ctxPaths, formatDisplayPath(p, workAbs))
+		}
+		skillInfos := compiler.ListAvailableSkills(s.cfg.WorkDir, "")
+		skillNames := make([]string, 0, len(skillInfos))
+		for _, sk := range skillInfos {
+			skillNames = append(skillNames, sk.Name)
+		}
 		s.ui.PrintBanner(BannerInfo{
-			Model:        modelDesc,
-			Thinking:     s.currentThinkingLabel(),
-			WorkDir:      shortenHomePath(s.workDirAbs()),
-			GitBranch:    s.gitBranch,
-			ToolCount:    toolCount,
-			MCPCount:     s.mcpCount,
+			ContextFiles: ctxPaths,
+			Skills:       skillNames,
+			Tools:        toolNames,
+			MCPServers:   s.mcpServers,
+			ApproveMode:  s.cfg.ApproveMode,
+			Daemon:       strings.TrimSpace(s.cfg.DaemonSocket) != "",
 			SessionID:    sid,
 			ResumedCount: resumedEntries,
 		})

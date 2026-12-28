@@ -47,9 +47,9 @@
   <text x="325.5" y="21" text-anchor="middle" class="title">relay chat — tool call, /checkout &amp; fork</text>
   <g clip-path="url(#body_clip)">
     <g>
-    <text x="20" y="61.8" class="t" xml:space="preserve"><tspan fill="#f0f6fc" font-weight="600">relay</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="0.58">·</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#d2a8ff" font-weight="600">anthropic/claude-sonnet-4-5</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="0.58">[medium]</tspan></text>
-    <text x="20" y="81.3" class="t" xml:space="preserve"><tspan fill="#3fb950">●</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="0.58">~/Projects/relay (main) · 4 tools · session 20261227-01</tspan></text>
-    <text x="20" y="100.8" class="t" xml:space="preserve"><tspan fill="#e6edf3" opacity="0.58">/help · /model · /thinking · /verbose</tspan></text>
+    <text x="20" y="61.8" class="t" xml:space="preserve"><tspan fill="#f0f6fc" font-weight="600">relay</tspan></text>
+    <text x="20" y="81.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">context </tspan><tspan fill="#e6edf3">  AGENTS.md</tspan></text>
+    <text x="20" y="100.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">tools   </tspan><tspan fill="#e6edf3">  read, bash, edit, write</tspan></text>
     </g>
     <g class="p0">
     <rect x="20" y="126.0" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>

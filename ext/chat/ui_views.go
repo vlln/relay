@@ -3,6 +3,7 @@ package chat
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -538,4 +539,94 @@ func tailNonEmptyLines(s string, max int) []string {
 		return all
 	}
 	return all[len(all)-max:]
+}
+
+func printBannerTTY(out io.Writer, info BannerInfo, cols int) {
+	if cols < 24 {
+		cols = 80
+	}
+	var head strings.Builder
+	fmt.Fprintf(&head, "%s%srelay%s", ansiBold, ansiBrightWhite, ansiReset)
+	var badges []string
+	if info.ResumedCount > 0 && info.SessionID != "" {
+		badges = append(badges, fmt.Sprintf("resumed %s (%d entries)", shortID12(info.SessionID), info.ResumedCount))
+	}
+	if info.Daemon {
+		badges = append(badges, "daemon")
+	}
+	if info.ApproveMode != "" && info.ApproveMode != "auto" {
+		badges = append(badges, "approve: "+info.ApproveMode)
+	}
+	if len(badges) > 0 {
+		fmt.Fprintf(&head, " %s· %s%s", ansiDim, strings.Join(badges, " · "), ansiReset)
+	}
+	fmt.Fprintln(out, head.String())
+
+	type row struct {
+		key   string
+		items []string
+	}
+	rows := []row{
+		{"context", info.ContextFiles},
+		{"skills", info.Skills},
+		{"tools", info.Tools},
+		{"mcp", info.MCPServers},
+	}
+	valMax := cols - 1 - 12
+	if valMax < 16 {
+		valMax = 16
+	}
+	for _, r := range rows {
+		if len(r.items) == 0 {
+			continue
+		}
+		fmt.Fprintf(out, "  %s%-8s%s  %s\n", ansiDim, r.key, ansiReset, formatBannerList(r.items, valMax))
+	}
+	fmt.Fprintln(out)
+}
+
+func formatBannerList(items []string, maxCols int) string {
+	full := strings.Join(items, ", ")
+	if visibleStringWidth(full) <= maxCols {
+		return full
+	}
+	var kept []string
+	for i, item := range items {
+		rem := len(items) - i - 1
+		cand := append(kept, item)
+		s := strings.Join(cand, ", ")
+		if rem > 0 {
+			s += fmt.Sprintf(", +%d more", rem)
+		}
+		if visibleStringWidth(s) <= maxCols {
+			kept = cand
+			continue
+		}
+		break
+	}
+	if len(kept) == 0 {
+		if len(items) == 1 {
+			return clipCols(items[0], maxCols)
+		}
+		suffix := fmt.Sprintf(", +%d more", len(items)-1)
+		avail := maxCols - visibleStringWidth(suffix)
+		if avail <= 4 {
+			return clipCols(full, maxCols)
+		}
+		return clipCols(items[0], avail) + suffix
+	}
+	if rem := len(items) - len(kept); rem > 0 {
+		return strings.Join(kept, ", ") + fmt.Sprintf(", +%d more", rem)
+	}
+	return strings.Join(kept, ", ")
+}
+
+func formatDisplayPath(path, workDirAbs string) string {
+	clean := filepath.Clean(path)
+	if workDirAbs != "" {
+		if rel, err := filepath.Rel(workDirAbs, clean); err == nil && rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return rel
+		}
+	}
+	return shortenHomePath(clean)
 }

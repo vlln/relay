@@ -30,14 +30,15 @@ const (
 	maxErrorTailLines     = 8
 )
 
-// BannerInfo holds startup session metadata for the borderless jcode-style header.
+// BannerInfo holds non-redundant startup configuration for the TTY header.
+// Model, thinking, working directory, and git branch live in the bottom HUD.
 type BannerInfo struct {
-	Model        string
-	Thinking     string
-	WorkDir      string
-	GitBranch    string
-	ToolCount    int
-	MCPCount     int
+	ContextFiles []string
+	Skills       []string
+	Tools        []string
+	MCPServers   []string
+	ApproveMode  string
+	Daemon       bool
 	SessionID    string
 	ResumedCount int
 }
@@ -658,47 +659,9 @@ func (r *TTYRenderer) PrintUsageHUD(model, thinking string, inTok, outTok, cache
 	fmt.Fprintf(r.errOut, "%s%s%s\n\n", ansiDim, strings.Join(parts, " · "), ansiReset)
 }
 
-// PrintBanner renders a borderless 3-line jcode-style startup snapshot.
+// PrintBanner renders a compact, zero-redundancy startup configuration snapshot.
 func (r *TTYRenderer) PrintBanner(info BannerInfo) {
-	var head strings.Builder
-	fmt.Fprintf(&head, "%s%srelay%s", ansiBold, ansiBrightWhite, ansiReset)
-	if info.Model != "" {
-		fmt.Fprintf(&head, " %s·%s %s%s%s", ansiDim, ansiReset, ansiBold+ansiMagenta, info.Model, ansiReset)
-	}
-	if info.Thinking != "" && info.Thinking != "off" {
-		fmt.Fprintf(&head, " %s[%s]%s", ansiDim, info.Thinking, ansiReset)
-	}
-	fmt.Fprintln(r.errOut, head.String())
-
-	var meta []string
-	if info.WorkDir != "" {
-		loc := info.WorkDir
-		if info.GitBranch != "" {
-			loc += " (" + info.GitBranch + ")"
-		}
-		meta = append(meta, loc)
-	}
-	if info.ToolCount > 0 {
-		meta = append(meta, fmt.Sprintf("%d tools", info.ToolCount))
-	}
-	if info.MCPCount > 0 {
-		meta = append(meta, fmt.Sprintf("%d mcp", info.MCPCount))
-	}
-	if info.SessionID != "" {
-		sid := info.SessionID
-		if len(sid) > 12 {
-			sid = sid[:12]
-		}
-		if info.ResumedCount > 0 {
-			meta = append(meta, fmt.Sprintf("resumed %s (%d entries)", sid, info.ResumedCount))
-		} else {
-			meta = append(meta, "session "+sid)
-		}
-	}
-	if len(meta) > 0 {
-		fmt.Fprintf(r.errOut, "%s●%s %s%s%s\n", ansiGreen, ansiReset, ansiDim, strings.Join(meta, " · "), ansiReset)
-	}
-	fmt.Fprintf(r.errOut, "%s/help · /model · /thinking · /verbose%s\n\n", ansiDim, ansiReset)
+	printBannerTTY(r.errOut, info, r.cols())
 }
 
 // PrintTurnMetrics renders a quiet jcode-style per-turn metrics strip followed
