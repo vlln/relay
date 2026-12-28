@@ -582,6 +582,9 @@ func printBannerTTY(out io.Writer, info BannerInfo, cols int) {
 	if valMax < 16 {
 		valMax = 16
 	}
+	if info.SystemPrompt != "" {
+		printBannerSection(out, "system", clipBannerLines([]string{info.SystemPrompt}, valMax))
+	}
 	printBannerSection(out, "context", clipBannerLines(info.ContextFiles, valMax))
 	printBannerSection(out, "skills", wrapBannerItems(info.Skills, valMax))
 	printBannerSection(out, "tools", wrapBannerItems(info.Tools, valMax))

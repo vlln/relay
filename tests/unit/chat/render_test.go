@@ -123,6 +123,7 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 
 	// 1. Zero-redundancy startup banner (isomorphic aligned sections, no duplicate HUD fields or /help noise).
 	ui.PrintBanner(chat.BannerInfo{
+		SystemPrompt: "~/.relay/SYSTEM.md",
 		ContextFiles: []string{"~/.relay/AGENTS.md", "~/Projects/Relay/relay-v3/AGENTS.md"},
 		Skills:       []string{"pareto-code-optimizer", "phi-metrology", "deep-research", "academic-figure-designer", "kernel-verifier"},
 		Tools:        []string{"read", "bash", "edit", "write"},
@@ -138,6 +139,7 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 		"█▀▄ █▄▄ █▄▄ █▀█  █ ",
 		"resumed sess-1234567 (12 entries)",
 		"approve: ask",
+		"system", "~/.relay/SYSTEM.md",
 		"context", "~/.relay/AGENTS.md", "            ~/Projects/Relay/relay-v3/AGENTS.md",
 		"skills", "pareto-code-optimizer, phi-metrology", "            kernel-verifier",
 		"tools", "read, bash, edit, write",
@@ -160,7 +162,7 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 		SessionID: "20261227-231459",
 	})
 	freshBanner := errOut.String()
-	for _, absent := range []string{"context", "skills", "mcp", "resumed", "20261227"} {
+	for _, absent := range []string{"system", "context", "skills", "mcp", "resumed", "20261227"} {
 		if strings.Contains(freshBanner, absent) {
 			t.Fatalf("fresh banner should omit %q, got:\n%s", absent, freshBanner)
 		}

@@ -258,6 +258,7 @@ func cmdChatWithOptions(args []string, resumeLatest bool) error {
 	thinking := fs.String("thinking", "", "reasoning/thinking level for zero-config mode (off, low, medium, high)")
 	var toolSets stringSliceFlag
 	fs.Var(&toolSets, "tool-sets", "optional built-in tool sets for zero-config mode (default: pi; options: fs,shell,pty,subagent,web,pi)")
+	systemPrompt := fs.String("system-prompt", "", "custom base system prompt file path or inline text (overrides .relay/SYSTEM.md and ~/.relay/SYSTEM.md)")
 	sessionDir := fs.String("session", "", "session directory, or number/name/unique prefix of a saved session in .relay/sessions")
 	resumeTarget := fs.String("resume", "", "resume an existing session by number, exact name, unique prefix, or session directory path")
 	toolsCfg := fs.String("tools", "", "optional external tools JSON config")
@@ -357,7 +358,7 @@ func cmdChatWithOptions(args []string, resumeLatest bool) error {
 			_ = log.Close()
 		}
 	}
-	if *profileDir == "" && sessFP != "" && modelSpec == "" {
+	if *profileDir == "" && sessFP != "" && modelSpec == "" && strings.TrimSpace(*systemPrompt) == "" {
 		cand := filepath.Join(baseDir, ".relay", "profiles", compiler.ShortFingerprint(sessFP))
 		if p, err := store.LoadProfile(cand); err == nil && p.Fingerprint == sessFP {
 			absCand, _ := filepath.Abs(cand)
@@ -365,7 +366,7 @@ func cmdChatWithOptions(args []string, resumeLatest bool) error {
 		}
 	}
 	if *profileDir == "" {
-		res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: baseDir, ModelSpec: modelSpec, Thinking: *thinking, ToolSets: toolSets})
+		res, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: baseDir, ModelSpec: modelSpec, Thinking: *thinking, ToolSets: toolSets, SystemPrompt: *systemPrompt})
 		if err != nil {
 			return err
 		}
@@ -402,6 +403,7 @@ func cmdChatWithOptions(args []string, resumeLatest bool) error {
 		ModelSpec:            modelSpec,
 		Thinking:             *thinking,
 		ToolSets:             toolSets,
+		SystemPrompt:         *systemPrompt,
 		Prompt:               prompt,
 		In:                   os.Stdin,
 		Out:                  os.Stdout,

@@ -46,6 +46,7 @@ type ChatConfig struct {
 	ModelSpec            string
 	Thinking             string
 	ToolSets             []string
+	SystemPrompt         string
 	Prompt               string
 	In                   io.Reader
 	Out                  io.Writer
@@ -649,6 +650,14 @@ func (s *chatSession) printSessionBanner() {
 		_ = l.Close()
 	}
 	if s.ui != nil {
+		sysSource := ""
+		if _, src, err := compiler.ResolveSystemPrompt(s.cfg.WorkDir, "", s.cfg.SystemPrompt); err == nil && src != "" {
+			if strings.HasPrefix(src, "(") {
+				sysSource = src
+			} else {
+				sysSource = shortenHomePath(filepath.Clean(src))
+			}
+		}
 		ctxPaths := make([]string, 0, len(s.contextFiles))
 		for _, p := range s.contextFiles {
 			ctxPaths = append(ctxPaths, shortenHomePath(filepath.Clean(p)))
@@ -659,6 +668,7 @@ func (s *chatSession) printSessionBanner() {
 			skillNames = append(skillNames, sk.Name)
 		}
 		s.ui.PrintBanner(BannerInfo{
+			SystemPrompt: sysSource,
 			ContextFiles: ctxPaths,
 			Skills:       skillNames,
 			Tools:        toolNames,

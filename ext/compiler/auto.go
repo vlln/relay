@@ -16,12 +16,13 @@ import (
 )
 
 type AutoConfig struct {
-	WorkDir   string
-	HomeDir   string
-	ModelSpec string
-	Thinking  string // off | low | medium | high
-	ToolSets  []string
-	CacheRoot string
+	WorkDir      string
+	HomeDir      string
+	ModelSpec    string
+	Thinking     string // off | low | medium | high
+	ToolSets     []string
+	SystemPrompt string // optional override file path or inline text
+	CacheRoot    string
 }
 
 // ParseThinking maps a CLI thinking level (off|low|medium|high) to L0 ReasoningOptions
@@ -429,8 +430,12 @@ func BuildAuto(cfg AutoConfig) (BuildResult, error) {
 		Provider: prov,
 		Options:  Options{MaxTokens: maxTokens, Reasoning: reasoning},
 	}
+	sysText, _, err := ResolveSystemPrompt(workDir, cfg.HomeDir, cfg.SystemPrompt)
+	if err != nil {
+		return BuildResult{}, err
+	}
 	sys := map[string]string{
-		"00-system.md": autoSystemPrompt(workDir),
+		"00-system.md": sysText,
 	}
 	cacheRoot := cfg.CacheRoot
 	if cacheRoot == "" {

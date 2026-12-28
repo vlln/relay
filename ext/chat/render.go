@@ -33,6 +33,7 @@ const (
 // BannerInfo holds non-redundant startup configuration for the TTY header.
 // Model, thinking, working directory, and git branch live in the bottom HUD.
 type BannerInfo struct {
+	SystemPrompt string
 	ContextFiles []string
 	Skills       []string
 	Tools        []string

@@ -221,6 +221,7 @@ var chatHelpSections = []chatHelpSection{
 		title: "Profile & tools:",
 		rows: []chatHelpRow{
 			{"--profile <dir>", []string{"profile"}},
+			{"--system-prompt <val>", []string{"system-prompt"}},
 			{"--tool-sets <sets>", []string{"tool-sets"}},
 			{"--tools <path>", []string{"tools"}},
 			{"--mcp-bin <path>", []string{"mcp-bin"}},

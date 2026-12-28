@@ -201,3 +201,93 @@ func TestBuildAutoIgnoresExternalPiOnPath(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildAutoCustomSystemPromptPrecedenceAndVariables(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	workDir := filepath.Join(tmp, "repo")
+	writeAutoTestProviderConfig(t, home)
+	if err := os.MkdirAll(filepath.Join(workDir, ".relay"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "AGENTS.md"), []byte("ORTHOGONAL_AGENTS_RULE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. User-global ~/.relay/SYSTEM.md overrides built-in default while preserving AGENTS.md.
+	globalSys := filepath.Join(home, ".relay", "SYSTEM.md")
+	if err := os.WriteFile(globalSys, []byte("GLOBAL_CUSTOM_SYSTEM cwd={{CWD}} date={{DATE}}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resGlobal, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home})
+	if err != nil {
+		t.Fatalf("BuildAuto (global SYSTEM.md): %v", err)
+	}
+	profGlobal, err := store.LoadProfile(resGlobal.OutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absWork, _ := filepath.Abs(workDir)
+	for _, want := range []string{"GLOBAL_CUSTOM_SYSTEM", filepath.ToSlash(absWork), time.Now().Format("2006-01-02"), "ORTHOGONAL_AGENTS_RULE"} {
+		if !strings.Contains(profGlobal.System, want) {
+			t.Fatalf("global SYSTEM.md missing %q, got:\n%s", want, profGlobal.System)
+		}
+	}
+	if strings.Contains(profGlobal.System, "operating inside relay") {
+		t.Fatalf("global SYSTEM.md should replace default prompt, got:\n%s", profGlobal.System)
+	}
+
+	// 2. Project-local <workDir>/.relay/SYSTEM.md overrides global ~/.relay/SYSTEM.md.
+	localSys := filepath.Join(workDir, ".relay", "SYSTEM.md")
+	if err := os.WriteFile(localSys, []byte("LOCAL_CUSTOM_SYSTEM"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resLocal, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home})
+	if err != nil {
+		t.Fatalf("BuildAuto (local SYSTEM.md): %v", err)
+	}
+	profLocal, err := store.LoadProfile(resLocal.OutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(profLocal.System, "LOCAL_CUSTOM_SYSTEM") || strings.Contains(profLocal.System, "GLOBAL_CUSTOM_SYSTEM") {
+		t.Fatalf("local SYSTEM.md should win over global, got:\n%s", profLocal.System)
+	}
+	if resLocal.Fingerprint == resGlobal.Fingerprint {
+		t.Fatalf("expected different profile fingerprints for different SYSTEM.md files")
+	}
+
+	// 3. Explicit --system-prompt (file or inline text) overrides both.
+	cliFile := filepath.Join(tmp, "explicit.md")
+	if err := os.WriteFile(cliFile, []byte("CLI_FILE_SYSTEM"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resFile, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home, SystemPrompt: cliFile})
+	if err != nil {
+		t.Fatalf("BuildAuto (CLI file): %v", err)
+	}
+	profFile, err := store.LoadProfile(resFile.OutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(profFile.System, "CLI_FILE_SYSTEM") || !strings.Contains(profFile.System, "ORTHOGONAL_AGENTS_RULE") {
+		t.Fatalf("CLI file override unexpected:\n%s", profFile.System)
+	}
+
+	resInline, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home, SystemPrompt: "INLINE_PROMPT_ONLY"})
+	if err != nil {
+		t.Fatalf("BuildAuto (CLI inline): %v", err)
+	}
+	profInline, err := store.LoadProfile(resInline.OutDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(profInline.System, "INLINE_PROMPT_ONLY") {
+		t.Fatalf("CLI inline override unexpected:\n%s", profInline.System)
+	}
+
+	// 4. Missing explicit .md path fails loudly instead of silently passing the path string as prompt text.
+	if _, err := compiler.BuildAuto(compiler.AutoConfig{WorkDir: workDir, HomeDir: home, SystemPrompt: "./nonexistent-system.md"}); err == nil {
+		t.Fatalf("expected error for missing explicit .md system prompt path")
+	}
+}
