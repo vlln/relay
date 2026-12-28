@@ -8,12 +8,12 @@
     <marker id="arrR" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="11" markerHeight="11" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 2H5V3H7V4H9V5H11V7H9V8H7V9H5V10H0Z" fill="#DC2626"/></marker>
   </defs>
 
-  <path d="M5 1H755V3H759V277H755V281H5V279H1V3H5Z" fill="#F4F5F7" stroke="#2B2F36" stroke-width="2"/>
+  <rect x="1" y="1" width="758" height="280" rx="12" fill="#F6F8FA" stroke="#D0D7DE" stroke-width="1.2"/>
 
   <!-- Panel 1: append -->
   <g transform="translate(20, 20)">
-    <rect x="0" y="0" width="350" height="114" rx="0" fill="#FFFFFF" stroke="#D8DCE2" stroke-width="1.5"/>
-    <rect x="14" y="12" width="66" height="20" rx="0" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <rect x="0" y="0" width="350" height="114" rx="7" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1"/>
+    <rect x="14" y="12" width="66" height="20" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
     <text x="47" y="25.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#991B1B">append</text>
     <text x="90" y="26" class="sans" font-size="11" fill="#6B7280">add entry at HEAD</text>
 
@@ -35,8 +35,8 @@
 
   <!-- Panel 2: run -->
   <g transform="translate(390, 20)">
-    <rect x="0" y="0" width="350" height="114" rx="0" fill="#FFFFFF" stroke="#D8DCE2" stroke-width="1.5"/>
-    <rect x="14" y="12" width="46" height="20" rx="0" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <rect x="0" y="0" width="350" height="114" rx="7" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1"/>
+    <rect x="14" y="12" width="46" height="20" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
     <text x="37" y="25.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#991B1B">run</text>
     <text x="70" y="26" class="sans" font-size="11" fill="#6B7280">step model → yield tool call</text>
 
@@ -57,8 +57,8 @@
 
   <!-- Panel 3: abort -->
   <g transform="translate(20, 148)">
-    <rect x="0" y="0" width="350" height="114" rx="0" fill="#FFFFFF" stroke="#D8DCE2" stroke-width="1.5"/>
-    <rect x="14" y="12" width="58" height="20" rx="0" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <rect x="0" y="0" width="350" height="114" rx="7" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1"/>
+    <rect x="14" y="12" width="58" height="20" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
     <text x="43" y="25.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#991B1B">abort</text>
     <text x="82" y="26" class="sans" font-size="11" fill="#6B7280">cancel stream, keep partial</text>
 
@@ -79,8 +79,8 @@
 
   <!-- Panel 4: checkout (zero-copy branch fork) -->
   <g transform="translate(390, 148)">
-    <rect x="0" y="0" width="350" height="114" rx="0" fill="#FFFFFF" stroke="#D8DCE2" stroke-width="1.5"/>
-    <rect x="14" y="12" width="76" height="20" rx="0" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <rect x="0" y="0" width="350" height="114" rx="7" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1"/>
+    <rect x="14" y="12" width="76" height="20" rx="4" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
     <text x="52" y="25.5" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#991B1B">checkout</text>
     <text x="100" y="26" class="sans" font-size="11" fill="#6B7280">zero-copy branch fork</text>
 
@@ -102,6 +102,6 @@
 
     <path d="M159 80H181V83H184V105H181V108H159V105H156V83H159Z" fill="#FEF2F2" stroke="#DC2626" stroke-width="2.0"/>
     <text x="170" y="98" text-anchor="middle" class="mono" font-size="10" font-weight="800" fill="#991B1B">b1</text>
-    <text x="218" y="98" class="mono" font-size="9.5" font-weight="700" fill="#DC2626">new HEAD · 335 B</text>
+    <text x="218" y="98" class="mono" font-size="9.5" font-weight="700" fill="#DC2626">new HEAD · 281 B</text>
   </g>
 </svg>

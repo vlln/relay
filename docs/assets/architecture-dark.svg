@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 298" width="760" height="298" role="img" aria-label="relay modular layered architecture">
+  <defs>
+    <style>
+      .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+    </style>
+  </defs>
+
+  <path d="M7 1H753V3H757V5H759V293H757V295H753V297H7V295H3V293H1V5H3V3H7Z" fill="#161B22" stroke="#30363D" stroke-width="2" stroke-linejoin="miter"/>
+
+  <!-- Left layer spine -->
+  <g transform="translate(22, 24)">
+    <!-- L2 band label -->
+    <rect x="0" y="0" width="58" height="54" rx="0" fill="#21262D" stroke="#30363D" stroke-width="1.2"/>
+    <text x="29" y="25" text-anchor="middle" class="mono" font-size="13" font-weight="800" fill="#E6EDF3">L2</text>
+    <text x="29" y="40" text-anchor="middle" class="sans" font-size="9.5" fill="#8B949E">Applets</text>
+
+    <!-- L1 band label -->
+    <rect x="0" y="92" width="58" height="60" rx="0" fill="#21262D" stroke="#6E7681" stroke-width="1.2"/>
+    <text x="29" y="119" text-anchor="middle" class="mono" font-size="13" font-weight="800" fill="#E6EDF3">L1</text>
+    <text x="29" y="134" text-anchor="middle" class="sans" font-size="9.5" fill="#C9D1D9">Runtime</text>
+
+    <!-- L0 band label -->
+    <rect x="0" y="200" width="58" height="58" rx="0" fill="#EF4444"/>
+    <text x="29" y="226" text-anchor="middle" class="mono" font-size="13" font-weight="800" fill="#0D1117">L0</text>
+    <text x="29" y="241" text-anchor="middle" class="sans" font-size="9.5" fill="#3B1519">Core</text>
+  </g>
+
+  <!-- L2: 8 distinct applet tiles (BusyBox single binary) -->
+  <g transform="translate(96, 24)">
+    <rect x="-8" y="-6" width="652" height="66" rx="0" fill="none" stroke="#30363D" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <!-- Bridges -->
+    <g>
+      <rect x="0" y="8" width="68" height="38" rx="0" fill="#0D1117" stroke="#6E7681" stroke-width="1.2"/>
+      <text x="34" y="31" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#E6EDF3">acp</text>
+    </g>
+    <g transform="translate(76, 0)">
+      <rect x="0" y="8" width="68" height="38" rx="0" fill="#0D1117" stroke="#6E7681" stroke-width="1.2"/>
+      <text x="34" y="31" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#E6EDF3">mcp</text>
+    </g>
+    <g transform="translate(152, 0)">
+      <rect x="0" y="8" width="84" height="38" rx="0" fill="#0D1117" stroke="#6E7681" stroke-width="1.2"/>
+      <text x="42" y="31" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#E6EDF3">compact</text>
+    </g>
+    <!-- Divider -->
+    <line x1="250" y1="12" x2="250" y2="42" stroke="#30363D" stroke-width="1.2"/>
+    <!-- 5 built-in tools -->
+    <g transform="translate(264, 0)">
+      <rect x="0" y="8" width="68" height="38" rx="0" fill="#0D1117" stroke="#6E7681" stroke-width="1.2"/>
+      <text x="34" y="31" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#C9D1D9">shell</text>
+    </g>
+    <g transform="translate(340, 0)">
+      <rect x="0" y="8" width="52" height="38" rx="0" fill="#0D1117" stroke="#6E7681" stroke-width="1.2"/>
+      <text x="26" y="31" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#C9D1D9">fs</text>
+    </g>
+    <g transform="translate(400, 0)">
+      <rect x="0" y="8" width="58" height="38" rx="0" fill="#0D1117" stroke="#6E7681" stroke-width="1.2"/>
+      <text x="29" y="31" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#C9D1D9">pty</text>
+    </g>
+    <g transform="translate(466, 0)">
+      <rect x="0" y="8" width="90" height="38" rx="0" fill="#0D1117" stroke="#6E7681" stroke-width="1.2"/>
+      <text x="45" y="31" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#C9D1D9">subagent</text>
+    </g>
+    <g transform="translate(564, 0)">
+      <rect x="0" y="8" width="70" height="38" rx="0" fill="#0D1117" stroke="#6E7681" stroke-width="1.2"/>
+      <text x="35" y="31" text-anchor="middle" class="mono" font-size="11" font-weight="600" fill="#C9D1D9">web</text>
+    </g>
+  </g>
+
+  <!-- Bus L2 -> L1 (vertical signal pins) -->
+  <g stroke="#6E7681" stroke-width="1.6">
+    <line x1="168" y1="84" x2="168" y2="112"/>
+    <line x1="330" y1="84" x2="330" y2="112"/>
+    <line x1="494" y1="84" x2="494" y2="112"/>
+    <line x1="654" y1="84" x2="654" y2="112"/>
+  </g>
+  <polygon points="164,108 172,108 172,110 171,110 171,112 170,112 170,114 166,114 166,112 165,112 165,110 164,110"  fill="#8B949E"/>
+  <polygon points="326,108 334,108 334,110 333,110 333,112 332,112 332,114 328,114 328,112 327,112 327,110 326,110"  fill="#8B949E"/>
+  <polygon points="490,108 498,108 498,110 497,110 497,112 496,112 496,114 492,114 492,112 491,112 491,110 490,110"  fill="#8B949E"/>
+  <polygon points="650,108 658,108 658,110 657,110 657,112 656,112 656,114 652,114 652,112 651,112 651,110 650,110"  fill="#8B949E"/>
+
+  <!-- Narrow waist label centered on bus -->
+  <rect x="338" y="89" width="148" height="19" rx="0" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <text x="412" y="102" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#8B949E">pkg/relay · JSONL RPC</text>
+
+  <!-- L1: 4 crisp runtime modules -->
+  <g transform="translate(96, 116)">
+    <g>
+      <rect x="0" y="0" width="150" height="60" rx="0" fill="#0D1117" stroke="#8B949E" stroke-width="1.5"/>
+      <rect x="0" y="0" width="150" height="4" rx="0" fill="#8B949E"/>
+      <text x="75" y="29" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#E6EDF3">driver</text>
+      <text x="75" y="46" text-anchor="middle" class="sans" font-size="10" fill="#8B949E">waves · recovery</text>
+    </g>
+    <g transform="translate(162, 0)">
+      <rect x="0" y="0" width="150" height="60" rx="0" fill="#0D1117" stroke="#8B949E" stroke-width="1.5"/>
+      <rect x="0" y="0" width="150" height="4" rx="0" fill="#8B949E"/>
+      <text x="75" y="29" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#E6EDF3">store</text>
+      <text x="75" y="46" text-anchor="middle" class="sans" font-size="10" fill="#8B949E">AHS v4 · CAS · fdatasync</text>
+    </g>
+    <g transform="translate(324, 0)">
+      <rect x="0" y="0" width="150" height="60" rx="0" fill="#0D1117" stroke="#8B949E" stroke-width="1.5"/>
+      <rect x="0" y="0" width="150" height="4" rx="0" fill="#8B949E"/>
+      <text x="75" y="29" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#E6EDF3">provider</text>
+      <text x="75" y="46" text-anchor="middle" class="sans" font-size="10" fill="#8B949E">Anthropic · OpenAI SSE</text>
+    </g>
+    <g transform="translate(486, 0)">
+      <rect x="0" y="0" width="150" height="60" rx="0" fill="#0D1117" stroke="#8B949E" stroke-width="1.5"/>
+      <rect x="0" y="0" width="150" height="4" rx="0" fill="#8B949E"/>
+      <text x="75" y="29" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="#E6EDF3">rpc / chat</text>
+      <text x="75" y="46" text-anchor="middle" class="sans" font-size="10" fill="#8B949E">framing · minimal host</text>
+    </g>
+  </g>
+
+  <!-- 4-tick Redstone Control Bus (L1 -> L0) -->
+  <g transform="translate(96, 176)">
+    <!-- 4 glowing crimson pins -->
+    <g stroke="#EF4444" stroke-width="2.2">
+      <line x1="75" y1="0" x2="75" y2="41"/>
+      <line x1="237" y1="0" x2="237" y2="41"/>
+      <line x1="399" y1="0" x2="399" y2="41"/>
+      <line x1="561" y1="0" x2="561" y2="41"/>
+    </g>
+    <polygon points="71,38 79,38 79,40 78,40 78,42 77,42 77,44 73,44 73,42 72,42 72,40 71,40"  fill="#EF4444"/>
+    <polygon points="233,38 241,38 241,40 240,40 240,42 239,42 239,44 235,44 235,42 234,42 234,40 233,40"  fill="#EF4444"/>
+    <polygon points="395,38 403,38 403,40 402,40 402,42 401,42 401,44 397,44 397,42 396,42 396,40 395,40"  fill="#EF4444"/>
+    <polygon points="557,38 565,38 565,40 564,40 564,42 563,42 563,44 559,44 559,42 558,42 558,40 557,40"  fill="#EF4444"/>
+
+    <!-- 4 verb pills centered directly on each signal pin -->
+    <rect x="41" y="12" width="68" height="19" rx="0" fill="#2A1215" stroke="#EF4444" stroke-width="1.3"/>
+    <text x="75" y="25" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FCA5A5">append</text>
+
+    <rect x="211" y="12" width="52" height="19" rx="0" fill="#2A1215" stroke="#EF4444" stroke-width="1.3"/>
+    <text x="237" y="25" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FCA5A5">run</text>
+
+    <rect x="369" y="12" width="60" height="19" rx="0" fill="#2A1215" stroke="#EF4444" stroke-width="1.3"/>
+    <text x="399" y="25" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FCA5A5">abort</text>
+
+    <rect x="521" y="12" width="80" height="19" rx="0" fill="#2A1215" stroke="#EF4444" stroke-width="1.3"/>
+    <text x="561" y="25" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FCA5A5">checkout</text>
+  </g>
+
+  <!-- L0: Solid Redstone Core Die -->
+  <g transform="translate(96, 224)">
+    <rect x="0" y="0" width="636" height="58" rx="0" fill="#2A1215" stroke="#EF4444" stroke-width="2"/>
+    <!-- 3 inner kernel blocks -->
+    <rect x="12" y="10" width="142" height="38" rx="0" fill="#EF4444"/>
+    <text x="83" y="33" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#0D1117">kernel</text>
+
+    <rect x="164" y="10" width="142" height="38" rx="0" fill="#EF4444"/>
+    <text x="235" y="33" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#0D1117">trace</text>
+
+    <rect x="316" y="10" width="142" height="38" rx="0" fill="#EF4444"/>
+    <text x="387" y="33" text-anchor="middle" class="mono" font-size="12" font-weight="700" fill="#0D1117">profile</text>
+
+    <!-- Core property badges -->
+    <text x="546" y="26" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#FCA5A5">1,209 SLOC · 0 deps</text>
+    <text x="546" y="42" text-anchor="middle" class="mono" font-size="10" fill="#F87171">WASM-pure · TLA+</text>
+  </g>
+</svg>

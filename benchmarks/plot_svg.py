@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render minimal Redstone-toned SVG benchmark charts from verified evidence JSONs.
+"""Render minimal Redstone-toned SVG benchmark charts (light & dark) from verified evidence JSONs.
 
 Pure Python stdlib (zero matplotlib/pip dependencies). Captions and host
 metadata live in README.md / REPORT.md rather than duplicated inside SVGs.
@@ -21,22 +21,45 @@ OUT_DIR = ROOT / "docs" / "assets"
 MONO = "ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace"
 SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
 
-C_BG = "#FAFAFB"
-C_FRAME_BG = "#F4F5F7"
-C_FRAME_STROKE = "#2B2F36"
-C_CARD_STROKE = "#D8DCE2"
-C_TRACK = "#F3F4F6"
-C_BORDER = "#E5E7EB"
-C_GRID = "#ECEEF1"
-C_TEXT = "#1F2328"
-C_SUBTEXT = "#374151"
-C_MUTED = "#6B7280"
+LIGHT_PALETTE = {
+    "bg": "#FAFAFB",
+    "frame_bg": "#F6F8FA",
+    "frame_stroke": "#D0D7DE",
+    "card_bg": "#FFFFFF",
+    "card_stroke": "#E5E7EB",
+    "track": "#F3F4F6",
+    "border": "#E5E7EB",
+    "grid": "#ECEEF1",
+    "text": "#1F2328",
+    "subtext": "#374151",
+    "muted": "#6B7280",
+    "dot_stroke": "#FFFFFF",
+    "red": "#DC2626",      # relay
+    "purple": "#7C3AED",   # jcode
+    "emerald": "#15803D",  # fx
+    "amber": "#B45309",    # dsh
+    "lapis": "#2563EB",    # pi
+}
 
-C_RED = "#DC2626"      # relay
-C_PURPLE = "#7C3AED"   # jcode
-C_EMERALD = "#15803D"  # fx
-C_AMBER = "#B45309"    # dsh
-C_LAPIS = "#2563EB"    # pi
+DARK_PALETTE = {
+    "bg": "#0D1117",
+    "frame_bg": "#161B22",
+    "frame_stroke": "#30363D",
+    "card_bg": "#0D1117",
+    "card_stroke": "#21262D",
+    "track": "#21262D",
+    "border": "#30363D",
+    "grid": "#21262D",
+    "text": "#E6EDF3",
+    "subtext": "#C9D1D9",
+    "muted": "#8B949E",
+    "dot_stroke": "#0D1117",
+    "red": "#EF4444",      # relay
+    "purple": "#A78BFA",   # jcode
+    "emerald": "#34D399",  # fx
+    "amber": "#F59E0B",    # dsh
+    "lapis": "#3B82F6",    # pi
+}
 
 SUP_MAP = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
 
@@ -72,12 +95,9 @@ def fmt_ms_plain(v: float, prefix: str = "") -> str:
     return f"{prefix}{v:.2f} ms"
 
 
-def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict) -> str:
-    """Render 3x2 orthogonal performance matrix across 5 harnesses.
-
-    Uses human-readable units for compact ranges and scientific notation for
-    multi-order-of-magnitude panels (10^6 cold disk open and fork disk delta).
-    """
+def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict, dark: bool = False) -> str:
+    """Render 3x2 orthogonal performance matrix across 5 harnesses."""
+    p = DARK_PALETTE if dark else LIGHT_PALETTE
     w, h = 880, 368
     card_w, card_h = 268, 148
     gap_x, gap_y = 18, 16
@@ -136,33 +156,28 @@ def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict) 
     }
 
     harnesses = [
-        ("relay", "relay", C_RED),
-        ("jcode", "jcode", C_PURPLE),
-        ("fx", "fx", C_EMERALD),
-        ("dsh", "dsh", C_AMBER),
-        ("pi", "pi", C_LAPIS),
+        ("relay", "relay", p["red"]),
+        ("jcode", "jcode", p["purple"]),
+        ("fx", "fx", p["emerald"]),
+        ("dsh", "dsh", p["amber"]),
+        ("pi", "pi", p["lapis"]),
     ]
 
     panels = [
-        # (title, values_dict, formatter, lo_log, hi_log, timeout_ids)
         ("Install size (MiB, log)", install_mib, fmt_mib, math.log10(1.0), math.log10(2000.0), set()),
         ("CLI --version (ms, log)", cli_ms, fmt_ms_plain, math.log10(0.1), math.log10(2000.0), set()),
         ("1-session RAM (MiB, log)", ram_1_mib, fmt_mib, math.log10(1.0), math.log10(500.0), set()),
         ("RAM / extra session (MiB, log)", ram_extra_mib, fmt_mib, math.log10(0.1), math.log10(500.0), set()),
-        ("10⁶ cold disk open (ms, log)", open_1m_ms, lambda v, p="": fmt_sci(v, "ms", p), math.log10(0.1), math.log10(100000.0), {"pi"}),
-        ("Fork disk delta @ 10⁵ (B, log)", fork_100k_b, lambda v, p="": fmt_sci(v, "B", p), math.log10(100.0), math.log10(100000000.0), set()),
+        ("10⁶ cold disk open (ms, log)", open_1m_ms, lambda v, pref="": fmt_sci(v, "ms", pref), math.log10(0.1), math.log10(100000.0), {"pi"}),
+        ("Fork disk delta @ 10⁵ (B, log)", fork_100k_b, lambda v, pref="": fmt_sci(v, "B", pref), math.log10(100.0), math.log10(100000000.0), set()),
     ]
 
-    frame_d = (
-        f"M7 1H{w-7}V3H{w-3}V5H{w-1}V{h-5}H{w-3}V{h-3}H{w-7}V{h-1}"
-        f"H7V{h-3}H3V{h-5}H1V5H3V3H7Z"
-    )
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="relay vs jcode, fx, dsh, and pi: 3x2 orthogonal performance matrix">',
         f'  <g font-family="{SANS}">',
-        f'  <path d="{frame_d}" fill="{C_FRAME_BG}" stroke="{C_FRAME_STROKE}" stroke-width="2" stroke-linejoin="miter"/>',
-        f'  <text x="20" y="26" font-size="13" font-weight="800" fill="{C_TEXT}">relay vs. jcode · fx · dsh · pi</text>',
-        f'  <text x="{w-20}" y="25" text-anchor="end" font-family="{MONO}" font-size="10" fill="{C_MUTED}">3×2 matrix · log scale · lower is better</text>',
+        f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" rx="12" fill="{p["frame_bg"]}" stroke="{p["frame_stroke"]}" stroke-width="1.2"/>',
+        f'  <text x="20" y="26" font-size="13" font-weight="800" fill="{p["text"]}">relay vs. jcode · fx · dsh · pi</text>',
+        f'  <text x="{w-20}" y="25" text-anchor="end" font-family="{MONO}" font-size="10" fill="{p["muted"]}">3×2 matrix · log scale · lower is better</text>',
     ]
 
     for idx, (title, vals, formatter, lo, hi, timeout_ids) in enumerate(panels):
@@ -171,12 +186,12 @@ def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict) 
         cx = x0_start + col * (card_w + gap_x)
         cy = y0_start + row * (card_h + gap_y)
 
-        lines.append(f'  <rect x="{cx}" y="{cy}" width="{card_w}" height="{card_h}" rx="0" fill="#FFFFFF" stroke="{C_CARD_STROKE}" stroke-width="1.2"/>')
-        lines.append(f'  <text x="{cx+12}" y="{cy+20}" font-size="11.5" font-weight="700" fill="{C_TEXT}">{escape(title)}</text>')
+        lines.append(f'  <rect x="{cx}" y="{cy}" width="{card_w}" height="{card_h}" rx="7" fill="{p["card_bg"]}" stroke="{p["card_stroke"]}" stroke-width="1"/>')
+        lines.append(f'  <text x="{cx+12}" y="{cy+20}" font-size="11.5" font-weight="700" fill="{p["text"]}">{escape(title)}</text>')
 
         order = sorted(harnesses, key=lambda item: vals[item[0]])
         track_x = cx + 50
-        track_w = 116.0
+        track_w = 114.0
         val_x = track_x + track_w + 7.0
 
         for r_idx, (tid, tlabel, color) in enumerate(order):
@@ -188,14 +203,14 @@ def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict) 
             bw = max(6.0, min(track_w, frac * track_w))
 
             is_relay = tid == "relay"
-            lbl_fill = C_RED if is_relay else C_SUBTEXT
+            lbl_fill = p["red"] if is_relay else p["subtext"]
             lbl_weight = "700" if is_relay else "600"
-            val_str = formatter(val, ">" if is_to else "")
+            val_str = ">60 s (TO)" if is_to else formatter(val, "")
 
             lines.append(f'  <text x="{cx+44}" y="{by+9.5:.1f}" text-anchor="end" font-family="{MONO}" font-size="10.5" font-weight="{lbl_weight}" fill="{lbl_fill}">{escape(tlabel)}</text>')
-            lines.append(f'  <rect x="{track_x}" y="{by}" width="{track_w:.1f}" height="{bh}" rx="0" fill="{C_TRACK}"/>')
-            bar_opacity = ' opacity="0.55"' if is_to else ""
-            lines.append(f'  <rect x="{track_x}" y="{by}" width="{bw:.1f}" height="{bh}" rx="0" fill="{color}"{bar_opacity}/>')
+            lines.append(f'  <rect x="{track_x}" y="{by}" width="{track_w:.1f}" height="{bh}" rx="2" fill="{p["track"]}"/>')
+            # Keep consistent harness color across all 6 panels (timeout noted via label).
+            lines.append(f'  <rect x="{track_x}" y="{by}" width="{bw:.1f}" height="{bh}" rx="2" fill="{color}"/>')
             lines.append(f'  <text x="{val_x:.1f}" y="{by+9.5:.1f}" font-family="{MONO}" font-size="9.8" font-weight="{lbl_weight}" fill="{lbl_fill}">{escape(val_str)}</text>')
 
     lines.append("  </g>")
@@ -203,15 +218,16 @@ def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict) 
     return "\n".join(lines) + "\n"
 
 
-def render_scaling(data: dict, rhead: dict, jpss: dict) -> str:
+def render_scaling(data: dict, rhead: dict, jpss: dict, dark: bool = False) -> str:
+    p = DARK_PALETTE if dark else LIGHT_PALETTE
     w, h = 760, 326
     ml, mr, mt, mb = 72, 186, 28, 42
     pw, ph = w - ml - mr, h - mt - mb
 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="Session Open Scaling across relay, fx, dsh, jcode, and pi">',
-        f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" rx="12" fill="{C_BG}" stroke="{C_BORDER}" stroke-width="1.5"/>',
-        f'  <rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#FFFFFF" stroke="{C_BORDER}" stroke-width="1"/>',
+        f'  <rect x="1" y="1" width="{w-2}" height="{h-2}" rx="12" fill="{p["frame_bg"]}" stroke="{p["frame_stroke"]}" stroke-width="1.2"/>',
+        f'  <rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" rx="4" fill="{p["card_bg"]}" stroke="{p["card_stroke"]}" stroke-width="1"/>',
     ]
 
     scales = [100, 10000, 100000, 1000000]
@@ -227,14 +243,14 @@ def render_scaling(data: dict, rhead: dict, jpss: dict) -> str:
     for yv, exp in [(0.1, -1), (1, 0), (10, 1), (100, 2), (1000, 3), (10000, 4)]:
         yy = py(yv)
         label = f"10{sup(exp)} ms"
-        lines.append(f'  <line x1="{ml}" y1="{yy:.1f}" x2="{ml+pw}" y2="{yy:.1f}" stroke="{C_GRID}" stroke-width="1"/>')
-        lines.append(f'  <text x="{ml-8}" y="{yy+3.5:.1f}" text-anchor="end" font-family="{MONO}" font-size="10.5" fill="{C_MUTED}">{label}</text>')
+        lines.append(f'  <line x1="{ml}" y1="{yy:.1f}" x2="{ml+pw}" y2="{yy:.1f}" stroke="{p["grid"]}" stroke-width="1"/>')
+        lines.append(f'  <text x="{ml-8}" y="{yy+3.5:.1f}" text-anchor="end" font-family="{MONO}" font-size="10.5" fill="{p["muted"]}">{label}</text>')
 
     for n, label in [(100, "10²"), (10000, "10⁴"), (100000, "10⁵"), (1000000, "10⁶")]:
         xx = px(n)
-        lines.append(f'  <line x1="{xx:.1f}" y1="{mt}" x2="{xx:.1f}" y2="{mt+ph}" stroke="{C_GRID}" stroke-width="1"/>')
-        lines.append(f'  <text x="{xx:.1f}" y="{mt+ph+18}" text-anchor="middle" font-family="{MONO}" font-size="10.5" fill="{C_MUTED}">{label}</text>')
-    lines.append(f'  <text x="{ml + pw/2:.1f}" y="{h-10}" text-anchor="middle" font-family="{SANS}" font-size="11" fill="{C_MUTED}">Events (log)</text>')
+        lines.append(f'  <line x1="{xx:.1f}" y1="{mt}" x2="{xx:.1f}" y2="{mt+ph}" stroke="{p["grid"]}" stroke-width="1"/>')
+        lines.append(f'  <text x="{xx:.1f}" y="{mt+ph+18}" text-anchor="middle" font-family="{MONO}" font-size="10.5" fill="{p["muted"]}">{label}</text>')
+    lines.append(f'  <text x="{ml + pw/2:.1f}" y="{h-10}" text-anchor="middle" font-family="{SANS}" font-size="11" fill="{p["muted"]}">Events (log)</text>')
 
     def extract(src_root: dict, target: str, bucket: str, metric: str) -> list[tuple[int, float]]:
         pts = []
@@ -253,12 +269,12 @@ def render_scaling(data: dict, rhead: dict, jpss: dict) -> str:
     ]
 
     series = [
-        ("relay (tail=50)", extract(rhead, "relay", "scales", "cold_open_fadvise_evicted"), C_RED, False, 2.8),
-        ("relay (full)", extract(rhead, "relay", "uncompacted_scales", "cold_open_fadvise_evicted"), C_RED, True, 1.8),
-        ("fx sessions", extract(data, "fx", "scales", "cli_sessions_list"), C_EMERALD, False, 2.0),
-        ("dsh (zstd)", extract(data, "dsh", "scales", "cold_open_fadvise_evicted"), C_AMBER, False, 2.0),
-        ("jcode (full)", jcode_pts, C_PURPLE, False, 2.0),
-        ("pi (tail=50)", extract(data, "pi", "scales", "cold_open_fadvise_evicted"), C_LAPIS, False, 2.0),
+        ("relay (tail=50)", extract(rhead, "relay", "scales", "cold_open_fadvise_evicted"), p["red"], False, 2.8),
+        ("relay (full)", extract(rhead, "relay", "uncompacted_scales", "cold_open_fadvise_evicted"), p["red"], True, 1.8),
+        ("fx sessions", extract(data, "fx", "scales", "cli_sessions_list"), p["emerald"], False, 2.0),
+        ("dsh (zstd)", extract(data, "dsh", "scales", "cold_open_fadvise_evicted"), p["amber"], False, 2.0),
+        ("jcode (full)", jcode_pts, p["purple"], False, 2.0),
+        ("pi (tail=50)", extract(data, "pi", "scales", "cold_open_fadvise_evicted"), p["lapis"], False, 2.0),
     ]
 
     for _, pts, color, dashed, sw in series:
@@ -269,13 +285,13 @@ def render_scaling(data: dict, rhead: dict, jpss: dict) -> str:
         lines.append(f'  <path d="{d}" fill="none" stroke="{color}" stroke-width="{sw}"{dash_attr} stroke-linejoin="round"/>')
         for n, ms in pts:
             r = 3.8 if not dashed else 2.8
-            lines.append(f'  <rect x="{px(n)-r:.1f}" y="{py(ms)-r:.1f}" width="{r*2:.1f}" height="{r*2:.1f}" fill="{color}" stroke="#FFFFFF" stroke-width="1"/>')
+            lines.append(f'  <rect x="{px(n)-r:.1f}" y="{py(ms)-r:.1f}" width="{r*2:.1f}" height="{r*2:.1f}" rx="1" fill="{color}" stroke="{p["dot_stroke"]}" stroke-width="1"/>')
 
     pi_1m = data["targets"]["pi"]["session_scaling"]["scales"].get("1000000", {})
     if pi_1m.get("status") != "ok":
         p5 = float(data["targets"]["pi"]["session_scaling"]["scales"]["100000"]["cold_open_fadvise_evicted"]["p50"])
-        lines.append(f'  <line x1="{px(100000):.1f}" y1="{py(p5):.1f}" x2="{px(1000000):.1f}" y2="{py(40000):.1f}" stroke="{C_LAPIS}" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.7"/>')
-        lines.append(f'  <text x="{px(1000000)-8:.1f}" y="{py(40000)+10:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.5" font-weight="700" fill="{C_LAPIS}">&gt;6.0×10⁴ ms (TO)</text>')
+        lines.append(f'  <line x1="{px(100000):.1f}" y1="{py(p5):.1f}" x2="{px(1000000):.1f}" y2="{py(40000):.1f}" stroke="{p["lapis"]}" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.8"/>')
+        lines.append(f'  <text x="{px(1000000)-8:.1f}" y="{py(40000)+10:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.5" font-weight="700" fill="{p["lapis"]}">&gt;6.0×10⁴ ms (TO)</text>')
 
     lx, ly = ml + pw + 18, mt + 20
     for label, pts, color, dashed, sw in series:
@@ -285,8 +301,8 @@ def render_scaling(data: dict, rhead: dict, jpss: dict) -> str:
         dash_attr = ' stroke-dasharray="4 3"' if dashed else ""
         val_lbl = fmt_sci(last_ms, "ms") if label != "pi (tail=50)" else f"{fmt_sci(last_ms, 'ms')} @10⁵"
         lines.append(f'  <line x1="{lx}" y1="{ly-4}" x2="{lx+16}" y2="{ly-4}" stroke="{color}" stroke-width="{max(sw,1.9)}"{dash_attr}/>')
-        lines.append(f'  <text x="{lx+22}" y="{ly}" font-family="{SANS}" font-size="11" font-weight="600" fill="{C_TEXT}">{escape(label)}</text>')
-        lines.append(f'  <text x="{lx+22}" y="{ly+13}" font-family="{MONO}" font-size="9.8" fill="{C_MUTED}">{escape(val_lbl)}</text>')
+        lines.append(f'  <text x="{lx+22}" y="{ly}" font-family="{SANS}" font-size="11" font-weight="600" fill="{p["text"]}">{escape(label)}</text>')
+        lines.append(f'  <text x="{lx+22}" y="{ly+13}" font-family="{MONO}" font-size="9.8" fill="{p["muted"]}">{escape(val_lbl)}</text>')
         ly += 41
 
     lines.append("</svg>")
@@ -299,10 +315,11 @@ def main() -> None:
     jpss = json.loads(JCODE_PSS_EVIDENCE.read_text(encoding="utf-8"))
     dsh_micro = json.loads(DSH_MICRO_EVIDENCE.read_text(encoding="utf-8"))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    (OUT_DIR / "bench-summary.svg").write_text(render_summary_matrix(data, rhead, jpss, dsh_micro), encoding="utf-8")
-    (OUT_DIR / "bench-scaling.svg").write_text(render_scaling(data, rhead, jpss), encoding="utf-8")
-    print(f"[plot_svg] wrote {OUT_DIR / 'bench-summary.svg'}")
-    print(f"[plot_svg] wrote {OUT_DIR / 'bench-scaling.svg'}")
+    (OUT_DIR / "bench-summary.svg").write_text(render_summary_matrix(data, rhead, jpss, dsh_micro, dark=False), encoding="utf-8")
+    (OUT_DIR / "bench-summary-dark.svg").write_text(render_summary_matrix(data, rhead, jpss, dsh_micro, dark=True), encoding="utf-8")
+    (OUT_DIR / "bench-scaling.svg").write_text(render_scaling(data, rhead, jpss, dark=False), encoding="utf-8")
+    (OUT_DIR / "bench-scaling-dark.svg").write_text(render_scaling(data, rhead, jpss, dark=True), encoding="utf-8")
+    print(f"[plot_svg] wrote light & dark bench-summary/bench-scaling SVGs to {OUT_DIR}")
 
 
 if __name__ == "__main__":
