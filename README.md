@@ -6,15 +6,8 @@
   </picture>
 </p>
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/kpi-strip-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/kpi-strip.svg" />
-    <img src="docs/assets/kpi-strip.svg" alt="0 deps, 8.5 MiB static, 1.2k-line core, TLA+ verified" width="570" />
-  </picture>
-</p>
-<p align="center">
-  An embeddable AI agent microkernel in pure Go with <strong>zero dependencies</strong>.<br />
-  Embed the <strong>1.2k-line</strong> WASM-ready core, or ship a single <strong>~8.5 MiB</strong> static binary (<code>-tags no_ext</code> for core-only).
+  An embeddable, <strong>zero-dependency</strong> AI agent microkernel in pure Go —
+  <strong>1.2k-line</strong> WASM-ready core, <strong>8.5 MiB</strong> static binary (<code>-tags no_ext</code> for core-only), <strong>TLA+</strong> verified.
 </p>
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
