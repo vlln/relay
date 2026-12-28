@@ -1,7 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 651 628" width="651" height="628" role="img" aria-label="relay chat live TTY demo: tool call, /checkout, fork, and /tree">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 651 648" width="651" height="648" role="img" aria-label="relay chat live TTY demo: tool call, /checkout, fork, and /tree">
   <style>
     .t { font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.4px; white-space: pre; }
-    .title { font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; fill: #8b949e; }
     @keyframes show_p0 { 0%, 2.308% { opacity: 0; } 2.346%, 100% { opacity: 1; } }
     .p0 { animation: show_p0 13.0s linear infinite; }
     @keyframes show_o0 { 0%, 12.923% { opacity: 0; } 12.962%, 100% { opacity: 1; } }
@@ -36,81 +35,81 @@
     .cur3 { animation: show_cur3 13.0s linear infinite; }
   </style>
   <defs>
-    <clipPath id="body_clip"><rect x="20" y="34" width="611" height="594"/></clipPath>
+    <clipPath id="body_clip"><rect x="20" y="34" width="611" height="614"/></clipPath>
   </defs>
-  <rect x="0" y="0" width="651" height="628" fill="#0d1117" shape-rendering="crispEdges"/>
+  <rect x="0" y="0" width="651" height="648" fill="#0d1117" shape-rendering="crispEdges"/>
   <rect x="0" y="0" width="651" height="34" fill="#161b22" shape-rendering="crispEdges"/>
   <line x1="0" y1="34" x2="651" y2="34" stroke="#30363d" stroke-width="1" shape-rendering="crispEdges"/>
   <rect x="14" y="14" width="6" height="6" fill="#ff5f56" shape-rendering="crispEdges"/>
   <rect x="26" y="14" width="6" height="6" fill="#ffbd2e" shape-rendering="crispEdges"/>
   <rect x="38" y="14" width="6" height="6" fill="#27c93f" shape-rendering="crispEdges"/>
-  <text x="325.5" y="21" text-anchor="middle" class="title">relay chat — tool call, /checkout &amp; fork</text>
   <g clip-path="url(#body_clip)">
     <g>
-    <text x="20" y="61.8" class="t" xml:space="preserve"><tspan fill="#f0f6fc" font-weight="600">relay</tspan></text>
-    <text x="20" y="81.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">context </tspan><tspan fill="#e6edf3">  AGENTS.md</tspan></text>
-    <text x="20" y="100.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">tools   </tspan><tspan fill="#e6edf3">  read, bash, edit, write</tspan></text>
+    <text x="20" y="61.8" class="t" xml:space="preserve"><tspan fill="#f85149">▄ ▄</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#f0f6fc" font-weight="600">█▀█ ██▀ █   ▄▀▄ █▄█</tspan></text>
+    <text x="20" y="81.3" class="t" xml:space="preserve"><tspan fill="#e6edf3" opacity="0.58">▀▀▀</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#f0f6fc" font-weight="600">█▀▄ █▄▄ █▄▄ █▀█  █ </tspan></text>
+    <text x="20" y="100.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">context </tspan><tspan fill="#e6edf3">  ~/Projects/relay/AGENTS.md</tspan></text>
+    <text x="20" y="120.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">tools   </tspan><tspan fill="#e6edf3">  read, bash, edit, write</tspan></text>
     </g>
     <g class="p0">
-    <rect x="20" y="126.0" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
-    <text x="20" y="139.8" class="t" xml:space="preserve"><tspan fill="#79c0ff"> › </tspan></text>
-    <text x="42.4" y="139.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">Summarize go.mod in one line</tspan></text>
+    <rect x="20" y="145.5" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
+    <text x="20" y="159.3" class="t" xml:space="preserve"><tspan fill="#79c0ff"> › </tspan></text>
+    <text x="42.4" y="159.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">Summarize go.mod in one line</tspan></text>
     <g class="veil0">
-      <rect x="42.4" y="126.0" width="220.6" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
-      <rect class="cur0" x="42.4" y="129.0" width="7" height="13.5" fill="#e6edf3" shape-rendering="crispEdges"/>
+      <rect x="42.4" y="145.5" width="220.6" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
+      <rect class="cur0" x="42.4" y="148.5" width="7" height="13.5" fill="#e6edf3" shape-rendering="crispEdges"/>
     </g>
     </g>
     <g class="o0">
-    <text x="20" y="159.3" class="t" xml:space="preserve"><tspan fill="#3fb950">✓</tspan><tspan fill="#e6edf3"> read go.mod </tspan><tspan fill="#e6edf3" opacity="0.58">(2 lines · 13ms)</tspan></text>
-    <text x="20" y="198.3" class="t" xml:space="preserve"><tspan fill="#58a6ff">module</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#58a6ff">relay</tspan><tspan fill="#e6edf3"> · Go </tspan><tspan fill="#f0f6fc" font-weight="600">1.26.1</tspan><tspan fill="#e6edf3"> · </tspan><tspan fill="#f0f6fc" font-weight="600">0</tspan><tspan fill="#e6edf3"> external dependencies.</tspan></text>
-    <text x="20" y="217.8" class="t" xml:space="preserve"><tspan fill="#e6edf3" opacity="0.58">420ms · 66.7 tps · ↑1.2k ↓28 · cache 40%</tspan></text>
+    <text x="20" y="178.8" class="t" xml:space="preserve"><tspan fill="#3fb950">✓</tspan><tspan fill="#e6edf3"> read go.mod </tspan><tspan fill="#e6edf3" opacity="20.1">(2 lines · 13ms)</tspan></text>
+    <text x="20" y="217.8" class="t" xml:space="preserve"><tspan fill="#58a6ff">module</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#58a6ff">relay</tspan><tspan fill="#e6edf3"> · Go </tspan><tspan fill="#f0f6fc" font-weight="600">1.26.1</tspan><tspan fill="#e6edf3"> · </tspan><tspan fill="#f0f6fc" font-weight="600">0</tspan><tspan fill="#e6edf3"> external dependencies.</tspan></text>
+    <text x="20" y="237.3" class="t" xml:space="preserve"><tspan fill="#e6edf3" opacity="20.1">420ms · 66.7 tps · ↑1.2k ↓28 · cache 40%</tspan></text>
     </g>
     <g class="p1">
-    <rect x="20" y="243.0" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
-    <text x="20" y="256.8" class="t" xml:space="preserve"><tspan fill="#79c0ff"> › </tspan></text>
-    <text x="42.4" y="256.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">/checkout root</tspan></text>
+    <rect x="20" y="262.5" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
+    <text x="20" y="276.3" class="t" xml:space="preserve"><tspan fill="#79c0ff"> › </tspan></text>
+    <text x="42.4" y="276.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">/checkout root</tspan></text>
     <g class="veil1">
-      <rect x="42.4" y="243.0" width="116.3" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
-      <rect class="cur1" x="42.4" y="246.0" width="7" height="13.5" fill="#e6edf3" shape-rendering="crispEdges"/>
+      <rect x="42.4" y="262.5" width="116.3" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
+      <rect class="cur1" x="42.4" y="265.5" width="7" height="13.5" fill="#e6edf3" shape-rendering="crispEdges"/>
     </g>
     </g>
     <g class="o1">
-    <text x="20" y="276.3" class="t" xml:space="preserve"><tspan fill="#3fb950">✓</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="0.58">checkout</tspan><tspan fill="#e6edf3">  main @ root</tspan></text>
+    <text x="20" y="295.8" class="t" xml:space="preserve"><tspan fill="#3fb950">✓</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="20.1">checkout</tspan><tspan fill="#e6edf3">  main @ root</tspan></text>
     </g>
     <g class="p2">
-    <rect x="20" y="301.5" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
-    <text x="20" y="315.3" class="t" xml:space="preserve"><tspan fill="#f0b849"> @root › </tspan></text>
-    <text x="87.0" y="315.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">List only the Go version</tspan></text>
+    <rect x="20" y="321.0" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
+    <text x="20" y="334.8" class="t" xml:space="preserve"><tspan fill="#f0b849"> @root › </tspan></text>
+    <text x="87.0" y="334.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">List only the Go version</tspan></text>
     <g class="veil2">
-      <rect x="87.0" y="301.5" width="190.8" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
-      <rect class="cur2" x="87.0" y="304.5" width="7" height="13.5" fill="#e6edf3" shape-rendering="crispEdges"/>
+      <rect x="87.0" y="321.0" width="190.8" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
+      <rect class="cur2" x="87.0" y="324.0" width="7" height="13.5" fill="#e6edf3" shape-rendering="crispEdges"/>
     </g>
     </g>
     <g class="o2">
-    <text x="20" y="334.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">go 1.26.1</tspan></text>
-    <text x="20" y="354.3" class="t" xml:space="preserve"><tspan fill="#e6edf3" opacity="0.58">180ms · 50.0 tps · ↑980 ↓9 · cache 46%</tspan></text>
+    <text x="20" y="354.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">go 1.26.1</tspan></text>
+    <text x="20" y="373.8" class="t" xml:space="preserve"><tspan fill="#e6edf3" opacity="20.1">180ms · 50.0 tps · ↑980 ↓9 · cache 46%</tspan></text>
     </g>
     <g class="p3">
-    <rect x="20" y="379.5" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
-    <text x="20" y="393.3" class="t" xml:space="preserve"><tspan fill="#79c0ff"> b001 › </tspan></text>
-    <text x="79.6" y="393.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">/tree</tspan></text>
+    <rect x="20" y="399.0" width="611" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
+    <text x="20" y="412.8" class="t" xml:space="preserve"><tspan fill="#79c0ff"> b001 › </tspan></text>
+    <text x="79.6" y="412.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">/tree</tspan></text>
     <g class="veil3">
-      <rect x="79.6" y="379.5" width="49.2" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
-      <rect class="cur3" x="79.6" y="382.5" width="7" height="13.5" fill="#e6edf3" shape-rendering="crispEdges"/>
+      <rect x="79.6" y="399.0" width="49.2" height="19.5" fill="#21262d" shape-rendering="crispEdges"/>
+      <rect class="cur3" x="79.6" y="402.0" width="7" height="13.5" fill="#e6edf3" shape-rendering="crispEdges"/>
     </g>
     </g>
     <g class="o3">
-    <text x="20" y="412.8" class="t" xml:space="preserve"><tspan fill="#3fb950">●</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="0.58">20261227-01</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="0.58">·</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#58a6ff">b001@ac627c</tspan></text>
-    <text x="20" y="432.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">main</tspan></text>
-    <text x="20" y="451.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">┆ bbc34e  › Summarize go.mod in one line</tspan></text>
-    <text x="20" y="471.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">┆ 671e22  ▸ read</tspan></text>
-    <text x="20" y="490.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">┆ f42bfa  ↳ (result)</tspan></text>
-    <text x="20" y="510.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">┆ 51d2f5  · `module relay` · Go **1.26.1** · **0** external dependencies.</tspan></text>
-    <text x="20" y="529.8" class="t" xml:space="preserve"><tspan fill="#3fb950">●</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#58a6ff">b001</tspan></text>
-    <text x="20" y="549.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">│</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="0.58">f70e8f</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#58a6ff">›</tspan><tspan fill="#e6edf3"> List only the Go version</tspan></text>
-    <text x="20" y="568.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#3fb950" font-weight="600">●</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" font-weight="600">ac627c</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#3fb950" font-weight="600">HEAD</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#58a6ff">·</tspan><tspan fill="#e6edf3"> go 1.26.1</tspan></text>
-    <text x="20" y="607.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">       </tspan><tspan fill="#e6edf3" opacity="0.58">~/Projects/relay</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">main</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="0.58">14.2k/200.0k</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#3fb950">━</tspan><tspan fill="#e6edf3" opacity="0.58">───────</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#3fb950">7%</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#d2a8ff">claude-sonnet-4-5</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="0.58">medium</tspan></text>
+    <text x="20" y="432.3" class="t" xml:space="preserve"><tspan fill="#3fb950">●</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="20.1">20261227-01</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="20.1">·</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#58a6ff">b001@ac627c</tspan></text>
+    <text x="20" y="451.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="20.1">main</tspan></text>
+    <text x="20" y="471.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="20.1">┆ bbc34e  › Summarize go.mod in one line</tspan></text>
+    <text x="20" y="490.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="20.1">┆ 671e22  ▸ read</tspan></text>
+    <text x="20" y="510.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="20.1">┆ f42bfa  ↳ (result)</tspan></text>
+    <text x="20" y="529.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="20.1">┆ 51d2f5  · `module relay` · Go **1.26.1** · **0** external dependencies.</tspan></text>
+    <text x="20" y="549.3" class="t" xml:space="preserve"><tspan fill="#3fb950">●</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#58a6ff">b001</tspan></text>
+    <text x="20" y="568.8" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="20.1">│</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="20.1">f70e8f</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#58a6ff">›</tspan><tspan fill="#e6edf3"> List only the Go version</tspan></text>
+    <text x="20" y="588.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">  </tspan><tspan fill="#3fb950" font-weight="600">●</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" font-weight="600">ac627c</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#3fb950" font-weight="600">HEAD</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#58a6ff">·</tspan><tspan fill="#e6edf3"> go 1.26.1</tspan></text>
+    <text x="20" y="627.3" class="t" xml:space="preserve"><tspan fill="#e6edf3">       </tspan><tspan fill="#e6edf3" opacity="20.1">~/Projects/relay</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="20.1">main</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#e6edf3" opacity="20.1">14.2k/200.0k</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#3fb950">━</tspan><tspan fill="#e6edf3" opacity="20.1">───────</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#3fb950">7%</tspan><tspan fill="#e6edf3">  </tspan><tspan fill="#d2a8ff">gpt-6.1 sol</tspan><tspan fill="#e6edf3"> </tspan><tspan fill="#e6edf3" opacity="20.1">medium</tspan></text>
     </g>
   </g>
-  <rect x="0.5" y="0.5" width="650" height="627" fill="none" stroke="#30363d" stroke-width="1.5" shape-rendering="crispEdges"/>
+  <rect x="0.5" y="0.5" width="650" height="647" fill="none" stroke="#30363d" stroke-width="1.5" shape-rendering="crispEdges"/>
 </svg>
