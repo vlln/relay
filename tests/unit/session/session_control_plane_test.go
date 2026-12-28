@@ -131,3 +131,68 @@ func TestSessionControlPlaneMetadataListAndDelete(t *testing.T) {
 		t.Fatalf("expected os.ErrNotExist deleting missing session, got %v", err)
 	}
 }
+
+func TestSessionControlPlaneCustomContextWindow(t *testing.T) {
+	home := t.TempDir()
+	relayDir := filepath.Join(home, ".relay")
+	if err := os.MkdirAll(relayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON := `{
+  "provider": {
+    "protocol": "openai_chat",
+    "api_key_env": "GW_KEY",
+    "model": "gpt-6.1-sol",
+    "context_window": 1000000,
+    "modalities": ["text/*", "image/*"]
+  },
+  "providers": {
+    "local": {
+      "protocol": "openai_chat",
+      "api_key_env": "LOCAL_KEY",
+      "model": "qwen3-coder",
+      "context_window": 65536
+    }
+  }
+}`
+	if err := os.WriteFile(filepath.Join(relayDir, "config.json"), []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	workDir := t.TempDir()
+	built, err := compiler.BuildAuto(compiler.AutoConfig{
+		WorkDir:  workDir,
+		HomeDir:  home,
+		ToolSets: []string{"fs"},
+	})
+	if err != nil {
+		t.Fatalf("BuildAuto default provider: %v", err)
+	}
+	meta := session.InspectProfile(built.OutDir, "", "")
+	if meta.ContextWindow != 1000000 {
+		t.Fatalf("expected custom context_window=1000000, got %d", meta.ContextWindow)
+	}
+
+	// Switching to a named provider picks up its own context_window.
+	cacheRoot := filepath.Join(workDir, ".relay", "profiles")
+	derived, err := session.DeriveModel(built.OutDir, "local:qwen3-coder", cacheRoot, home)
+	if err != nil {
+		t.Fatalf("DeriveModel named provider: %v", err)
+	}
+	metaLocal := session.InspectProfile(derived.OutDir, "", "")
+	if metaLocal.ContextWindow != 65536 {
+		t.Fatalf("expected named provider context_window=65536, got %d", metaLocal.ContextWindow)
+	}
+
+	// Switching to a built-in preset without context_window falls back cleanly to DefaultContextWindow.
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	derivedPreset, err := session.DeriveModel(built.OutDir, "openai/gpt-4o", cacheRoot, home)
+	if err != nil {
+		t.Fatalf("DeriveModel preset: %v", err)
+	}
+	metaPreset := session.InspectProfile(derivedPreset.OutDir, "", "")
+	if metaPreset.ContextWindow != session.DefaultContextWindow {
+		t.Fatalf("expected fallback context_window=%d, got %d", session.DefaultContextWindow, metaPreset.ContextWindow)
+	}
+}
+

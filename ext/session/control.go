@@ -98,13 +98,15 @@ func profileMetaFromLoaded(prof *profile.EffectiveProfile) ProfileMeta {
 		Thinking:      "off",
 		ContextWindow: DefaultContextWindow,
 	}
+	var cm compiler.CompiledManifest
+	hasCM := json.Unmarshal(prof.RawManifest, &cm) == nil
 	if proto := strings.TrimSpace(provider.ParseTransport(prof.RawManifest).Protocol); proto != "" {
 		meta.Protocol = proto
-	} else {
-		var cm compiler.CompiledManifest
-		if json.Unmarshal(prof.RawManifest, &cm) == nil {
-			meta.Protocol = strings.TrimSpace(cm.Provider.Protocol)
-		}
+	} else if hasCM {
+		meta.Protocol = strings.TrimSpace(cm.Provider.Protocol)
+	}
+	if hasCM && cm.Provider.ContextWindow > 0 {
+		meta.ContextWindow = cm.Provider.ContextWindow
 	}
 	if meta.Model != "" {
 		if meta.Protocol != "" && !strings.Contains(meta.Model, "/") {

@@ -27,6 +27,7 @@ type ProviderConfig struct {
 	Headers             map[string]string      `json:"headers,omitempty"`
 	Modalities          []string               `json:"modalities,omitempty"`
 	MaxMediaBytes       int                    `json:"max_media_bytes,omitempty"`
+	ContextWindow       int64                  `json:"context_window,omitempty"`
 	StreamIdleTimeoutMs int                    `json:"stream_idle_timeout_ms,omitempty"`
 	Compat              *provider.CompatConfig `json:"compat,omitempty"`
 }
@@ -142,6 +143,9 @@ func BuildWithOptions(srcDir, outDir string, opts BuildOptions) (BuildResult, er
 				}
 				if sm.Provider.MaxMediaBytes > 0 {
 					merged.Provider.MaxMediaBytes = sm.Provider.MaxMediaBytes
+				}
+				if sm.Provider.ContextWindow > 0 {
+					merged.Provider.ContextWindow = sm.Provider.ContextWindow
 				}
 				if sm.Provider.StreamIdleTimeoutMs > 0 {
 					merged.Provider.StreamIdleTimeoutMs = sm.Provider.StreamIdleTimeoutMs
