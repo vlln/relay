@@ -636,9 +636,11 @@ func (s *chatSession) footerLabel() string {
 
 func (s *chatSession) printSessionBanner() {
 	modelDesc := s.cfg.ProfileDir
+	profSystem := ""
 	var toolNames []string
 	if prof, err := store.LoadProfile(s.cfg.ProfileDir); err == nil {
 		modelDesc = provider.ParseTransport(prof.RawManifest).Protocol + "/" + prof.Manifest.Provider.Model
+		profSystem = prof.System
 		for _, t := range prof.Manifest.Tools {
 			toolNames = append(toolNames, t.Name)
 		}
@@ -651,7 +653,7 @@ func (s *chatSession) printSessionBanner() {
 	}
 	if s.ui != nil {
 		sysSource := ""
-		if _, src, err := compiler.ResolveSystemPrompt(s.cfg.WorkDir, "", s.cfg.SystemPrompt); err == nil && src != "" {
+		if sysText, src, err := compiler.ResolveSystemPrompt(s.cfg.WorkDir, "", s.cfg.SystemPrompt); err == nil && src != "" && strings.HasPrefix(profSystem, sysText) {
 			if strings.HasPrefix(src, "(") {
 				sysSource = src
 			} else {
