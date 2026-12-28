@@ -133,7 +133,9 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 	})
 	banner := errOut.String()
 	for _, want := range []string{
-		"relay",
+		"▄ ▄",
+		"█▀█ ██▀ █   ▄▀▄ █▄█",
+		"█▀▄ █▄▄ █▄▄ █▀█  █ ",
 		"resumed sess-1234567 (12 entries)",
 		"approve: ask",
 		"context", "~/.relay/AGENTS.md, AGENTS.md",

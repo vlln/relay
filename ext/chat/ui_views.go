@@ -545,8 +545,6 @@ func printBannerTTY(out io.Writer, info BannerInfo, cols int) {
 	if cols < 24 {
 		cols = 80
 	}
-	var head strings.Builder
-	fmt.Fprintf(&head, "%s%srelay%s", ansiBold, ansiBrightWhite, ansiReset)
 	var badges []string
 	if info.ResumedCount > 0 && info.SessionID != "" {
 		badges = append(badges, fmt.Sprintf("resumed %s (%d entries)", shortID12(info.SessionID), info.ResumedCount))
@@ -557,10 +555,29 @@ func printBannerTTY(out io.Writer, info BannerInfo, cols int) {
 	if info.ApproveMode != "" && info.ApproveMode != "auto" {
 		badges = append(badges, "approve: "+info.ApproveMode)
 	}
-	if len(badges) > 0 {
-		fmt.Fprintf(&head, " %s· %s%s", ansiDim, strings.Join(badges, " · "), ansiReset)
+	badgeText := strings.Join(badges, " · ")
+
+	if cols >= 32 {
+		fmt.Fprintf(out, "%s▄ ▄%s  %s%s█▀█ ██▀ █   ▄▀▄ █▄█%s\n", ansiRed, ansiReset, ansiBold, ansiBrightWhite, ansiReset)
+		if badgeText != "" {
+			avail := cols - 1 - 27
+			if avail >= 12 {
+				fmt.Fprintf(out, "%s▀▀▀%s  %s%s█▀▄ █▄▄ █▄▄ █▀█  █ %s  %s%s%s\n", ansiDim, ansiReset, ansiBold, ansiBrightWhite, ansiReset, ansiDim, clipCols(badgeText, avail), ansiReset)
+			} else {
+				fmt.Fprintf(out, "%s▀▀▀%s  %s%s█▀▄ █▄▄ █▄▄ █▀█  █ %s\n", ansiDim, ansiReset, ansiBold, ansiBrightWhite, ansiReset)
+				fmt.Fprintf(out, "  %s%s%s\n", ansiDim, clipCols(badgeText, cols-3), ansiReset)
+			}
+		} else {
+			fmt.Fprintf(out, "%s▀▀▀%s  %s%s█▀▄ █▄▄ █▄▄ █▀█  █ %s\n", ansiDim, ansiReset, ansiBold, ansiBrightWhite, ansiReset)
+		}
+	} else {
+		var head strings.Builder
+		fmt.Fprintf(&head, "%s%srelay%s", ansiBold, ansiBrightWhite, ansiReset)
+		if badgeText != "" {
+			fmt.Fprintf(&head, " %s· %s%s", ansiDim, badgeText, ansiReset)
+		}
+		fmt.Fprintln(out, head.String())
 	}
-	fmt.Fprintln(out, head.String())
 
 	type row struct {
 		key   string
