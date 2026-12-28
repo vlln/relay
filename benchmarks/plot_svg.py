@@ -68,15 +68,25 @@ def sup(exp: int) -> str:
     return str(exp).translate(SUP_MAP)
 
 
-def fmt_sci(v: float, unit: str, prefix: str = "") -> str:
-    if v <= 0:
-        return f"{prefix}0 {unit}"
-    exp = int(math.floor(math.log10(v)))
-    mant = v / (10.0 ** exp)
-    if round(mant, 1) >= 10.0:
-        mant /= 10.0
-        exp += 1
-    return f"{prefix}{mant:.1f}×10{sup(exp)} {unit}"
+def fmt_duration_ms(v: float, prefix: str = "") -> str:
+    if v >= 1000.0:
+        s = v / 1000.0
+        return f"{prefix}{s:.0f} s" if s >= 100.0 else f"{prefix}{s:.1f} s"
+    if v >= 100.0:
+        return f"{prefix}{v:.0f} ms"
+    if v >= 1.0:
+        return f"{prefix}{v:.1f} ms"
+    return f"{prefix}{v:.2f} ms"
+
+
+def fmt_bytes(v: float, prefix: str = "") -> str:
+    if v >= 1024 * 1024:
+        mib = v / (1024 * 1024)
+        return f"{prefix}{mib:.0f} MiB" if mib >= 10.0 else f"{prefix}{mib:.1f} MiB"
+    if v >= 1024:
+        kib = v / 1024.0
+        return f"{prefix}{kib:.0f} KiB" if kib >= 10.0 else f"{prefix}{kib:.1f} KiB"
+    return f"{prefix}{v:.0f} B"
 
 
 def fmt_mib(v: float, prefix: str = "") -> str:
@@ -164,12 +174,12 @@ def render_summary_matrix(data: dict, rhead: dict, jpss: dict, dsh_micro: dict, 
     ]
 
     panels = [
-        ("Install size (MiB, log)", install_mib, fmt_mib, math.log10(1.0), math.log10(2000.0), set()),
-        ("CLI --version (ms, log)", cli_ms, fmt_ms_plain, math.log10(0.1), math.log10(2000.0), set()),
-        ("1-session RAM (MiB, log)", ram_1_mib, fmt_mib, math.log10(1.0), math.log10(500.0), set()),
-        ("RAM / extra session (MiB, log)", ram_extra_mib, fmt_mib, math.log10(0.1), math.log10(500.0), set()),
-        ("10⁶ cold disk open (ms, log)", open_1m_ms, lambda v, pref="": fmt_sci(v, "ms", pref), math.log10(0.1), math.log10(100000.0), {"pi"}),
-        ("Fork disk delta @ 10⁵ (B, log)", fork_100k_b, lambda v, pref="": fmt_sci(v, "B", pref), math.log10(100.0), math.log10(100000000.0), set()),
+        ("Install size (log)", install_mib, fmt_mib, math.log10(1.0), math.log10(2000.0), set()),
+        ("CLI --version (log)", cli_ms, fmt_duration_ms, math.log10(0.1), math.log10(2000.0), set()),
+        ("1-session RAM (log)", ram_1_mib, fmt_mib, math.log10(1.0), math.log10(500.0), set()),
+        ("RAM / extra session (log)", ram_extra_mib, fmt_mib, math.log10(0.1), math.log10(500.0), set()),
+        ("10⁶ cold disk open (log)", open_1m_ms, fmt_duration_ms, math.log10(0.1), math.log10(100000.0), {"pi"}),
+        ("Fork disk delta @ 10⁵ (log)", fork_100k_b, fmt_bytes, math.log10(100.0), math.log10(100000000.0), set()),
     ]
 
     lines = [
@@ -240,9 +250,8 @@ def render_scaling(data: dict, rhead: dict, jpss: dict, dark: bool = False) -> s
     def py(ms: float) -> float:
         return mt + (1.0 - (math.log10(ms) - y_min) / (y_max - y_min)) * ph
 
-    for yv, exp in [(0.1, -1), (1, 0), (10, 1), (100, 2), (1000, 3), (10000, 4)]:
+    for yv, label in [(0.1, "0.1 ms"), (1, "1 ms"), (10, "10 ms"), (100, "100 ms"), (1000, "1 s"), (10000, "10 s")]:
         yy = py(yv)
-        label = f"10{sup(exp)} ms"
         lines.append(f'  <line x1="{ml}" y1="{yy:.1f}" x2="{ml+pw}" y2="{yy:.1f}" stroke="{p["grid"]}" stroke-width="1"/>')
         lines.append(f'  <text x="{ml-8}" y="{yy+3.5:.1f}" text-anchor="end" font-family="{MONO}" font-size="10.5" fill="{p["muted"]}">{label}</text>')
 
@@ -291,7 +300,7 @@ def render_scaling(data: dict, rhead: dict, jpss: dict, dark: bool = False) -> s
     if pi_1m.get("status") != "ok":
         p5 = float(data["targets"]["pi"]["session_scaling"]["scales"]["100000"]["cold_open_fadvise_evicted"]["p50"])
         lines.append(f'  <line x1="{px(100000):.1f}" y1="{py(p5):.1f}" x2="{px(1000000):.1f}" y2="{py(40000):.1f}" stroke="{p["lapis"]}" stroke-width="1.4" stroke-dasharray="3 4" opacity="0.8"/>')
-        lines.append(f'  <text x="{px(1000000)-8:.1f}" y="{py(40000)+10:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.5" font-weight="700" fill="{p["lapis"]}">&gt;6.0×10⁴ ms (TO)</text>')
+        lines.append(f'  <text x="{px(1000000)-8:.1f}" y="{py(40000)+10:.1f}" text-anchor="end" font-family="{MONO}" font-size="9.5" font-weight="700" fill="{p["lapis"]}">&gt;60 s (TO)</text>')
 
     lx, ly = ml + pw + 18, mt + 20
     for label, pts, color, dashed, sw in series:
@@ -299,7 +308,7 @@ def render_scaling(data: dict, rhead: dict, jpss: dict, dark: bool = False) -> s
             continue
         _, last_ms = pts[-1]
         dash_attr = ' stroke-dasharray="4 3"' if dashed else ""
-        val_lbl = fmt_sci(last_ms, "ms") if label != "pi (tail=50)" else f"{fmt_sci(last_ms, 'ms')} @10⁵"
+        val_lbl = fmt_duration_ms(last_ms) if label != "pi (tail=50)" else f"{fmt_duration_ms(last_ms)} @10⁵"
         lines.append(f'  <line x1="{lx}" y1="{ly-4}" x2="{lx+16}" y2="{ly-4}" stroke="{color}" stroke-width="{max(sw,1.9)}"{dash_attr}/>')
         lines.append(f'  <text x="{lx+22}" y="{ly}" font-family="{SANS}" font-size="11" font-weight="600" fill="{p["text"]}">{escape(label)}</text>')
         lines.append(f'  <text x="{lx+22}" y="{ly+13}" font-family="{MONO}" font-size="9.8" fill="{p["muted"]}">{escape(val_lbl)}</text>')

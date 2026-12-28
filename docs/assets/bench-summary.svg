@@ -4,7 +4,7 @@
   <rect x="20" y="17" width="6" height="6" fill="#DC2626" shape-rendering="crispEdges"/>
   <text x="33" y="24.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="12.5" font-weight="700" fill="#1F2328">relay vs. jcode · fx · dsh · pi</text>
   <rect x="20" y="40" width="268" height="148" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1" shape-rendering="crispEdges"/>
-  <text x="32" y="60" font-size="11.5" font-weight="700" fill="#1F2328">Install size (MiB, log)</text>
+  <text x="32" y="60" font-size="11.5" font-weight="700" fill="#1F2328">Install size (log)</text>
   <text x="64" y="81.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#DC2626">relay</text>
   <rect x="70" y="72" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="70" y="72" width="32.2" height="12" fill="#DC2626" shape-rendering="crispEdges"/>
@@ -26,7 +26,7 @@
   <rect x="70" y="160" width="100.7" height="12" fill="#B45309" shape-rendering="crispEdges"/>
   <text x="191.0" y="169.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">827 MiB</text>
   <rect x="306" y="40" width="268" height="148" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1" shape-rendering="crispEdges"/>
-  <text x="318" y="60" font-size="11.5" font-weight="700" fill="#1F2328">CLI --version (ms, log)</text>
+  <text x="318" y="60" font-size="11.5" font-weight="700" fill="#1F2328">CLI --version (log)</text>
   <text x="350" y="81.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">fx</text>
   <rect x="356" y="72" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="356" y="72" width="14.2" height="12" fill="#15803D" shape-rendering="crispEdges"/>
@@ -48,7 +48,7 @@
   <rect x="356" y="160" width="100.4" height="12" fill="#2563EB" shape-rendering="crispEdges"/>
   <text x="477.0" y="169.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">613 ms</text>
   <rect x="592" y="40" width="268" height="148" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1" shape-rendering="crispEdges"/>
-  <text x="604" y="60" font-size="11.5" font-weight="700" fill="#1F2328">1-session RAM (MiB, log)</text>
+  <text x="604" y="60" font-size="11.5" font-weight="700" fill="#1F2328">1-session RAM (log)</text>
   <text x="636" y="81.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">fx</text>
   <rect x="642" y="72" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="642" y="72" width="41.5" height="12" fill="#15803D" shape-rendering="crispEdges"/>
@@ -70,7 +70,7 @@
   <rect x="642" y="160" width="91.8" height="12" fill="#2563EB" shape-rendering="crispEdges"/>
   <text x="763.0" y="169.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">149 MiB</text>
   <rect x="20" y="204" width="268" height="148" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1" shape-rendering="crispEdges"/>
-  <text x="32" y="224" font-size="11.5" font-weight="700" fill="#1F2328">RAM / extra session (MiB, log)</text>
+  <text x="32" y="224" font-size="11.5" font-weight="700" fill="#1F2328">RAM / extra session (log)</text>
   <text x="64" y="245.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#DC2626">relay</text>
   <rect x="70" y="236" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="70" y="236" width="19.1" height="12" fill="#DC2626" shape-rendering="crispEdges"/>
@@ -92,48 +92,48 @@
   <rect x="70" y="324" width="97.8" height="12" fill="#2563EB" shape-rendering="crispEdges"/>
   <text x="191.0" y="333.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">149 MiB</text>
   <rect x="306" y="204" width="268" height="148" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1" shape-rendering="crispEdges"/>
-  <text x="318" y="224" font-size="11.5" font-weight="700" fill="#1F2328">10⁶ cold disk open (ms, log)</text>
+  <text x="318" y="224" font-size="11.5" font-weight="700" fill="#1F2328">10⁶ cold disk open (log)</text>
   <text x="350" y="245.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#DC2626">relay</text>
   <rect x="356" y="236" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="356" y="236" width="9.2" height="12" fill="#DC2626" shape-rendering="crispEdges"/>
-  <text x="477.0" y="245.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="700" fill="#DC2626">3.0×10⁻¹ ms</text>
+  <text x="477.0" y="245.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="700" fill="#DC2626">0.30 ms</text>
   <text x="350" y="267.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">fx</text>
   <rect x="356" y="258" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="356" y="258" width="13.7" height="12" fill="#15803D" shape-rendering="crispEdges"/>
-  <text x="477.0" y="267.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">5.3×10⁻¹ ms</text>
+  <text x="477.0" y="267.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">0.53 ms</text>
   <text x="350" y="289.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">dsh</text>
   <rect x="356" y="280" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="356" y="280" width="89.2" height="12" fill="#B45309" shape-rendering="crispEdges"/>
-  <text x="477.0" y="289.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">4.9×10³ ms</text>
+  <text x="477.0" y="289.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">4.9 s</text>
   <text x="350" y="311.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">jcode</text>
   <rect x="356" y="302" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="356" y="302" width="94.5" height="12" fill="#7C3AED" shape-rendering="crispEdges"/>
-  <text x="477.0" y="311.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">9.4×10³ ms</text>
+  <text x="477.0" y="311.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">9.4 s</text>
   <text x="350" y="333.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">pi</text>
   <rect x="356" y="324" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="356" y="324" width="109.8" height="12" fill="#2563EB" shape-rendering="crispEdges"/>
   <text x="477.0" y="333.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">&gt;60 s (TO)</text>
   <rect x="592" y="204" width="268" height="148" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1" shape-rendering="crispEdges"/>
-  <text x="604" y="224" font-size="11.5" font-weight="700" fill="#1F2328">Fork disk delta @ 10⁵ (B, log)</text>
+  <text x="604" y="224" font-size="11.5" font-weight="700" fill="#1F2328">Fork disk delta @ 10⁵ (log)</text>
   <text x="636" y="245.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#DC2626">relay</text>
   <rect x="642" y="236" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="642" y="236" width="8.5" height="12" fill="#DC2626" shape-rendering="crispEdges"/>
-  <text x="763.0" y="245.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="700" fill="#DC2626">2.8×10² B</text>
+  <text x="763.0" y="245.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="700" fill="#DC2626">281 B</text>
   <text x="636" y="267.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">fx</text>
   <rect x="642" y="258" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="642" y="258" width="100.3" height="12" fill="#15803D" shape-rendering="crispEdges"/>
-  <text x="763.0" y="267.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">1.9×10⁷ B</text>
+  <text x="763.0" y="267.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">18 MiB</text>
   <text x="636" y="289.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">jcode</text>
   <rect x="642" y="280" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="642" y="280" width="100.6" height="12" fill="#7C3AED" shape-rendering="crispEdges"/>
-  <text x="763.0" y="289.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">2.0×10⁷ B</text>
+  <text x="763.0" y="289.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">19 MiB</text>
   <text x="636" y="311.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">dsh</text>
   <rect x="642" y="302" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="642" y="302" width="100.8" height="12" fill="#B45309" shape-rendering="crispEdges"/>
-  <text x="763.0" y="311.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">2.0×10⁷ B</text>
+  <text x="763.0" y="311.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">19 MiB</text>
   <text x="636" y="333.5" text-anchor="end" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#374151">pi</text>
   <rect x="642" y="324" width="114.0" height="12" fill="#F3F4F6" shape-rendering="crispEdges"/>
   <rect x="642" y="324" width="107.2" height="12" fill="#2563EB" shape-rendering="crispEdges"/>
-  <text x="763.0" y="333.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">4.4×10⁷ B</text>
+  <text x="763.0" y="333.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace" font-size="9.8" font-weight="600" fill="#374151">42 MiB</text>
   </g>
 </svg>
