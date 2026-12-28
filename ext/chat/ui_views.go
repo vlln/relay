@@ -3,7 +3,6 @@ package chat
 import (
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -579,71 +578,59 @@ func printBannerTTY(out io.Writer, info BannerInfo, cols int) {
 		fmt.Fprintln(out, head.String())
 	}
 
-	type row struct {
-		key   string
-		items []string
-	}
-	rows := []row{
-		{"context", info.ContextFiles},
-		{"skills", info.Skills},
-		{"tools", info.Tools},
-		{"mcp", info.MCPServers},
-	}
 	valMax := cols - 1 - 12
 	if valMax < 16 {
 		valMax = 16
 	}
-	for _, r := range rows {
-		if len(r.items) == 0 {
-			continue
-		}
-		fmt.Fprintf(out, "  %s%-8s%s  %s\n", ansiDim, r.key, ansiReset, formatBannerList(r.items, valMax))
-	}
+	printBannerSection(out, "context", clipBannerLines(info.ContextFiles, valMax))
+	printBannerSection(out, "skills", wrapBannerItems(info.Skills, valMax))
+	printBannerSection(out, "tools", wrapBannerItems(info.Tools, valMax))
+	printBannerSection(out, "mcp", wrapBannerItems(info.MCPServers, valMax))
 	fmt.Fprintln(out)
 }
 
-func formatBannerList(items []string, maxCols int) string {
-	full := strings.Join(items, ", ")
-	if visibleStringWidth(full) <= maxCols {
-		return full
-	}
-	var kept []string
-	for i, item := range items {
-		rem := len(items) - i - 1
-		cand := append(kept, item)
-		s := strings.Join(cand, ", ")
-		if rem > 0 {
-			s += fmt.Sprintf(", +%d more", rem)
+func printBannerSection(out io.Writer, key string, lines []string) {
+	for i, line := range lines {
+		if i == 0 {
+			fmt.Fprintf(out, "  %s%-8s%s  %s\n", ansiDim, key, ansiReset, line)
+		} else {
+			fmt.Fprintf(out, "            %s\n", line)
 		}
-		if visibleStringWidth(s) <= maxCols {
-			kept = cand
-			continue
-		}
-		break
 	}
-	if len(kept) == 0 {
-		if len(items) == 1 {
-			return clipCols(items[0], maxCols)
-		}
-		suffix := fmt.Sprintf(", +%d more", len(items)-1)
-		avail := maxCols - visibleStringWidth(suffix)
-		if avail <= 4 {
-			return clipCols(full, maxCols)
-		}
-		return clipCols(items[0], avail) + suffix
-	}
-	if rem := len(items) - len(kept); rem > 0 {
-		return strings.Join(kept, ", ") + fmt.Sprintf(", +%d more", rem)
-	}
-	return strings.Join(kept, ", ")
 }
 
-func formatDisplayPath(path, workDirAbs string) string {
-	clean := filepath.Clean(path)
-	if workDirAbs != "" {
-		if rel, err := filepath.Rel(workDirAbs, clean); err == nil && rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return rel
-		}
+func clipBannerLines(items []string, maxCols int) []string {
+	if len(items) == 0 {
+		return nil
 	}
-	return shortenHomePath(clean)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, clipCols(item, maxCols))
+	}
+	return out
+}
+
+func wrapBannerItems(items []string, maxCols int) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	var lines []string
+	var cur string
+	for _, item := range items {
+		if cur == "" {
+			cur = clipCols(item, maxCols)
+			continue
+		}
+		cand := cur + ", " + item
+		if visibleStringWidth(cand) <= maxCols {
+			cur = cand
+			continue
+		}
+		lines = append(lines, cur)
+		cur = clipCols(item, maxCols)
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
 }

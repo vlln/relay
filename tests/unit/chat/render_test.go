@@ -121,10 +121,10 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 	var out, errOut bytes.Buffer
 	ui := chat.NewTTYRenderer(&out, &errOut, func() int { return 90 })
 
-	// 1. Zero-redundancy startup banner (config rows, no duplicate HUD fields or /help noise).
+	// 1. Zero-redundancy startup banner (isomorphic aligned sections, no duplicate HUD fields or /help noise).
 	ui.PrintBanner(chat.BannerInfo{
-		ContextFiles: []string{"~/.relay/AGENTS.md", "AGENTS.md"},
-		Skills:       []string{"pareto-code-optimizer", "phi-metrology"},
+		ContextFiles: []string{"~/.relay/AGENTS.md", "~/Projects/Relay/relay-v3/AGENTS.md"},
+		Skills:       []string{"pareto-code-optimizer", "phi-metrology", "deep-research", "academic-figure-designer", "kernel-verifier"},
 		Tools:        []string{"read", "bash", "edit", "write"},
 		MCPServers:   []string{"github", "postgres"},
 		ApproveMode:  "ask",
@@ -138,8 +138,8 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 		"█▀▄ █▄▄ █▄▄ █▀█  █ ",
 		"resumed sess-1234567 (12 entries)",
 		"approve: ask",
-		"context", "~/.relay/AGENTS.md, AGENTS.md",
-		"skills", "pareto-code-optimizer, phi-metrology",
+		"context", "~/.relay/AGENTS.md", "            ~/Projects/Relay/relay-v3/AGENTS.md",
+		"skills", "pareto-code-optimizer, phi-metrology", "            kernel-verifier",
 		"tools", "read, bash, edit, write",
 		"mcp", "github, postgres",
 	} {
@@ -147,7 +147,7 @@ func TestTTYRendererMinimalistBannerThinkingMetricsAndFooter(t *testing.T) {
 			t.Fatalf("banner missing %q, got:\n%s", want, banner)
 		}
 	}
-	for _, unwanted := range []string{"/help · /model", "session sess-1234567"} {
+	for _, unwanted := range []string{"/help · /model", "session sess-1234567", "+1 more", "+2 more"} {
 		if strings.Contains(banner, unwanted) {
 			t.Fatalf("banner should not contain noisy %q, got:\n%s", unwanted, banner)
 		}

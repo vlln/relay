@@ -649,10 +649,9 @@ func (s *chatSession) printSessionBanner() {
 		_ = l.Close()
 	}
 	if s.ui != nil {
-		workAbs := s.workDirAbs()
 		ctxPaths := make([]string, 0, len(s.contextFiles))
 		for _, p := range s.contextFiles {
-			ctxPaths = append(ctxPaths, formatDisplayPath(p, workAbs))
+			ctxPaths = append(ctxPaths, shortenHomePath(filepath.Clean(p)))
 		}
 		skillInfos := compiler.ListAvailableSkills(s.cfg.WorkDir, "")
 		skillNames := make([]string, 0, len(skillInfos))
