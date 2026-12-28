@@ -456,6 +456,7 @@ func TestRelayHomeEnvOverrideAndExplicitPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Setenv("HOME", filepath.Join(tmp, "empty-home"))
 	t.Setenv("RELAY_HOME", relayHome)
 	if got := compiler.RelayHome(""); got != filepath.Clean(relayHome) {
 		t.Fatalf("RelayHome(\"\") = %q, want %q", got, filepath.Clean(relayHome))

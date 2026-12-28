@@ -473,17 +473,20 @@ func TestChatLineEditorDeletesWideCharsCleanlyOnScreen(t *testing.T) {
 	h.send("\x15")
 	h.expectPromptInput("")
 
-	// 5. Bracketed paste converts multi-line paste into one buffer without submitting.
+	// 5. Bracketed paste preserves multi-line breaks in one buffer without auto-submitting.
 	h.send("\x1b[200~第一行\r\n第二行\x1b[201~")
-	h.expectPromptInput("第一行 第二行")
+	h.waitFor(func(s *vtScreen) bool {
+		snap := s.snapshot()
+		return s.promptInput() == "第一行" && strings.Contains(snap, "   第二行")
+	}, 5*time.Second)
 	select {
 	case b := <-h.bodies:
 		t.Fatalf("pasted text must not auto-submit before Enter, got request %s", b)
 	case <-time.After(250 * time.Millisecond):
 	}
 	h.send("\r")
-	if got := h.nextUserText(10 * time.Second); got != "第一行 第二行" {
-		t.Fatalf("model received pasted prompt %q, want %q", got, "第一行 第二行")
+	if got := h.nextUserText(10 * time.Second); got != "第一行\n第二行" {
+		t.Fatalf("model received pasted prompt %q, want %q", got, "第一行\n第二行")
 	}
 	h.expectPromptInput("")
 

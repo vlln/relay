@@ -453,7 +453,7 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 			}
 		},
 		OnAfterTools: func() {
-			s.applyCompactions(p, 200*time.Millisecond)
+			s.applyCompactions(p, 2*time.Second)
 			s.resetStreamState()
 			if s.ui != nil {
 				s.ui.StartWaiting()
@@ -473,7 +473,7 @@ func (s *chatSession) runPrompt(line string, beforeDone func()) error {
 			if end.Status == "aborted" {
 				fmt.Fprintln(s.cfg.ErrOut, "[aborted]")
 			} else if end.Status == "completed" {
-				s.applyCompactions(p, 200*time.Millisecond)
+				s.applyCompactions(p, 2*time.Second)
 			}
 		},
 		OnHookWarning: func(w string) {
@@ -783,12 +783,13 @@ func (s *chatSession) startSessionRPC() (*rpcclient.Client, error) {
 }
 
 type compactOperator struct {
-	cmd    *exec.Cmd
-	mu     sync.Mutex
-	stdin  io.WriteCloser
-	frames chan map[string]any
-	pong   chan struct{}
-	done   chan struct{}
+	cmd     *exec.Cmd
+	mu      sync.Mutex
+	stdin   io.WriteCloser
+	pingSeq int64
+	frames  chan map[string]any
+	pong    chan int64
+	done    chan struct{}
 }
 
 func startCompactOperator(threshold, keepSteps int) *compactOperator {
@@ -822,7 +823,7 @@ func startCompactOperator(threshold, keepSteps int) *compactOperator {
 		cmd:    cmd,
 		stdin:  stdin,
 		frames: make(chan map[string]any, 16),
-		pong:   make(chan struct{}, 4),
+		pong:   make(chan int64, 16),
 		done:   make(chan struct{}),
 	}
 	go func() {
@@ -833,8 +834,12 @@ func startCompactOperator(threshold, keepSteps int) *compactOperator {
 			var frame map[string]any
 			if json.Unmarshal(sc.Bytes(), &frame) == nil {
 				if frame["type"] == "pong" {
+					var seq int64
+					if v, ok := frame["seq"].(float64); ok {
+						seq = int64(v)
+					}
 					select {
-					case op.pong <- struct{}{}:
+					case op.pong <- seq:
 					default:
 					}
 					continue
@@ -859,7 +864,11 @@ func (o *compactOperator) feedLine(raw []byte) {
 }
 
 func (o *compactOperator) drainFrames(wait time.Duration) []map[string]any {
-	o.feedLine([]byte(`{"type":"ping"}`))
+	o.mu.Lock()
+	o.pingSeq++
+	seq := o.pingSeq
+	o.mu.Unlock()
+	o.feedLine([]byte(fmt.Sprintf(`{"type":"ping","seq":%d}`, seq)))
 	var out []map[string]any
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
@@ -867,7 +876,10 @@ func (o *compactOperator) drainFrames(wait time.Duration) []map[string]any {
 		select {
 		case f := <-o.frames:
 			out = append(out, f)
-		case <-o.pong:
+		case gotSeq := <-o.pong:
+			if gotSeq > 0 && gotSeq < seq {
+				continue
+			}
 			for len(o.frames) > 0 {
 				out = append(out, <-o.frames)
 			}

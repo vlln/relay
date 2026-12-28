@@ -190,7 +190,11 @@ func Main() {
 			continue
 		}
 		if ev["type"] == "ping" {
-			_ = enc.Encode(map[string]any{"type": "pong"})
+			resp := map[string]any{"type": "pong"}
+			if seq, ok := ev["seq"]; ok {
+				resp["seq"] = seq
+			}
+			_ = enc.Encode(resp)
 			continue
 		}
 		if ev["type"] != "trace" {
