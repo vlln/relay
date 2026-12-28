@@ -71,21 +71,14 @@ func isSkillDirEntry(parent string, ent os.DirEntry) bool {
 }
 
 func extractSkillDescription(raw string) string {
+	if _, desc := parseSkillFrontmatter(raw, ""); desc != "" {
+		return desc
+	}
 	trimmed := strings.TrimSpace(raw)
 	if strings.HasPrefix(trimmed, "---") {
 		rest := strings.TrimPrefix(trimmed, "---")
 		if idx := strings.Index(rest, "\n---"); idx >= 0 {
-			fm := rest[:idx]
-			for _, line := range strings.Split(fm, "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "description:") {
-					val := strings.TrimSpace(strings.TrimPrefix(line, "description:"))
-					val = strings.Trim(val, `"'`)
-					if val != "" {
-						return val
-					}
-				}
-			}
+			trimmed = strings.TrimSpace(rest[idx+4:])
 		}
 	}
 	for _, line := range strings.Split(trimmed, "\n") {

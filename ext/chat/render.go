@@ -841,6 +841,9 @@ func clipCols(s string, maxCols int) string {
 	if maxCols <= 3 {
 		return ""
 	}
+	if visibleStringWidth(s) <= maxCols {
+		return s
+	}
 	w := 0
 	var b strings.Builder
 	for i := 0; i < len(s); {

@@ -387,6 +387,8 @@ func loadSkillsDir(dir string, out map[string]skillMeta) error {
 
 // parseSkillFrontmatter extracts `name` and `description` from leading YAML frontmatter.
 // Requires an explicit closing `---` delimiter; unclosed delimiters are ignored.
+// Supports single-line scalars, YAML block scalars (`>`, `>-`, `>+`, `|`, `|-`, `|+`),
+// and indented multi-line continuation lines.
 func parseSkillFrontmatter(content, fallbackName string) (name, desc string) {
 	name = fallbackName
 	trimmed := strings.TrimPrefix(content, "\ufeff")
@@ -405,21 +407,82 @@ func parseSkillFrontmatter(content, fallbackName string) (name, desc string) {
 		return name, ""
 	}
 	for i := 1; i < endIdx; i++ {
-		ln := strings.TrimSpace(lines[i])
-		if k, v, ok := strings.Cut(ln, ":"); ok {
-			k = strings.TrimSpace(k)
-			v = unquoteFrontmatterValue(v)
-			switch k {
-			case "name":
-				if v != "" {
-					name = v
+		rawLine := strings.TrimRight(lines[i], "\r")
+		if rawLine == "" || rawLine[0] == ' ' || rawLine[0] == '\t' || strings.HasPrefix(rawLine, "#") {
+			continue
+		}
+		k, rawV, ok := strings.Cut(rawLine, ":")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		val := strings.TrimSpace(rawV)
+		switch k {
+		case "name":
+			if v := unquoteFrontmatterValue(val); v != "" {
+				name = v
+			}
+		case "description":
+			if val == "" || isYAMLBlockScalar(val) {
+				var parts []string
+				j := i + 1
+				for ; j < endIdx; j++ {
+					cont := strings.TrimRight(lines[j], "\r")
+					if strings.TrimSpace(cont) == "" {
+						continue
+					}
+					if cont[0] != ' ' && cont[0] != '\t' {
+						break
+					}
+					parts = append(parts, strings.TrimSpace(cont))
 				}
-			case "description":
-				desc = v
+				desc = strings.Join(parts, " ")
+				i = j - 1
+			} else {
+				unq := unquoteFrontmatterValue(val)
+				if unq == val {
+					parts := []string{unq}
+					j := i + 1
+					for ; j < endIdx; j++ {
+						cont := strings.TrimRight(lines[j], "\r")
+						if strings.TrimSpace(cont) == "" {
+							continue
+						}
+						if cont[0] != ' ' && cont[0] != '\t' {
+							break
+						}
+						parts = append(parts, strings.TrimSpace(cont))
+					}
+					desc = strings.Join(parts, " ")
+					i = j - 1
+				} else {
+					desc = unq
+				}
 			}
 		}
 	}
 	return name, desc
+}
+
+func isYAMLBlockScalar(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" || (v[0] != '>' && v[0] != '|') {
+		return false
+	}
+	rest := v[1:]
+	if idx := strings.IndexByte(rest, '#'); idx >= 0 {
+		if idx == 0 || (rest[idx-1] != ' ' && rest[idx-1] != '\t') {
+			return false
+		}
+		rest = strings.TrimSpace(rest[:idx])
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c != '-' && c != '+' && (c < '1' || c > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func unquoteFrontmatterValue(v string) string {

@@ -159,3 +159,66 @@ func TestDeriveModelProfileNamedProvidersAndCustomGateway(t *testing.T) {
 		t.Fatalf("named provider settings missing in DeriveModelProfile: %s", raw2)
 	}
 }
+
+func TestSkillFrontmatterBlockScalarDescriptions(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+
+	writeSkill := func(dirName, content string) {
+		t.Helper()
+		dir := filepath.Join(work, ".agents", "skills", dirName)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeSkill("figure-to-code", "---\nname: figure-to-code\ndescription: >\n  Convert a scientific figure\n  into reproducible code.\nmetadata:\n  name: nested-should-not-override\n---\nBody text\n")
+	writeSkill("literal-strip", "---\ndescription: |-\n  Line one.\n  Line two.\n---\nBody text\n")
+	writeSkill("folded-plain", "---\ndescription: First part\n  second part\n---\nBody text\n")
+
+	skills := compiler.ListAvailableSkills(work, home)
+	byName := make(map[string]string, len(skills))
+	for _, sk := range skills {
+		byName[sk.Name] = sk.Description
+	}
+	if got := byName["figure-to-code"]; got != "Convert a scientific figure into reproducible code." {
+		t.Fatalf("folded block scalar parsed as %q", got)
+	}
+	if got := byName["literal-strip"]; got != "Line one. Line two." {
+		t.Fatalf("literal-strip block scalar parsed as %q", got)
+	}
+	if got := byName["folded-plain"]; got != "First part second part" {
+		t.Fatalf("multiline plain scalar parsed as %q", got)
+	}
+
+	// Verify compiled profile <available_skills> catalog uses the same parsed descriptions
+	// and never lets nested `metadata.name` clobber the top-level skill name.
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "manifest.json"), []byte(`{"version":3,"name":"test","provider":{"protocol":"openai_chat","base_url":"https://example.local/v1","api_key_env":"K","model":"m"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "system.md"), []byte("sys"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(t.TempDir(), "out")
+	if _, err := compiler.BuildWithOptions(srcDir, outDir, compiler.BuildOptions{
+		SkillsDirs: []string{filepath.Join(work, ".agents", "skills")},
+	}); err != nil {
+		t.Fatalf("BuildWithOptions: %v", err)
+	}
+	sysBytes, err := os.ReadFile(filepath.Join(outDir, "system.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys := string(sysBytes)
+	if !strings.Contains(sys, "figure-to-code") || strings.Contains(sys, "nested-should-not-override") {
+		t.Fatalf("nested metadata.name clobbered skill name in system.md:\n%s", sys)
+	}
+	if !strings.Contains(sys, "Convert a scientific figure into reproducible code.") || !strings.Contains(sys, "Line one. Line two.") {
+		t.Fatalf("compiled <available_skills> missing block-scalar descriptions:\n%s", sys)
+	}
+}
+

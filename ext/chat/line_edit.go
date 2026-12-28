@@ -261,7 +261,7 @@ func (e *lineEditor) refreshAutoCompletionLocked() {
 	e.compLabels = labels
 	e.compDescs = res.Descriptions
 	e.compIdx = -1
-	e.compLines = formatCompletionMenu(labels, res.Descriptions, -1, e.termWidth()-1)
+	e.compLines = FormatCompletionMenu(labels, res.Descriptions, -1, e.termWidth()-1)
 }
 
 func (e *lineEditor) stepCompletionLocked(delta int) bool {
@@ -278,7 +278,7 @@ func (e *lineEditor) stepCompletionLocked(delta int) bool {
 	} else {
 		e.compIdx = (e.compIdx + delta + n) % n
 	}
-	e.compLines = formatCompletionMenu(e.compLabels, e.compDescs, e.compIdx, e.termWidth()-1)
+	e.compLines = FormatCompletionMenu(e.compLabels, e.compDescs, e.compIdx, e.termWidth()-1)
 	return true
 }
 
@@ -321,13 +321,13 @@ func (e *lineEditor) handleTabLocked() bool {
 		e.replaceRangeLocked(res.Start, res.End, lcp)
 		e.compEnd = e.pos
 		e.compIdx = -1
-		e.compLines = formatCompletionMenu(labels, res.Descriptions, -1, w-1)
+		e.compLines = FormatCompletionMenu(labels, res.Descriptions, -1, w-1)
 		return true
 	}
 	e.compIdx = 0
 	e.replaceRangeLocked(res.Start, res.End, res.Candidates[0])
 	e.compEnd = e.pos
-	e.compLines = formatCompletionMenu(labels, res.Descriptions, 0, w-1)
+	e.compLines = FormatCompletionMenu(labels, res.Descriptions, 0, w-1)
 	return true
 }
 

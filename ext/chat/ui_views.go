@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	ansiUserBg       = "\x1b[48;5;236m"
+	ansiUserBg       = "\x1b[48;5;236;38;5;255m"
 	ansiPromptAccent = "\x1b[48;5;236;38;5;111m"
 	ansiSteerAccent  = "\x1b[48;5;236;38;5;214m"
 	ansiForkAccent   = "\x1b[48;5;236;38;5;214m"

@@ -321,9 +321,9 @@ func commonPrefix(ss []string) string {
 	return p
 }
 
-// formatCompletionMenu renders a borderless vertical completion dropdown (at most
+// FormatCompletionMenu renders a borderless vertical completion dropdown (at most
 // 5 visible rows + 1 overflow hint line) with cyan ▸ highlight and dim descriptions.
-func formatCompletionMenu(labels, descs []string, activeIdx, maxCols int) []string {
+func FormatCompletionMenu(labels, descs []string, activeIdx, maxCols int) []string {
 	if len(labels) == 0 || maxCols < 20 {
 		return nil
 	}

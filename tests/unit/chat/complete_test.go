@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"relay/ext/chat"
@@ -55,3 +56,23 @@ func TestChatCompleteSlashSkillThinkingAndAtPath(t *testing.T) {
 		t.Fatalf("expected [@ext/chat/render.go ], got %v", got)
 	}
 }
+
+func TestFormatCompletionMenuPreservesExactWidthLabel(t *testing.T) {
+	lines := chat.FormatCompletionMenu(
+		[]string{"figure-to-code"},
+		[]string{"Convert academic figures into clean vector code"},
+		-1,
+		80,
+	)
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 completion line, got %d: %v", len(lines), lines)
+	}
+	plain := stripANSI(lines[0])
+	if !strings.Contains(plain, "figure-to-code") || strings.Contains(plain, "figure-to-cod…") {
+		t.Fatalf("exact-width label must not clip with ellipsis, got %q", plain)
+	}
+	if !strings.Contains(plain, "Convert academic figures into clean vector code") {
+		t.Fatalf("expected full description in completion menu, got %q", plain)
+	}
+}
+
